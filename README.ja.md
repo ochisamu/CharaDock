@@ -22,6 +22,7 @@
   <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#できること">できること</a> ·
   <a href="#一枚絵からキャラクターを追加">Avatar Studio</a> ·
+  <a href="#keshin2dの見た目を使う">Keshin2D</a> ·
   <a href="./DESKTOP_APP.md">デスクトップ版ガイド</a> ·
   <a href="./docs/usage.md">ブラウザー版ガイド</a>
 </p>
@@ -129,7 +130,7 @@ AIニケちゃんは許可を受けて収録しています。クレジット: [
 
 ### Windows — リリース版をダウンロード
 
-[GitHub Releases](https://github.com/ochisamu/CharaDock/releases)から最新版のインストーラーまたはポータブル版をダウンロードできます。
+[Microsoft Store](https://apps.microsoft.com/detail/9nxd2k8fxv3v)でCharaDockをインストールできます。インストーラー版・ポータブル版は[GitHub Releases](https://github.com/ochisamu/CharaDock/releases)からダウンロードできます。
 
 - **インストーラー版:** `CharaDock.Setup.*.exe`をダウンロードしてセットアップを実行
 - **ポータブル版:** `CharaDock.*.exe`をダウンロードし、任意のフォルダーから直接起動
@@ -234,6 +235,19 @@ Codex app-server接続時は、設定の`Codex Avatar Studio`からPNG・JPEG・
 利用者は、アップロード・加工・利用に必要な権利を持つ画像だけを使用してください。
 
 既存の`.purupuru`もキャラクター設定から追加・削除できます。調整したキャラクターは、画像込みのポータブルな `.purupuru` アバターパッケージとして保存できます。元のPNG素材フォルダに依存しないため、バックアップや別PCへの移行に利用できます。
+
+## Keshin2Dの見た目を使う
+
+コハクを選び、**キャラクター → 見た目** で「Keshin2D · コハク（原画版）」と「Keshin2D · コハク（カートゥーン版）」を切り替えられます。どちらも同じコハクの見た目で、「喜ぶ」とそれぞれのモデルに描かれた笑い目になります。話している間もその表情のまま口元が動きます。[コハク2種の動作動画（15秒・無音）](site/assets/keshin2d-kohaku.mp4)
+
+手持ちのモデルを使うには、追加先のキャラクターを選んでから読み込みます。
+
+- **PC** では **キャラクター → 見た目 → Keshin2Dを読み込む** から、`parts/` と同じ階層の `model.json`、またはモデル1体分のZIPを選びます。
+- **スマホ** ではペアリング済みのCharaDock Linkで **設定 → Keshin2Dを読み込む（ZIP）** を開きます。ZIPの上限はPC・Linkともに80 MBです。
+
+モデルは選択したキャラクターの見た目としてPCに保存されます。PC・OBS・Linkでは音声から推定した母音に合わせて口の形が変わり、音量だけを取得できる場合は音の強弱で口が開閉します。待機中はときどき視線を動かし、少し遅れて顔を向けます。「動きを減らす」でこの動きを抑えられます。
+
+描画には、ろてじん氏のKeshin2DをCharaDock向けに調整したものを使っています。[Keshin2D](https://github.com/rotejin/Keshin2D) · [ライセンスとクレジット](THIRD_PARTY_NOTICES.md#keshin2d)
 
 ## WindowsバイナリとGitHub Pages
 

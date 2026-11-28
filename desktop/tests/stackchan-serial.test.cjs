@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { wireCharacterDevices } = require("./character-device-harness.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { StackchanSerialGateway, STACKCHAN_BOARD } = require("../lib/stackchan-serial.cjs");
@@ -6,6 +7,19 @@ const { validatedDevice } = require("../lib/rlcd42-serial.cjs");
 const { validDeviceId } = require("../lib/rlcd42-wifi.cjs");
 const { rgb565Portrait } = require("../lib/stackchan-portrait.cjs");
 const { FRAME_TYPES, crc32 } = require("../lib/device-protocol-v2.cjs");
+
+test("StackChan sends the configurable face hold only to firmware advertising it", async () => {
+  const gateway = new StackchanSerialGateway();
+  const camera = { controls: true };
+  gateway.capabilities = { capabilities: { camera } };
+  const frames = [];
+  gateway.writeWithAck = async (type, payload) => frames.push([type, [...payload]]);
+  await gateway.setCameraControls(true, false, 1750);
+  camera.conversationDwell = true;
+  await gateway.setCameraControls(true, true, 1750);
+  await gateway.setCameraControls(false, true);
+  assert.deepEqual(frames, [[0x64, [1]], [0x64, [3, 0xd6, 0x06]], [0x64, [0, 0xe8, 0x03]]]);
+});
 
 test("StackChan motion maps clear commands without intercepting ordinary conversation", () => {
   const { stackchanVoiceMotion } = require("../lib/stackchan-voice-motion.cjs");
@@ -29,12 +43,44 @@ test("StackChan motion maps clear commands without intercepting ordinary convers
     ["お辞儀して", 15], ["首をかしげて", 16], ["右上を向いて", 17], ["左上を見て", 18],
     ["右下向け", 19], ["左下を向いて", 20], ["look up and left", 18],
     ["こっち向いてね", 10], ["首の動きを止めて", 10],
+    ["みぎむいて", 8], ["右むいて", 8], ["ひだりのほうを向いて", 9],
+    ["まわって", 11], ["かいてんしてください", 11],
   ]) {
     assert.equal(stackchanVoiceMotion(phrase, { directed: true })?.id, id, phrase);
   }
-  for (const phrase of ["上を向いている？", "右上を見てと言って", "首をかしげないで"]) {
+  for (const phrase of ["上を向いている？", "右上を見てと言って", "みぎむいてと言って", "まわってたね", "首をかしげないで"]) {
     assert.equal(stackchanVoiceMotion(phrase, { directed: true }), null, phrase);
   }
+});
+
+test("StackChan battery follows the current connection and only publishes changed readings", async () => {
+  const updates = [];
+  const gateway = new StackchanSerialGateway({ onStatus: status => updates.push(status.device?.battery) });
+  const hello = { protocol: 2, board: STACKCHAN_BOARD, deviceId: "stackchan-001122334455" };
+  const capabilities = { ...hello, capabilities: { display: { width: 320, height: 240, bitsPerPixel: 16, bitmap: ["rgb565le"] } } };
+  const charging = { percent: 72, state: "charging" };
+  const full = { percent: 100, state: "full" };
+  assert.equal(validatedDevice(hello, capabilities, STACKCHAN_BOARD).battery, null);
+  gateway.device = validatedDevice(hello, { ...capabilities, battery: charging }, STACKCHAN_BOARD);
+  gateway.connectionState = "ready";
+  assert.deepEqual(gateway.status().device.battery, charging);
+  const refresh = (battery, deviceId = hello.deviceId) => gateway.handleFrame({
+    type: FRAME_TYPES.DEVICE_HELLO, sequence: 1,
+    payload: Buffer.from(JSON.stringify({ ...hello, deviceId, battery })),
+  });
+  refresh(charging);
+  refresh(full, "stackchan-ffeeddccbbaa");
+  assert.deepEqual(updates, []);
+  refresh(full);
+  refresh(full);
+  refresh({ percent: 175, state: "charging" });
+  refresh({ percent: 0, state: "discharging" });
+  refresh(null);
+  assert.deepEqual(updates, [full, null, { percent: 0, state: "discharging" }, null]);
+  await gateway.disconnect();
+  assert.equal(gateway.status().device, null);
+  refresh(charging);
+  assert.equal(gateway.status().device, null);
 });
 
 test("StackChan only sends voice commands advertised by the firmware", async () => {
@@ -54,6 +100,21 @@ test("StackChan only sends voice commands advertised by the firmware", async () 
   assert.deepEqual(writes, [[0x66, 8], [0x66, 13]]);
 });
 
+test("StackChan only delegates the identified capture to firmware offering host endpointing", async () => {
+  const gateway = new StackchanSerialGateway();
+  const writes = [];
+  const audio = { captureFinalize: true, captureControlFrame: 0x69 };
+  gateway.capabilities = { capabilities: { audio } };
+  gateway.captureSession = { endReceived: false };
+  gateway.writeWithAck = async (type, bytes) => { writes.push([type, ...bytes]); };
+  assert.equal(await gateway.useHostCaptureEndpoint(0x1234), false);
+  audio.captureHostEndpoint = true;
+  assert.equal(await gateway.useHostCaptureEndpoint(0x1234), true);
+  assert.deepEqual(writes, [[0x69, 2, 0x34, 0x12]]);
+  gateway.writeWithAck = async () => { gateway.captureSession.endReceived = true; };
+  assert.equal(await gateway.useHostCaptureEndpoint(0x1234), false);
+});
+
 test("StackChan retries a lost display state acknowledgement only while the state is current", async () => {
   const gateway = new StackchanSerialGateway();
   const writes = [];
@@ -66,6 +127,93 @@ test("StackChan retries a lost display state acknowledgement only while the stat
   assert.deepEqual(writes.map(write => write.value), [1, 3]);
   assert.equal(writes[0].options.shouldRetry(), false);
   assert.equal(writes[1].options.shouldRetry(), true);
+});
+
+test("StackChan accepts a listening nod only for the current capture and capable firmware", async () => {
+  const gateway = new StackchanSerialGateway();
+  const audio = {};
+  gateway.capabilities = { capabilities: { audio } };
+  gateway.captureSession = { valid: true, startSequence: 0x1234, endReceived: false };
+  const writes = [];
+  gateway.writeWithAck = async (type, payload) => { writes.push([type, ...payload]); };
+  assert.equal(await gateway.playCaptureNod(0x1234), false);
+  audio.captureNod = true;
+  assert.equal(await gateway.playCaptureNod(0x1233), false);
+  assert.equal(await gateway.playCaptureNod(0x1234), true);
+  gateway.captureSession.endReceived = true;
+  assert.equal(await gateway.playCaptureNod(0x1234), false);
+  assert.deepEqual(writes, [[FRAME_TYPES.CAPTURE_NOD, 0x34, 0x12]]);
+});
+
+test("StackChan gates bounded backchannel audio on the advertised capability and current PTT sequence", async () => {
+  const gateway = new StackchanSerialGateway();
+  const writes = [];
+  const clip = Buffer.alloc(16_000);
+  gateway.writeWithAck = async (type, bytes) => { writes.push({ type, bytes }); };
+  const audio = {};
+  gateway.capabilities = { capabilities: { audio } };
+  gateway.captureSession = { valid: true, startSequence: 0x1234, endReceived: false };
+  assert.equal(await gateway.playCaptureBackchannel(0x1234, clip), false);
+  audio.duplexBackchannel = true;
+  assert.equal(await gateway.playCaptureBackchannel(0x1233, clip), false);
+  assert.equal(await gateway.playCaptureBackchannel(0x1234, Buffer.alloc(16_002)), false);
+  assert.equal(await gateway.playCaptureBackchannel(0x1234, clip), true);
+  gateway.captureSession.endReceived = true;
+  assert.equal(await gateway.playCaptureBackchannel(0x1234, clip), false);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].type, FRAME_TYPES.CAPTURE_BACKCHANNEL);
+  assert.equal(writes[0].bytes.readUInt16LE(0), 0x1234);
+  assert.equal(writes[0].bytes.readUInt16LE(2), 8000);
+  assert.equal(writes[0].bytes.length, 4007);
+});
+
+test("StackChan sends and accepts a voice interruption only for the explicitly armed reply", async () => {
+  const starts = [];
+  const gateway = new StackchanSerialGateway({ onPttStart: options => starts.push(options) });
+  const audio = { playback: true, playbackStatus: true, completePlaybackSamples: 50_000 };
+  gateway.capabilities = { capabilities: { audio } };
+  gateway.requirePlayback = () => {};
+  gateway.setDeviceState = async () => {};
+  gateway.writeWithAck = async () => ({ sequence: 0x1234 });
+  await gateway.beginPcm16Playback(16000, 16000, { voiceInterruption: true });
+  assert.equal(gateway.supportsVoiceInterruption(0x1234), false);
+  audio.voiceInterruption = true;
+  await gateway.beginPcm16Playback(16000, 0xffffffff);
+  assert.equal(gateway.supportsVoiceInterruption(0x1234), false, "unarmed streaming replies");
+  await gateway.beginPcm16Playback(16000, 16000, { voiceInterruption: true });
+  assert.equal(gateway.activePlayback.beginPayload[10] & 8, 8);
+  gateway.handleFrame({ type: FRAME_TYPES.PTT_START, sequence: 20, payload: Buffer.from([2, 0x33, 0x12]) });
+  gateway.handleFrame({ type: FRAME_TYPES.PTT_START, sequence: 21, payload: Buffer.from([2, 0x34, 0x12]) });
+  await gateway.captureQueue;
+  assert.deepEqual(starts, [{ manual: false, sequence: 21, playbackSequence: 0x1234 }]);
+});
+
+test("an isolated StackChan capture failure leaves the staged reply playing", async () => {
+  const reasons = [];
+  const gateway = new StackchanSerialGateway({ onInterrupt: event => reasons.push(event) });
+  const audio = { captureFailureIsolated: true };
+  gateway.capabilities = { capabilities: { audio } };
+  gateway.captureSession = { valid: true, startSequence: 12 };
+  gateway.playbackGeneration = 7;
+  const failure = { type: FRAME_TYPES.INTERRUPT, payload: Buffer.from([1]) };
+  gateway.handleFrame(failure);
+  assert.equal(gateway.captureSession, null);
+  assert.equal(gateway.playbackGeneration, 7);
+  gateway.handleFrame({ ...failure, payload: Buffer.from([2]) });
+  assert.equal(gateway.playbackGeneration, 8);
+  delete audio.captureFailureIsolated;
+  gateway.handleFrame(failure);
+  assert.equal(gateway.playbackGeneration, 9);
+  assert.deepEqual(reasons, [{ inputOnly: true }, { inputOnly: false }, { inputOnly: false }]);
+});
+
+test("a drained StackChan reply's stale capture cannot block the next start", async () => {
+  const captures = [];
+  const gateway = new StackchanSerialGateway({ onPttStart: options => captures.push(options) });
+  gateway.captureSession = { valid: true, startSequence: 7, playbackSequence: 12 };
+  gateway.handleFrame({ type: FRAME_TYPES.PTT_START, sequence: 8, payload: Buffer.alloc(0) });
+  await gateway.captureQueue;
+  assert.deepEqual(captures, [{ manual: false, sequence: 8 }]);
 });
 
 test("StackChan Live motion waits for capture end and handles delta-only transcripts once", async () => {
@@ -109,7 +257,7 @@ test("StackChan Live motion waits for capture end and handles delta-only transcr
 
 test("physical StackChan face tracking updates the current profile and respects camera access", async () => {
   const { readFileSync } = require("node:fs");
-  const { runInNewContext } = require("node:vm");
+  const { createContext, runInContext } = require("node:vm");
   const main = readFileSync(require.resolve("../main.cjs"), "utf8");
   const source = main.slice(main.indexOf("function createRlcd42Gateway("),
     main.indexOf("async function configureRlcd42("));
@@ -123,7 +271,9 @@ test("physical StackChan face tracking updates the current profile and respects 
     stackchanPrivacyMuted: false,
     configureRlcd42: patch => changes.push(patch.faceTrackingEnabled),
   };
-  runInNewContext(source, context);
+  createContext(context);
+  wireCharacterDevices(context, main);
+  runInContext(source, context);
   const { onInput } = context.createRlcd42Gateway().callbacks;
   await onInput({ event: 9, button: 0, durationMs: 1 });
   await onInput({ event: 9, button: 0, durationMs: 0 });
@@ -345,13 +495,17 @@ test("StackChan preloads Wi-Fi PCM in bounded ordered batches and stops on cance
   gateway.transport = "wifi";
   gateway.connectionState = "ready";
   gateway.capabilities = {
-    capabilities: { audio: { playback: true, playbackStatus: true, completePlaybackSamples: 262144 } },
+    capabilities: { audio: {
+      playback: true, playbackStatus: true, completePlaybackSamples: 262144,
+      stagedPlaybackSamples: 262144, imaAdpcm: true, preferPcm16ForBufferedSpeech: true,
+    } },
   };
   const chunks = [];
   let releaseBatch, batchArrived;
   const firstBatch = new Promise(resolve => { batchArrived = resolve; });
   gateway.writeWithAck = async () => {};
   gateway.writeFramesWithAck = async frames => {
+    assert(frames.every(({ payload }) => payload.length === 4096));
     chunks.push(...frames.map(({ payload }) => payload[0]));
     await new Promise(resolve => {
       releaseBatch = resolve;
@@ -373,7 +527,8 @@ test("a timeout during the second TTS sentence resets only that sentence before 
   gateway.transport = "wifi";
   gateway.connectionState = "ready";
   gateway.capabilities = { capabilities: { audio: {
-    playback: true, playbackStatus: true, completePlaybackSamples: 262144, imaAdpcm: true,
+    playback: true, playbackStatus: true, completePlaybackSamples: 262144, stagedPlaybackSamples: 262144,
+    imaAdpcm: true, preferPcm16ForBufferedSpeech: true,
   } } };
   const played = [];
   let staged = [];
@@ -395,6 +550,7 @@ test("a timeout during the second TTS sentence resets only that sentence before 
   await gateway.playPcm16(pcm);
   assert.equal(begins, 3);
   assert.equal(played.length, 2);
+  assert.deepEqual(Buffer.concat(played[0]), pcm);
   assert.deepEqual(played[1], played[0]);
 });
 
@@ -407,6 +563,9 @@ test("StackChan negotiates independently decodable IMA ADPCM packets over Wi-Fi"
   };
   const frames = new Map();
   gateway.writeWithAck = async (type, payload) => frames.set(type, payload);
+  gateway.writeFramesWithAck = async batch => {
+    for (const { type, payload } of batch) frames.set(type, payload);
+  };
   const pcm = Buffer.alloc(8);
   [100, 111, 97, 112].forEach((sample, index) => pcm.writeInt16LE(sample, index * 2));
   const generation = await gateway.beginPcm16Playback();
@@ -549,8 +708,8 @@ test("RLCD and StackChan retain independent profiles and encrypted keys", () => 
   const encryption={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(`encrypted:${s}`),decryptString:b=>b.toString().replace(/^encrypted:/,"")};
   const prefs=new Preferences(path.join(dir,"preferences.json"),encryption);
   prefs.patch({characterDeviceType:STACKCHAN_BOARD,deviceProfiles:{
-    "rlcd42-default":{type:"waveshare-rlcd-4.2",deviceId:"cd-rlcd-001122334455",port:"COM4"},
-    "stackchan-default":{type:STACKCHAN_BOARD,deviceId:"stackchan-aabbccddeeff",port:"COM5",captureMode:"hands-free"},
+    "rlcd42-default":{type:"waveshare-rlcd-4.2",deviceId:"cd-rlcd-001122334455",port:"COM4",jevAddressMode:"standard"},
+    "stackchan-default":{type:STACKCHAN_BOARD,deviceId:"stackchan-aabbccddeeff",port:"COM5",captureMode:"hands-free",jevAddressMode:"living"},
   }});
   prefs.setDevicePairingToken("rlcd42-default","aa".repeat(32));
   prefs.setDevicePairingToken("stackchan-default","bb".repeat(32));
@@ -559,6 +718,8 @@ test("RLCD and StackChan retain independent profiles and encrypted keys", () => 
   assert.equal(reloaded.data.deviceProfiles["rlcd42-default"].port,"COM4");
   assert.equal(reloaded.data.deviceProfiles["stackchan-default"].port,"COM5");
   assert.equal(reloaded.data.deviceProfiles["stackchan-default"].captureMode,"hands-free");
+  assert.equal(reloaded.data.deviceProfiles["rlcd42-default"].jevAddressMode,"standard");
+  assert.equal(reloaded.data.deviceProfiles["stackchan-default"].jevAddressMode,"living");
   assert.equal(reloaded.getDevicePairingToken("rlcd42-default"),"aa".repeat(32));
   assert.equal(reloaded.getDevicePairingToken("stackchan-default"),"bb".repeat(32));
 });

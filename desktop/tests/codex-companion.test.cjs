@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { wireCharacterDevices } = require("./character-device-harness.cjs");
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -261,6 +262,7 @@ test('actual RLCD Companion snapshot clears history on idle and keeps attention 
     activeCharacter: () => ({ name: 'コハク' }), interfaceLanguage: () => 'ja',
     buildRlcd42Scene: require('../lib/rlcd42-presentation.cjs').buildRlcd42Scene,
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf('function rlcd42SceneSnapshot()'), main.indexOf('function rlcd42PortraitPackForCharacter(')), ctx);
   let s = ctx.rlcd42SceneSnapshot();
   assert.equal(s.state, 'idle'); assert.equal(s.scene, 'home'); assert.equal(s.caption, '');

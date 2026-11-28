@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { wireCharacterDevices } = require("./character-device-harness.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -24,6 +25,7 @@ function harness(target = "rlcd42", stackchan = false) {
     } },
     isEsp32VoiceTarget: (value) => ["rlcd42", "atom-echo"].includes(value),
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("function syncRlcd42LiveCaption("), main.indexOf("function publishSpeechCaption(")), ctx);
   vm.runInContext(main.slice(main.indexOf("  const sendMascotStream ="), main.indexOf('  let pendingNativeWorkRequest =')) + "\nglobalThis.send = sendMascotStream;", ctx);
   return { ctx, syncs, expiry, pc, gestures, stackchanGestures };
@@ -90,6 +92,22 @@ test("final Live caption remains visible without claiming audio is speaking", ()
   assert.equal(buildRlcd42Scene({ liveCaption: true, caption: "字幕", captionMode: "off" }).caption, "");
 });
 
+test("RLCD foregrounds live listening and recognition independently of answer captions", () => {
+  for (const [voiceInputStage, status, label] of [
+    ["listening", "listening", "聞いています…"],
+    ["recognizing", "thinking", "音声を認識しています…"],
+  ]) {
+    const scene = buildRlcd42Scene({
+      voiceInputStage, turn: { status }, caption: "以前の返事", captionMode: "off",
+    });
+    assert.equal(scene.scene, "conversation");
+    assert.equal(scene.caption, label);
+  }
+  const idle = buildRlcd42Scene({ voiceInputStage: "listening", turn: { status: "idle" } });
+  assert.equal(idle.scene, "home");
+  assert.equal(idle.caption, "");
+});
+
 test("recognized StackChan input with no reply settles without stopping the Live session", () => {
   const commands = [], states = [], logs = [];
   let deadline;
@@ -105,6 +123,7 @@ test("recognized StackChan input with no reply settles without stopping the Live
     scheduleRlcd42SceneSync() {}, scheduleRlcd42CaptionExpiry() {},
     gateway: { async setDeviceState(state) { states.push(state); } },
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("function cancelStackchanLiveReplyWait("), main.indexOf("async function esp32PttEnd(")), ctx);
   vm.runInContext('stackchanLiveReplyWait = { capture: { generation: 1 }, gateway, endedAt: Date.now(), recognized: true }; scheduleStackchanLiveReplyDeadline(stackchanLiveReplyWait, 12_000);', ctx);
   deadline();

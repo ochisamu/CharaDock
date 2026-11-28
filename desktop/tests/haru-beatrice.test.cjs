@@ -7,7 +7,7 @@ const { WebSocket, WebSocketServer } = require("ws");
 const { startHaruVoiceProxy } = require("../lib/haru-beatrice.cjs");
 
 test("Haru reply frames are converted in order and the final partial block is flushed", async t => {
-  const upstream = http.createServer((_request, res) => res.end("Talk"));
+  const upstream = http.createServer();
   const ws = new WebSocketServer({ server: upstream });
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
@@ -40,9 +40,9 @@ test("Haru reply frames are converted in order and the final partial block is fl
     },
   }), "conversion failed");
   t.after(() => proxy.stop());
-  assert.equal(await (await fetch(proxy.origin)).text(), "Talk");
-  const refused = await fetch(proxy.origin, { headers: { Origin: "https://example.com" } });
-  assert.equal(refused.status, 403);
+  assert.equal((await fetch(proxy.origin)).status, 404);
+  const wrongOrigin = new WebSocket(proxy.origin.replace("http:", "ws:") + "/v1/dialogue", { origin: "https://example.com" });
+  await once(wrongOrigin, "error");
   const client = new WebSocket(proxy.origin.replace("http:", "ws:") + "/v1/dialogue", { origin: proxy.origin });
   await once(client, "open");
   const received = [];

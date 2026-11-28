@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { isKeshinSelection } = require("./keshin-avatar.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const { DEFAULT_REALTIME_VOICE, normalizeRealtimeVoice } = require("./realtime-voice.cjs");
@@ -9,6 +10,7 @@ const { normalizeIrodoriEmotionStrength } = require("./irodori-caption.cjs");
 const { describeBeatriceModel } = require("./beatrice-v2.cjs");
 const { normalizeCharacterWorkspaces } = require("./character-home.cjs");
 const { normalizeContinuationSummaries } = require("./continuation-summary.cjs");
+const { normalizeStackchanFaceHoldMs } = require("./device-protocol-v2.cjs");
 const { normalizeManagedSkills, normalizeSkillAssignments } = require("./skill-library.cjs");
 const {
   assignedMcpServerIds,
@@ -205,11 +207,19 @@ function normalizeDeviceProfiles(value) {
       captionMode: profile.captionMode === "off" ? "off" : "auto",
       speakerEnabled: typeof profile.speakerEnabled === "boolean" ? profile.speakerEnabled : true,
       outputGain: Math.max(50, Math.min(150, Math.round(Number(profile.outputGain) || 100))),
-      ...(type === "m5stack-stackchan-k151" ? { homePitch: Math.max(5, Math.min(20, Math.round(Number(profile.homePitch) || 8))), cameraEnabled: profile.cameraEnabled !== false, faceTrackingEnabled: profile.faceTrackingEnabled === true, ...typeof profile.motionAllowed === "boolean" && { motionAllowed: profile.motionAllowed } } : {}),
+      ...(type === "m5stack-stackchan-k151" ? {
+        homePitch: Math.max(5, Math.min(20, Math.round(Number(profile.homePitch) || 8))),
+        cameraEnabled: profile.cameraEnabled !== false,
+        faceTrackingEnabled: profile.faceTrackingEnabled === true,
+        faceHoldMs: normalizeStackchanFaceHoldMs(profile.faceHoldMs),
+        ...typeof profile.motionAllowed === "boolean" && { motionAllowed: profile.motionAllowed },
+      } : {}),
       microphoneEnabled: typeof profile.microphoneEnabled === "boolean" ? profile.microphoneEnabled : true,
       captureMode: type === "m5stack-stackchan-k151" && profile.captureMode === "camera-hands-free"
         ? "camera-hands-free" : profile.captureMode === "hands-free" ? "hands-free" : "push-to-talk",
       vadThreshold: Math.max(80, Math.min(800, Math.round(Number(profile.vadThreshold) || 120))),
+      ...(["off", "standard", "strict", "living"].includes(profile.jevAddressMode)
+        && { jevAddressMode: profile.jevAddressMode }),
       deviceId: (type === "m5stack-stackchan-k151" ? /^stackchan-[a-f0-9]{12}$/ : /^cd-rlcd-[a-f0-9]{12}$/).test(String(profile.deviceId || "").toLowerCase())
         ? String(profile.deviceId).toLowerCase()
         : "",
@@ -421,7 +431,7 @@ class Preferences {
       if (typeof this.data.realtimeAutoStartOnPet !== "boolean") this.data.realtimeAutoStartOnPet = false;
       if (typeof this.data.workNetworkAccess !== "boolean") this.data.workNetworkAccess = false;
       if (!["ja", "en"].includes(this.data.language)) this.data.language = "ja";
-      this.data.characterAvatarSelections = Object.fromEntries(Object.entries(this.data.characterAvatarSelections || {}).filter(([id,value]) => /^[a-zA-Z0-9_-]{1,100}$/.test(id) && (value === "standard" || id === "amber-avatar" && value === "livliv-kohaku" || typeof value === "string" && /^[a-f0-9-]{36}$/.test(value))));
+      this.data.characterAvatarSelections = Object.fromEntries(Object.entries(this.data.characterAvatarSelections || {}).filter(([id,value]) => /^[a-zA-Z0-9_-]{1,100}$/.test(id) && (value === "standard" || isKeshinSelection(id, value) || id === "amber-avatar" && value === "livliv-kohaku" || typeof value === "string" && /^[a-f0-9-]{36}$/.test(value))));
       if (!["jev", "decisions"].includes(this.data.decisionProvider)) this.data.decisionProvider = "jev";
       if (!["off", "standard", "strict", "living"].includes(this.data.jevAddressMode)) this.data.jevAddressMode = "off";
       if (!["manual", "vad"].includes(this.data.voiceActivationMode)) this.data.voiceActivationMode = "vad";
@@ -648,7 +658,7 @@ class Preferences {
         }]];
       }));
       this.data.realtimeVoice = normalizeRealtimeVoice(this.data.realtimeVoice);
-      if (!["realtime", "streaming-local", "sherpa-onnx", "browser"].includes(this.data.speechInputProvider)) {
+      if (!["realtime", "haru", "streaming-local", "sherpa-onnx", "browser"].includes(this.data.speechInputProvider)) {
         this.data.speechInputProvider = "browser";
       }
       this.data.speechEnhancementEnabled = this.data.speechEnhancementEnabled === true;
@@ -735,7 +745,7 @@ class Preferences {
       if (Object.prototype.hasOwnProperty.call(values, key)) {
         if (key === "backend") { this.data.backend = "codex"; continue; }
         if (key === "codexAuthMode" && !["chatgpt", "codex"].includes(values[key])) continue;
-        if (key === "speechInputProvider" && !["realtime", "streaming-local", "sherpa-onnx", "browser"].includes(values[key])) continue;
+        if (key === "speechInputProvider" && !["realtime", "haru", "streaming-local", "sherpa-onnx", "browser"].includes(values[key])) continue;
         if (key === "haruOutputVoice" && !["original", "beatrice-v2"].includes(values[key])) continue;
         if (key === "decisionProvider" && !["jev", "decisions"].includes(values[key])) continue;
         if (key === "jevAddressMode" && !["off", "standard", "strict", "living"].includes(values[key])) continue;

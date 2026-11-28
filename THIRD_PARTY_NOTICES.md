@@ -398,3 +398,11 @@ Copyright 2026 LivLiv. Apache License 2.0. This product includes software develo
 ## Local VRM renderer
 
 The optional local VRM renderer bundles [Three.js](https://github.com/mrdoob/three.js) 0.180.0 (Copyright Three.js authors) and [@pixiv/three-vrm](https://github.com/pixiv/three-vrm) 3.5.5 (Copyright pixiv Inc.), including its MIT-licensed companion packages. Complete notices and exact versions are retained in [vrm-licenses](vendor/livliv-player/vrm-licenses/README.md) and distributed with `vendor/livliv-player/vrm.js`. It loads only when a VRM appearance is selected. User-imported VRM files and their embedded author/usage metadata remain in the application profile and are not bundled with CharaDock.
+
+## Keshin2D
+
+The WebGL2 avatar renderer and key-shape code in `vendor/keshin2d` come from [Keshin2D](https://github.com/rotejin/Keshin2D), copyright © 2026 ろてじん. Its MIT license is included in `vendor/keshin2d/LICENSE`. CharaDock adapted the renderer for model selection, animation inputs and playback. The playback vowel estimator in `speech.js` uses the LPC and formant calculations from Keshin2D’s `js/lipsync.js`. The sandboxed mascot preload embeds the same estimator.
+
+The iris bounce and shimmer calculations in `vendor/keshin2d/player.js` derive from PuruPuru PNGTuber, copyright 2026 masa, under the Apache License 2.0, as documented in [Keshin2D’s third-party notices](https://github.com/rotejin/Keshin2D/blob/main/THIRD_PARTY_NOTICES.md). See the bundled `LICENSE` and `NOTICE`.
+
+The original and cartoon Kohaku illustrations and their image layers are covered by `DISTRIBUTION_ASSET_LICENSE.md`.

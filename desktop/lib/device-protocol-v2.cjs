@@ -47,6 +47,8 @@ const FRAME_TYPES = Object.freeze({
   SENSOR_REPORT: 0x57,
   INPUT_EVENT: 0x58,
   DISPLAY_COMMIT: 0x59,
+  CAPTURE_BACKCHANNEL: 0x6b,
+  CAPTURE_NOD: 0x6c,
   ACK: 0x7e,
   ERROR: 0x7f,
 });
@@ -187,6 +189,11 @@ function statePayload(state) {
 
 function normalizeVadThreshold(value) {
   return Math.max(80, Math.min(800, Math.round(Number(value) || 120)));
+}
+
+function normalizeStackchanFaceHoldMs(value) {
+  const duration = Number(value);
+  return Number.isFinite(duration) && duration >= 500 && duration <= 3000 ? Math.round(duration / 250) * 250 : 1000;
 }
 
 function captureConfigPayload(mode = "push-to-talk", vadThreshold = 120, { enabled = true } = {}) {
@@ -463,6 +470,7 @@ module.exports = {
   assetChunkPayload,
   assetMetaPayload,
   captureConfigPayload,
+  normalizeStackchanFaceHoldMs,
   characterChangedPayload,
   crc32,
   displayCommitPayload,

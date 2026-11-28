@@ -260,6 +260,10 @@
   api.onCommand((command = {}) => {
     if (command.type === "start") startSession(command);
     if (command.type === "input-start") {
+      if (typeof command.stackchan === "boolean") {
+        outputGate.endHoldMs = command.stackchan ? 1_600 : DEFAULT_END_HOLD_MS;
+        outputGate.threshold = command.stackchan ? .0015 : .004;
+      }
       interrupted = false;
       outputGate.setSuppressed(true);
       nextInputTime = 0;

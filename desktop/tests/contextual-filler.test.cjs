@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { fillerCandidates, decideFiller } = require('../lib/contextual-filler.cjs');
-const answer = (choice, needed = .9) => ({ needed: { type: 'noul', noul: needed }, filler: { type: 'choice', choice, probabilities: { [choice]: .4 } } });
+const vote = choice => ({ type: 'choice', choice, probabilities: { [choice]: .9 } });
+const answer = (choice, needed = .9) => ({ needed: { type: 'noul', noul: needed }, turnFunction: vote('conversation'), filler: vote(choice) });
 const source = fs.readFileSync(require.resolve('../main.cjs'), 'utf8');
 const characters = vm.runInNewContext(source.slice(source.indexOf('const CHARACTERS ='), source.indexOf('let projectRoot =')) + ';CHARACTERS');
 
@@ -59,12 +60,33 @@ test('invalid or low-confidence model responses stay silent; malformed candidate
   for (const response of [null, {}, answer('phrase_0', .69), answer('phrase_0', NaN), answer('phrase_0', 1.1), { ...answer('phrase_0'), filler: { type: 'choice', choice: 'phrase_0', probabilities: {} } }]) {
     assert.equal((await decideFiller({ ask: async () => response }, '相談', { candidates: ['考えてみるね。'] })).text, '');
   }
-  assert.equal((await decideFiller({ ask: () => assert.fail('no valid candidates') }, '相談', { candidates: [] })).text, '');
+  assert.equal((await decideFiller({ ask: () => assert.fail('no fresh candidates') }, '相談', {
+    candidates: [], recentFillers: ['ちょっと待ってね。', '少しお時間ください。'],
+  })).text, '');
 });
 
-test('shared Chat runtime supplies effective character and does not gate filler by greeting regex', () => {
+test('model-classified requests cannot play a reaction to someone sharing a story', async () => {
+  const options = { candidates: ['なるほど、そういう話なんですね。'], waitingPhrases: ['少しお時間いただきますね。'] };
+  const client = { ask: async (_state, questions) => {
+    assert.deepEqual(Object.keys(questions.turnFunction.criteria), ['request', 'conversation', 'silent']);
+    assert.ok(!Object.values(questions.requestFiller.criteria).includes(options.candidates[0]));
+    return { ...answer('phrase_0'), turnFunction: vote('request'), requestFiller: vote('wait_0') };
+  } };
+  assert.deepEqual(await decideFiller(client, 'エンジニア向けニュースは？', options),
+    { text: options.waitingPhrases[0], neededScore: .9, reason: 'request_waiting' });
+  const contextual = await decideFiller({ ask: async () => answer('phrase_0') }, 'こういう話を聞きました。', options);
+  assert.equal(contextual.text, options.candidates[0]);
+  for (const turnFunction of [undefined, vote('silent')]) {
+    const result = await decideFiller({ ask: async () => ({ ...answer('phrase_0'), turnFunction, requestFiller: vote('wait_0') }) },
+      'エンジニア向けニュースは？', options);
+    assert.equal(result.text, '');
+  }
+});
+
+test('shared Chat runtime skips standalone social turns and passes effective character to filler decisions', () => {
   const block = source.slice(source.indexOf('  let thinkingFiller = null;'), source.indexOf('  const stopThinkingFiller ='));
-  assert.doesNotMatch(block, /fastSocialTurn|safeFillerCandidates|Math.random/);
+  assert.match(block, /!fastSocialTurn && preferences.data.thinkingFillerEnabled === true/);
+  assert.doesNotMatch(block, /safeFillerCandidates|Math.random/);
   assert.match(block, /previousReply, character, language/);
   assert.match(block, /recentFillers: recentThinkingFillers/);
   assert.match(block, /interfaceLanguage\(\) === language/);

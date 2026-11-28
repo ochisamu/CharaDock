@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 const { PLAYBACK_CHUNK_BYTES, Rlcd42SerialGateway } = require("./rlcd42-serial.cjs");
-const { FRAME_TYPES, crc32 } = require("./device-protocol-v2.cjs");
+const { FRAME_TYPES, crc32, normalizeStackchanFaceHoldMs } = require("./device-protocol-v2.cjs");
 const { STACKCHAN_GESTURES } = require("./stackchan-gestures.cjs");
 const { handleCaptureFrame } = require("./device-capture-queue.cjs");
 const STACKCHAN_BOARD = "m5stack-stackchan-k151";
@@ -131,9 +131,15 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
     await this.writeWithAck(0x61, Buffer.alloc(0));
   }
 
-  async setCameraControls(enabled, trackFaces) {
-    if (this.capabilities?.capabilities?.camera?.controls !== true) return;
-    await this.writeWithAck(0x64, Buffer.from([enabled ? (trackFaces ? 3 : 1) : 0]));
+  async setCameraControls(enabled, trackFaces, faceHoldMs) {
+    const camera = this.capabilities?.capabilities?.camera;
+    if (camera?.controls !== true) return;
+    const flags = enabled ? (trackFaces ? 3 : 1) : 0;
+    const payload = Buffer.from([flags]);
+    if (camera.conversationDwell !== true) return this.writeWithAck(0x64, payload);
+    const withHold = Buffer.from([flags, 0, 0]);
+    withHold.writeUInt16LE(normalizeStackchanFaceHoldMs(faceHoldMs), 1);
+    await this.writeWithAck(0x64, withHold);
   }
 
   async setHomePitch(degrees) {
@@ -156,6 +162,47 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
     // same input queue if its PTT_END event was lost on the way back.
     if (session && session === this.captureSession && !session.endReceived)
       handleCaptureFrame(this, { type: FRAME_TYPES.PTT_END }, FRAME_TYPES);
+  }
+
+  async useHostCaptureEndpoint(sequence) {
+    const audio = this.capabilities?.capabilities?.audio;
+    const capture = this.captureSession;
+    if (audio?.captureHostEndpoint !== true || audio.captureControlFrame !== 0x69 || !capture || capture.endReceived
+        || !Number.isInteger(sequence) || sequence < 0 || sequence > 0xffff) return false;
+    const payload = Buffer.from([2, sequence & 0xff, sequence >>> 8]);
+    await this.writeWithAck(0x69, payload, { timeoutMs: 350 });
+    return this.captureSession === capture && !capture.endReceived;
+  }
+
+  async playCaptureNod(sequence) {
+    const capture = this.captureSession;
+    if (this.capabilities?.capabilities?.audio?.captureNod !== true ||
+        !capture?.valid || capture.endReceived || capture.startSequence !== sequence ||
+        !Number.isInteger(sequence) || sequence < 0 || sequence > 0xffff) return false;
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16LE(sequence);
+    await this.writeWithAck(FRAME_TYPES.CAPTURE_NOD, payload, { timeoutMs: 350 });
+    return true;
+  }
+
+  async playCaptureBackchannel(sequence, pcm) {
+    const capture = this.captureSession;
+    const audio = this.capabilities?.capabilities?.audio;
+    if (audio?.duplexBackchannel !== true || !capture?.valid || capture.endReceived ||
+        capture.startSequence !== sequence || !Number.isInteger(sequence) || sequence < 0 || sequence > 0xffff ||
+        !Buffer.isBuffer(pcm) || !pcm.length || pcm.length % 2 || pcm.length > 16_000) return false;
+    const header = Buffer.alloc(2);
+    header.writeUInt16LE(sequence);
+    await this.writeWithAck(FRAME_TYPES.CAPTURE_BACKCHANNEL, Buffer.concat([header, encodeImaAdpcm(pcm, { index: 0 })]), {
+      timeoutMs: 350,
+    });
+    return true;
+  }
+
+  supportsVoiceInterruption(sequence) {
+    const playback = this.activePlayback;
+    return this.capabilities?.capabilities?.audio?.voiceInterruption === true &&
+      playback?.sequence === sequence && Boolean(playback.beginPayload?.[10] & 8);
   }
 
   async abortCurrentCapture() {
@@ -207,7 +254,9 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
     });
   }
 
-  async beginPcm16Playback(sampleRate = 16000, totalSamples = 0xffffffff, { onPlaybackReady, onPlaybackCommitted } = {}) {
+  async beginPcm16Playback(sampleRate = 16000, totalSamples = 0xffffffff, {
+    onPlaybackReady, onPlaybackCommitted, voiceInterruption = false,
+  } = {}) {
     this.requirePlayback();
     if (sampleRate !== 16000 || !Number.isInteger(totalSamples) || totalSamples <= 0 || totalSamples > 0xffffffff) throw new Error("StackChan requires mono PCM16/16000 Hz.");
     const generation = ++this.playbackGeneration;
@@ -230,6 +279,7 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
     const imaAdpcm = this.transport === "wifi" && audio?.imaAdpcm === true &&
       (!completeBuffer || audio.preferPcm16ForBufferedSpeech !== true);
     begin[10] = imaAdpcm ? 7 : 3;
+    if (voiceInterruption && audio?.voiceInterruption === true) begin[10] |= 8;
     if (completeBuffer) begin.writeUInt32LE(totalSamples, 11);
     const startedAt = Date.now();
     const display = this.setDeviceState("speaking");
@@ -289,6 +339,7 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
 
   async writePcm16PlaybackBatch(chunks, generation) {
     if (generation !== this.playbackGeneration) return { interrupted: true };
+    if (!chunks.length) return { interrupted: false };
     const playback = this.activePlayback;
     const byteCount = chunks.reduce((total, chunk) => total + chunk.length, 0);
     // Only batch while all chunks are guaranteed to fit. A ring-full retry
@@ -302,14 +353,15 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
       return { interrupted: false };
     }
     playback.batchBudgetBytes -= byteCount;
-    const results = await Promise.allSettled(
-      chunks.map(chunk => this.writeWithAck(FRAME_TYPES.AUDIO_CHUNK,
-        playback.adpcmState ? encodeImaAdpcm(chunk, playback.adpcmState) : chunk)),
-    );
-    if (generation !== this.playbackGeneration) return { interrupted: true };
-    const rejected = results.find(result => result.status === "rejected");
-    if (rejected) throw rejected.reason;
-    return { interrupted: false };
+    try {
+      await this.writeFramesWithAck(chunks.map(chunk => ({
+        type: FRAME_TYPES.AUDIO_CHUNK,
+        payload: playback.adpcmState ? encodeImaAdpcm(chunk, playback.adpcmState) : chunk,
+      })));
+    } catch (error) {
+      if (generation === this.playbackGeneration) throw error;
+    }
+    return { interrupted: generation !== this.playbackGeneration };
   }
 
   async transferPcm16Playback(bytes, generation) {
@@ -327,17 +379,18 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
       // A new Begin discards all staged samples, including any accepted
       // after the missing ACK. Retry in order without replaying an earlier sentence.
       this.log("info", "stackchan-tts-transfer-retry", { totalSamples: playback.totalSamples });
-      const ack = await this.writeWithAck(FRAME_TYPES.AUDIO_BEGIN, playback.beginPayload);
+      const ack = await this.writeWithAck(FRAME_TYPES.AUDIO_BEGIN, playback.beginPayload, this.completeAudioRetry(generation));
       if (generation !== this.playbackGeneration) return { interrupted: true };
       playback.sequence = ack?.sequence;
       if (playback.adpcmState) playback.adpcmState.index = 0;
-      return super.transferPcm16Playback(bytes, generation);
+      return this.writeCompleteAudio(bytes, generation, FRAME_TYPES.AUDIO_CHUNK, playback.adpcmState, { ordered: true });
     }
   }
 
-  async writeCompleteAudio(bytes, generation, type, state) {
+  async writeCompleteAudio(bytes, generation, type, state, { ordered = false } = {}) {
     const retry = this.completeAudioRetry(generation);
-    if (retry) {
+    const wifi = this.transport === "wifi";
+    if (ordered || (!wifi && retry)) {
       // Keep one ordered packet outstanding. Retrying its sequence is safe
       // on staging-capable devices and cannot reorder the buffered PCM.
       for (let offset = 0; offset < bytes.length; offset += PLAYBACK_CHUNK_BYTES) {
@@ -352,8 +405,9 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
         advertisedSize >= PLAYBACK_CHUNK_BYTES && advertisedSize % 2 === 0
       ? Math.min(advertisedSize, COMPLETE_PLAYBACK_MAX_ADPCM_PCM_BYTES)
       : PLAYBACK_CHUNK_BYTES;
-    // Bound each write while retaining an ACK per independently decodable frame.
-    const chunksPerWindow = this.transport === "wifi"
+    // TCP delivers complete-buffer frames in order. Wait once per window while
+    // still validating every frame. Retrying a batch here could reorder PCM.
+    const chunksPerWindow = wifi
       ? Math.floor(COMPLETE_PLAYBACK_WINDOW * PLAYBACK_CHUNK_BYTES / chunkBytes) : 1;
     const windowBytes = chunksPerWindow * chunkBytes;
     for (let start = 0; start < bytes.length; start += windowBytes) {
@@ -450,14 +504,15 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
         ? Math.ceil(playback.drainSamples * 1000 / playback.sampleRate)
         : 0;
       const confirmedAt = Date.now();
-      const stagedWifi = playback?.completeBuffer && this.transport === "wifi" &&
+      const stagedTransfer = playback?.completeBuffer &&
         this.capabilities?.capabilities?.audio?.stagedPlaybackSamples > 0;
+      const stagedWifi = stagedTransfer && this.transport === "wifi";
       const deadline = confirmedAt + bufferedDurationMs + (stagedWifi ? 6_000 : 2_500);
       while (generation === this.playbackGeneration) {
         // A verified finite phrase has a known minimum playback time. During
         // most of it, give the link to the staged upload, while checking for
         // cancellation. Still require a device drain response to advance.
-        if (stagedWifi) {
+        if (stagedTransfer) {
           const earliestDrainAt = (playback.firstSoundAt || confirmedAt) + bufferedDurationMs - 120;
           const beforeDrainMs = earliestDrainAt - Date.now();
           if (beforeDrainMs > 0) {

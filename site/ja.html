@@ -46,8 +46,8 @@
         <h1>デスクトップに、<br><em>会話できる</em><br>相棒を。</h1>
         <p class="hero-lead">声を聞き、あなたを覚え、キャラクターホームや選んだプロジェクトでCodexと一緒に作業する。できたものは会話の流れのまま開けます。</p>
         <div class="hero-actions" id="download">
-          <a class="button button-primary" href="__RELEASE_URL__">Windows版を入手 <span aria-hidden="true">↓</span></a>
-          <a class="button button-secondary" href="#workspace">体験を見る</a>
+          <a class="button button-primary" href="https://apps.microsoft.com/detail/9nxd2k8fxv3v">Microsoft Storeで入手</a>
+          <a class="button button-secondary" href="__RELEASE_URL__">GitHubから入手</a>
         </div>
         <p class="release-note">v__VERSION__ · Windows 10/11 x64 · プレリリース</p>
       </div>
@@ -107,11 +107,8 @@
           <div>
             <p class="feature-kicker">Codex Avatar Studio</p>
             <h3>一枚絵から、あなたの相棒を。</h3>
-            <p>標準の目・口・表情差分、髪レイヤー、動きの初期値、性格と話し方までまとめて生成。追加後すぐPuruPuru対応キャラとして使えます。</p>
           </div>
-          <div class="studio-flow" aria-label="一枚絵からキャラクターができる流れ">
-            <span>1 image</span><i>→</i><span>expression layers</span><i>→</i><span>1 companion</span>
-          </div>
+          <p>標準の目・口・表情差分、髪レイヤー、動きの初期値、性格と話し方までまとめて生成。追加後すぐPuruPuru対応キャラとして使えます。</p>
         </article>
 
         <article class="feature-card card-voice">
@@ -128,6 +125,18 @@
           <h3>「見ていい？」を、会話の中で。</h3>
           <p>画面共有やブラウザー操作は会話の中で確認。同じ操作の明確な続きだけ最大5分、別サイトや別目的ではもう一度確認します。</p>
           <div class="permission-pill" aria-hidden="true"><span>この操作を許可</span><span>やめる</span></div>
+        </article>
+
+        <article class="feature-card feature-wide" id="keshin2d">
+          <div>
+            <p class="feature-kicker">Keshin2D</p>
+            <h3>コハクの見た目を切り替える</h3>
+            <p>「キャラクター → 見た目」で原画版とカートゥーン版を選べます。動画では、同じ台詞を話しながら「喜ぶ」ときの目元と口の動きを見比べられます。</p>
+            <p>手持ちのKeshin2Dモデルも追加できます。PCでは <code>model.json</code> かZIP、ペアリング済みのスマホのLinkではZIPを読み込みます。 <a href="https://github.com/rotejin/Keshin2D">Keshin2D 公式リポジトリ</a></p>
+          </div>
+          <video class="keshin-preview" controls playsinline muted preload="none" poster="assets/keshin2d-kohaku.webp" width="864" height="384" aria-label="コハクの原画版とカートゥーン版の動き（無音）">
+            <source src="assets/keshin2d-kohaku.mp4" type="video/mp4">
+          </video>
         </article>
       </div>
     </section>

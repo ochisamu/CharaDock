@@ -95,6 +95,45 @@ test('settings reset invalidates pending classification and remembered windows',
   gate.classify = async () => 'reply';
   gate.remember('どうしますか？'); assert.equal((await check('はい')).accepted, false);
 });
+
+test('desk and living room use independent settings and reply windows', async () => {
+  const modes = { "rlcd42-default": "standard", "stackchan-default": "living" };
+  const desk = "rlcd42-default", living = "stackchan-default";
+  const call = (gate, source, text = "テストです") => gate.check(text, { handsfree: true, source });
+  let classification = "uncertain";
+  const gate = new JevAddressGate({
+    mode: source => modes[source], enabled: () => true, context: () => "Kohaku",
+    classify: async () => classification,
+  });
+  assert.equal((await call(gate, desk)).accepted, true);
+  assert.equal((await call(gate, living)).accepted, false);
+  classification = "addressed";
+  await call(gate, living, "傘いるかな");
+  gate.remember("傘を持って行く？", { userText: "傘いるかな", source: desk });
+  classification = "reply";
+  assert.equal((await call(gate, living)).accepted, false);
+  gate.remember("傘を持って行く？", { userText: "傘いるかな", source: living });
+  assert.equal((await call(gate, living)).accepted, true);
+  gate.resetSource(desk);
+  assert.equal((await call(gate, living)).accepted, true);
+  gate.resetSource(living);
+  assert.equal((await call(gate, living)).accepted, false);
+});
+
+test('only an in-flight request on the updated device is invalidated', async () => {
+  const resolve = new Map();
+  const gate = new JevAddressGate({
+    mode: () => "living", enabled: () => true, context: () => "Kohaku",
+    classify: (text) => new Promise(done => resolve.set(text, done)),
+  });
+  const first = gate.check("first", { handsfree: true, source: "rlcd42-default" });
+  const second = gate.check("second", { handsfree: true, source: "stackchan-default" });
+  gate.resetSource("rlcd42-default");
+  resolve.get("first")("addressed");
+  resolve.get("second")("addressed");
+  assert.equal((await first).reason, "stale");
+  assert.equal((await second).accepted, true);
+});
 test('Jev failure does not arm the device; manual PTT still bypasses without a key', async () => {
   const { state, gate, check } = setup();
   gate.classify = async () => { throw Error('synthetic failure'); };
@@ -143,7 +182,8 @@ test('specific replies use a lower threshold only with recent reply context', as
 });
 test('PC, ATOM Echo and RLCD keep the same post-ASR admission; VAD module stays independent', () => {
   const main = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
-  assert.match(main, /jevAddressGate\.check\(message, \{ handsfree: capture.handsfree, source: deviceKind \}\)/);
+  assert.match(main, /const source = capture\.admission\.deviceId;/);
+  assert.match(main, /jevAddressGate\.check\(message, \{ handsfree: capture\.handsfree, source, faceMotion \}\)/);
   assert.match(main, /jevAddressGate\.check\(text, \{ handsfree: true, source: "desktop" \}\)/);
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../lib/device-speech-gate.cjs'), 'utf8'), /Jev/);
 });

@@ -11,7 +11,7 @@ function phaseStatus(phase: string, mode: InteractionMode, current: TurnStatus):
   if (phase === "activity" || phase === "announcement") return mode === "work" ? "working" : "thinking";
   if (phase === "delta" || phase === "realtime-caption") return "speaking";
   if (phase === "done" || phase === "realtime-work-complete") return "complete";
-  if (phase === "interrupted") return "interrupted";
+  if (phase === "interrupted" || phase === "cancelled") return "interrupted";
   if (phase === "error") return "error";
   return current;
 }
@@ -25,6 +25,7 @@ function requestedAudioRoute(payload: TurnStreamPayload): AudioRoute {
 }
 
 function authoritativeText(payload: TurnStreamPayload, fallback: string): string {
+  if (payload.phase === "activity" || (payload.phase === "announcement" && payload.kind === "filler")) return fallback;
   for (const value of [payload.displayText, payload.text, payload.message]) {
     if (typeof value === "string" && value.trim()) return value.trim();
   }

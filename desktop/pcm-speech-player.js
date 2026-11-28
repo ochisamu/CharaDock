@@ -113,10 +113,10 @@
     } } finally { signal?.removeEventListener('abort', abort); }
     return played;
   }
-  function create({ context, next, cancel, bufferMs = 0, isCurrent = () => true, onStart = () => {}, onLevel = () => {}, scheduleFrame = cb => requestAnimationFrame(cb), cancelFrame = id => cancelAnimationFrame(id) }) {
-    let stopped = false, frame = 0, caption = "", pullingDone = false, finish;
+  function create({ context, destination = context.destination, next, cancel, bufferMs = 0, isCurrent = () => true, onStart = () => {}, onLevel = () => {}, scheduleFrame = cb => requestAnimationFrame(cb), cancelFrame = id => cancelAnimationFrame(id) }) {
+    let stopped = false, frame = 0, caption = null, pullingDone = false, finish;
     const timers = new Set();
-    const analyser = context.createAnalyser(); analyser.fftSize = 256; analyser.connect(context.destination);
+    const analyser = context.createAnalyser(); analyser.fftSize = 2048; analyser.connect(destination);
     const data = new Float32Array(analyser.fftSize);
     const cancelled = new Promise(resolve => { finish = resolve; });
     const queue = createQueue({ context, destination: analyser, bufferMs, adaptive: bufferMs > 0, maxBufferSeconds: Infinity,
@@ -132,7 +132,7 @@
       if (!isCurrent()) { stop(); return; }
       analyser.getFloatTimeDomainData(data);
       let energy = 0; for (const v of data) energy += v*v;
-      onLevel(Math.min(1,Math.sqrt(energy/data.length)*8));
+      onLevel(Math.min(1,Math.sqrt(energy/data.length)*8), data, context.sampleRate);
       frame = scheduleFrame(level);
     }
     function stop() {

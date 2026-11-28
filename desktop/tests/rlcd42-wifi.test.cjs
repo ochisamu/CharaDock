@@ -14,6 +14,7 @@ const {
   HOST_PROOF_DOMAIN,
   HOST_PREFIX,
   Rlcd42WifiGateway,
+  createCharacterDeviceWifiDiscovery,
 } = require("../lib/rlcd42-wifi.cjs");
 
 const BOARD = "waveshare-esp32-s3-rlcd-4.2";
@@ -36,6 +37,37 @@ function waitFor(predicate, timeoutMs = 2_000) {
 function ack(type, sequence) {
   return encodeFrame(FRAME_TYPES.ACK, sequence, Buffer.from([type, 0, 0, 0]));
 }
+
+test("StackChan and RLCD share discovery and advertise independent TCP ports", async (context) => {
+  const host = "127.0.0.1";
+  const stackchanBoard = "m5stack-stackchan-k151";
+  const discovery = createCharacterDeviceWifiDiscovery({ host, port: 0 });
+  const lcd = new Rlcd42WifiGateway({ host, discovery, audioPort: 0 });
+  const stackchan = new Rlcd42WifiGateway({ host, expectedBoard: stackchanBoard, discovery, audioPort: 0 });
+  const lcdId = "cd-rlcd-001122334455";
+  const stackchanId = "stackchan-112233445566";
+  const udp = dgram.createSocket("udp4");
+  context.after(async () => {
+    udp.close();
+    await Promise.all([lcd.disconnect(), stackchan.disconnect()]);
+  });
+  await Promise.all([
+    lcd.configure({ enabled: true, deviceId: lcdId, token: "12".repeat(32) }),
+    stackchan.configure({ enabled: true, deviceId: stackchanId, token: "34".repeat(32) }),
+  ]);
+  const port = lcd.status().discoveryPort;
+  assert.equal(stackchan.status().discoveryPort, port);
+  assert.notEqual(lcd.status().audioPort, stackchan.status().audioPort);
+  const find = async (deviceId, board) => {
+    const reply = new Promise(resolve => udp.once("message", message => resolve(String(message))));
+    udp.send(`${DISCOVERY_PREFIX}${deviceId} ${board}`, port, host);
+    return reply;
+  };
+  assert.equal(await find(lcdId, BOARD), `${HOST_PREFIX}${host} ${lcd.status().audioPort}`);
+  assert.equal(await find(stackchanId, stackchanBoard), `${HOST_PREFIX}${host} ${stackchan.status().audioPort}`);
+  await lcd.disconnect();
+  assert.equal(await find(stackchanId, stackchanBoard), `${HOST_PREFIX}${host} ${stackchan.status().audioPort}`);
+});
 
 test("RLCD Wi-Fi gateway discovers, authenticates, and streams ordered microphone input", async (context) => {
   const token = "ab".repeat(32);

@@ -4,7 +4,7 @@
   "use strict";
 
   const DEFAULT_AVATAR_IMAGE_SIZE = { w: 1024, h: 1536 };
-  const { createIdleGazeController, createReactionController, createPerformanceController, performanceWarpPoint } = window.PuruPuruMotionRuntime;
+  const { createIdleGazeController, createReactionController, createPerformanceController, performanceWarpPoint, listeningNodProgress } = window.PuruPuruMotionRuntime;
   const CROP = { x: 0, y: 0, w: DEFAULT_AVATAR_IMAGE_SIZE.w, h: DEFAULT_AVATAR_IMAGE_SIZE.h };
   const DEFAULT_FACE_CENTER = { x: 512, y: 726 };
   const TAU = Math.PI * 2;
@@ -912,6 +912,7 @@
   const meshAvatar = window.CharaDockMeshAvatar.create({engine: window.MeshAvatarStudio,
     onError: error => console.warn("Mesh avatar unavailable; retaining standard appearance", error)});
   if (URL_PARAMS.has("mesh-avatar-preview")) window.CharaDockMeshPreview = meshAvatar;
+  const keshinAvatar = window.CharaDockKeshinAvatar.create({onError: error => console.warn("Keshin2D avatar unavailable", error)});
   const livlivAvatar = window.CharaDockLivlivAvatar.create({engine: window.LivLivPlayer, onError: error => console.warn("LivLiv avatar unavailable", error)});
   window.CharaDockLivlivSnapshot = () => livlivAvatar.snapshot();
   if (URL_PARAMS.has("livliv-avatar-preview")) window.CharaDockLivlivPreview = livlivAvatar;
@@ -924,6 +925,9 @@
   let kohakuMotionPendingInput = null;
   const performanceReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let reactionMotionOutput = reactionMotion.update(0);
+  let listeningNodStartedAt = -Infinity;
+  const listeningNodAmount = () => performanceReducedMotion.matches || shouldFreezeCharacterMotion()
+    ? 0 : listeningNodProgress(performance.now() - listeningNodStartedAt);
   let voiceLevel = 0;
   let voicePeak = 0;
   let mouthMotionLevel = 0;
@@ -6998,6 +7002,8 @@
         try {
           obsLastEventId = Math.max(obsLastEventId, Math.round(Number(event.lastEventId) || 0));
           const data = sanitizeImportedJsonValue(JSON.parse(event.data));
+          if (DESKTOP_MASCOT_MODE && data.listeningNod === true) listeningNodStartedAt = performance.now();
+          keshinAvatar.expression({ ...data, characterId: obsPerformanceCharacter });
           meshAvatar.expression({ ...data, characterId: obsPerformanceCharacter });
           livlivAvatar.expression({ ...data, characterId: obsPerformanceCharacter });
           if (kohakuMotionEnabled && ["nikePerformance", "emotion", "reaction"].some(key => Object.hasOwn(data, key))) {
@@ -7016,6 +7022,7 @@
           obsExternalInput.targetY = clamp(Number(data.targetY) || 0, -3, 3);
           obsExternalInput.angleX = clamp(Number(data.angleX ?? data.targetX) || 0, -3, 3);
           obsExternalInput.angleY = clamp(Number(data.angleY ?? data.targetY) || 0, -3, 3);
+          obsExternalInput.vowel = data.vowel || '';
           obsExternalInput.voiceRaw = clamp(Number(data.voiceRaw) || 0, 0, 2);
           if (Object.prototype.hasOwnProperty.call(data, "forceMouth") || Object.prototype.hasOwnProperty.call(data, "forceEyesClosed") || Object.prototype.hasOwnProperty.call(data, "emotion") || Object.prototype.hasOwnProperty.call(data, "reaction")) {
             obsExternalInput.forceMouth = Number.isInteger(data.forceMouth) ? clamp(data.forceMouth, 0, 2) : null;
@@ -7194,6 +7201,7 @@
 
   async function applyObsSnapshot(snapshot) {
     if (!snapshot || snapshot.type !== "purupuru-obs-snapshot") return false;
+    void keshinAvatar.sync(snapshot.keshinAvatar, String(snapshot.characterId || ""));
     void meshAvatar.sync(snapshot.meshAvatar, String(snapshot.characterId || ""));
     void livlivAvatar.sync(snapshot.livlivAvatar, String(snapshot.characterId || ""));
     if (obsPerformanceCharacter !== String(snapshot?.characterId || "")) {
@@ -10915,14 +10923,15 @@
     const bounce = frozenSetup ? 0 : pyokoVoice * 18 + Math.sin(TAU * animationSeconds * 0.42) * 1.5 + breathY;
     const squash = pyokoVoice;
     const scaleX = baseScale * (1 + squash * 0.025);
-    const scaleY = baseScale * (1 - squash * 0.018);
+    const nod = listeningNodAmount();
+    const scaleY = baseScale * (1 - squash * 0.018 - nod * 0.024);
     const drawW = CROP.w * scaleX;
     const drawH = CROP.h * scaleY;
     const avatarX = DESKTOP_MASCOT_MODE ? 0 : state.avatarX;
     const reactionShakeX = frozenSetup ? 0 : (reactionMotionOutput.shakeX + nikePerformanceOutput.x) * CROP.w * baseScale;
     const reactionOffsetY = frozenSetup ? 0 : (reactionMotionOutput.offsetY + nikePerformanceOutput.y) * CROP.h * baseScale;
     const centerX = stage.w * 0.5 + avatarX + state.angleX * 20 * (state.angleStrength / 100) + swayX + reactionShakeX;
-    const centerY = stage.h * 0.5 + state.avatarY - bounce + state.angleY * 22 * (state.angleStrength / 100) + reactionOffsetY;
+    const centerY = stage.h * 0.5 + state.avatarY - bounce + state.angleY * 22 * (state.angleStrength / 100) + reactionOffsetY + nod * drawH * .022;
     const rollAmt = frozenSetup ? 0 : state.rollStrength / 100;
     const rollIdle = Math.sin(TAU * (animationSeconds * 0.13 + 0.3)) * 5.0 * rollAmt; // 約7.7秒周期の首傾け
     const rotation =
@@ -12832,7 +12841,14 @@
   function drawMeshAvatar(controller = meshAvatar) {
     if (!imagesReady) return false;
     const frozen = shouldFreezeCharacterMotion();
-    const frame = controller.draw({mouth: frozen ? 0 : Number.isInteger(obsExternalInput.forceMouth) ? mouthState / 2 : mouthTargetForVoiceLevel(voiceLevel),
+    const nativeNod = controller === livlivAvatar || controller === keshinAvatar;
+    const nod = listeningNodAmount();
+    const isKeshin = controller === keshinAvatar;
+    const playingSpeech = isKeshin && lastVoiceRaw > .009;
+    const mouth = playingSpeech ? clamp(lastVoiceRaw * 1.45, 0, 1) :
+      Number.isInteger(obsExternalInput.forceMouth) && !(isKeshin && voiceLevel > .015) ? mouthState / 2 : mouthTargetForVoiceLevel(voiceLevel);
+    const frame = controller.draw({nod: nativeNod ? nod : 0, mouth: frozen ? 0 : mouth,
+      vowel: isKeshin && !frozen && playingSpeech ? obsExternalInput.vowel : '',
       level: frozen ? 0 : voiceLevel, blink: !frozen && blinkClosed,
       gazeX: obsExternalInput.targetX / 3, gazeY: obsExternalInput.targetY / 3,
       motion: state, reduced: performanceReducedMotion.matches || frozen});
@@ -12840,17 +12856,19 @@
     clearCharacterCanvas();
     const scale = Math.min(CROP.w / frame.width, CROP.h / frame.height);
     charCtx.drawImage(frame, (CROP.w-frame.width*scale)/2, CROP.h-frame.height*scale, frame.width*scale, frame.height*scale);
-    return drawIndependentAvatarFrame(frozen);
+    return drawIndependentAvatarFrame(frozen, nativeNod ? 0 : nod);
   }
 
-  function drawIndependentAvatarFrame(frozen) {
+  function drawIndependentAvatarFrame(frozen, nod = listeningNodAmount()) {
     // Authored frames own the pose. Do not add the legacy yaw/bob/hand warp.
     const fit = Math.min(stage.w / (CROP.w + 50), stage.h / (CROP.h * .76));
     const scale = fit * state.avatarSize / 100;
-    const centerX = stage.w * .5 + (DESKTOP_MASCOT_MODE ? 0 : state.avatarX), centerY = stage.h * .5 + state.avatarY;
+    const centerX = stage.w * .5 + (DESKTOP_MASCOT_MODE ? 0 : state.avatarX);
+    const centerY = stage.h * .5 + state.avatarY + nod * CROP.h * scale * .022;
+    const scaleY = scale * (1 - nod * .024);
     lastCharacterTransform = { centerX, centerY, anchorX: centerX, anchorY: centerY,
-      pivotX: CROP.w / 2, pivotY: CROP.h / 2, scaleX: scale, scaleY: scale, rotation: 0,
-      drawW: CROP.w * scale, drawH: CROP.h * scale, pyokoVoice: 0, frozenSetup: frozen };
+      pivotX: CROP.w / 2, pivotY: CROP.h / 2, scaleX: scale, scaleY, rotation: 0,
+      drawW: CROP.w * scale, drawH: CROP.h * scaleY, pyokoVoice: 0, frozenSetup: frozen };
     syncDesktopMascotTouchBounds(lastCharacterTransform);
     if (!OBS_TRANSPARENT) drawShadow(centerX, centerY + CROP.h * scale * .43, CROP.w * scale * .34, 0);
     drawCharacterAnchoredItemLayers("characterBack"); drawCharacterAnchoredItemLayers("faceBack");
@@ -12865,7 +12883,7 @@
     resizeCanvas();
     drawBackground();
     drawItemLayers(ctx, "stageBack");
-    if (drawMeshAvatar(livlivAvatar) || drawMeshAvatar() || drawKohakuAuthoredMotion()) return;
+    if (drawMeshAvatar(keshinAvatar) || drawMeshAvatar(livlivAvatar) || drawMeshAvatar() || drawKohakuAuthoredMotion()) return;
     if (!imagesReady) {
       drawLoading();
       return;

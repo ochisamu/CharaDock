@@ -47,6 +47,13 @@ function likelyRlcd42Port(port = {}) {
   return ["303a", "1a86", "10c4"].includes(item.vendorId);
 }
 
+function normalizeBatteryStatus(battery) {
+  const { percent, state } = battery || {};
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100 ||
+      !["idle", "charging", "full", "discharging"].includes(state)) return null;
+  return { percent, state };
+}
+
 function validatedDevice(hello, capabilities, expectedBoard = EXPECTED_BOARD) {
   if (!hello || hello.board !== expectedBoard) throw new Error(`選択したポートの機種が一致しません: ${expectedBoard}`);
   if (!capabilities || Number(capabilities.protocol) !== 2 || capabilities.board !== expectedBoard) {
@@ -58,7 +65,8 @@ function validatedDevice(hello, capabilities, expectedBoard = EXPECTED_BOARD) {
       || !display?.bitmap?.includes("rgb565le") || !/^stackchan-[a-f0-9]{12}$/.test(hello.deviceId || "")) {
       throw new Error("StackChanの表示能力または個体IDが一致しません。");
     }
-    return { board: expectedBoard, deviceId: hello.deviceId, firmware: String(hello.firmware || "").slice(0, 80) };
+    return { board: expectedBoard, deviceId: hello.deviceId, firmware: String(hello.firmware || "").slice(0, 80),
+      battery: normalizeBatteryStatus(capabilities.battery) };
   }
   if (Number(display?.width) !== 400 || Number(display?.height) !== 300 || Number(display?.bitsPerPixel) !== 1) {
     throw new Error("RLCD 4.2の表示能力がファームウェア仕様と一致しません。");
@@ -81,6 +89,7 @@ function responseError(response) {
 class Rlcd42SerialGateway {
   constructor({
     expectedBoard = EXPECTED_BOARD,
+    selectUsbPort,
     SerialPortClass = null,
     listPorts = null,
     onInput = async () => {},
@@ -99,6 +108,7 @@ class Rlcd42SerialGateway {
     heartbeatTimeoutMs = HEARTBEAT_TIMEOUT_MS,
   } = {}) {
     this.expectedBoard = expectedBoard;
+    this.selectUsbPort = selectUsbPort;
     this.SerialPortClass = SerialPortClass;
     this.listPortsOverride = listPorts;
     this.callbacks = {
@@ -223,8 +233,14 @@ class Rlcd42SerialGateway {
       return exact;
     }
     const candidates = ports.filter(likelyRlcd42Port);
-    if (candidates.length === 1) return candidates[0];
     if (!candidates.length) throw new Error("RLCD 4.2のUSBシリアルが見つかりません。");
+    if (this.selectUsbPort) {
+      const { SerialPort } = await this.serialApi();
+      const matching = await this.selectUsbPort(candidates, this.expectedBoard, SerialPort);
+      if (matching) return matching;
+      throw new Error("機種に一致するUSBポートを特定できません。接続を確認するか、ポートを選択してください。");
+    }
+    if (candidates.length === 1) return candidates[0];
     throw new Error("ESP32-S3の候補が複数あります。使用するUSBポートを選択してください。");
   }
 
@@ -614,7 +630,18 @@ class Rlcd42SerialGateway {
     }
     if (frame.type === FRAME_TYPES.DEVICE_HELLO) {
       const hello = parseJsonPayload(frame.payload);
-      if (hello?.board === this.expectedBoard) this.device = { ...this.device, ...hello };
+      if (hello?.board !== this.expectedBoard) return;
+      if (this.expectedBoard !== "m5stack-stackchan-k151") {
+        this.device = { ...this.device, ...hello };
+        return;
+      }
+      // Heartbeats carry the latest reading over the active USB or Wi-Fi connection.
+      if (this.connectionState !== "ready" || hello.deviceId !== this.device?.deviceId) return;
+      const battery = normalizeBatteryStatus(hello.battery);
+      if (battery?.percent !== this.device.battery?.percent || battery?.state !== this.device.battery?.state) {
+        this.device.battery = battery;
+        this.notify();
+      }
       return;
     }
     if (frame.type === FRAME_TYPES.CAPABILITIES) {
@@ -655,8 +682,10 @@ class Rlcd42SerialGateway {
         ...(reason === "head-touch" && frame.payload.length >= 2 ? { touchStrength: frame.payload[1] } : {}),
       });
       resetCaptureQueue(this);
-      this.playbackGeneration += 1;
-      Promise.resolve(this.callbacks.onInterrupt()).catch((error) => this.reportCallbackError(error));
+      const inputOnly = reason === "capture-failure" &&
+        this.capabilities?.capabilities?.audio?.captureFailureIsolated === true;
+      if (!inputOnly) this.playbackGeneration += 1;
+      Promise.resolve(this.callbacks.onInterrupt({ inputOnly })).catch((error) => this.reportCallbackError(error));
     }
   }
 
@@ -836,13 +865,26 @@ class Rlcd42SerialGateway {
       const deadline = Date.now() + Math.ceil(playback.totalSamples * 1000 / playback.sampleRate) + 10_000;
       while (true) {
         if (generation !== this.playbackGeneration) return { interrupted: true };
-        const frame = await this.requestFrame(FRAME_TYPES.AUDIO_STATUS, Buffer.alloc(0), FRAME_TYPES.AUDIO_STATUS);
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) throw new Error("RLCD 4.2の音声再生完了を確認できませんでした。");
+        let frame;
+        try {
+          frame = await this.requestFrame(
+            FRAME_TYPES.AUDIO_STATUS, Buffer.alloc(0), FRAME_TYPES.AUDIO_STATUS, Math.min(850, remainingMs),
+          );
+        } catch (error) {
+          if (generation !== this.playbackGeneration) return { interrupted: true };
+          if (error.code !== "DEVICE_RESPONSE_TIMEOUT" || this.connectionState !== "ready") throw error;
+          // The speaker may have drained even if its status frame was lost.
+          // Poll again without interrupting or retransmitting the speech.
+          this.log("info", "rlcd42-audio-status-retry", { generation, transport: this.transport });
+          continue;
+        }
         if (generation !== this.playbackGeneration) return { interrupted: true };
         const state = frame.payload?.length === 1 ? frame.payload[0] : -1;
         if (state === 0) break;
         if (state === 3) { this.activePlayback = null; return { interrupted: true }; }
         if (state !== 1) throw new Error("RLCD 4.2の実機音声再生が失敗しました。");
-        if (Date.now() >= deadline) throw new Error("RLCD 4.2の音声再生完了を確認できませんでした。");
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     } else if (playback?.totalSamples !== 0xffffffff) {

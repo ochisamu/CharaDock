@@ -68,6 +68,7 @@
   let rlcd42Ports = [];
   let audioStream = null;
   let audioContext = null;
+  const playbackVowel = (samples, rate) => state?.avatarAppearance?.keshin ? window.CharaDockKeshinSpeech.vowel(samples, rate) : '';
   let analyser = null;
   let meterFrame = 0;
   let lipSyncActive = false;
@@ -1020,7 +1021,6 @@
   }
 
   let haruBusy = false;
-
   function syncHaruUi(model = state?.haru || {}) {
     const voice = $("#haruOutputVoiceSelect");
     voice.value = state?.haruOutputVoice === "beatrice-v2" ? "beatrice-v2" : "original";
@@ -1048,6 +1048,7 @@
     $("#haruRemoveButton").hidden = !model.installed;
     for (const button of $$("#haruSettings button")) button.disabled = haruBusy || Boolean(model.downloading);
     $("#haruOpenButton").disabled ||= setupRequired;
+    $("#speechInputProviderSelect").querySelector('[value="haru"]').disabled = !model.installed;
     setStatus($("#haruStatus"), model.downloading
       ? localized("Haru 4Bを準備しています…", "Preparing Haru 4B…")
       : model.installed ? localized("Haru 4B Q8_0を使えます。", "Haru 4B Q8_0 is ready.")
@@ -2463,6 +2464,7 @@
     syncCharacterField("characterPersonalityInput", character.personality || "", scopeChanged);
     $("#characterAppearanceTitle").textContent = localized("見た目", "Appearance");
     $("#characterAppearanceLabel").textContent = localized("表示するアバター", "Avatar appearance");
+    $("#importKeshinAvatarButton").textContent = localized("Keshin2Dを読み込む", "Import Keshin2D");
     $("#importMeshAvatarButton").textContent = localized("Mesh Avatarを読み込む", "Import Mesh Avatar");
     $("#characterAppearanceHint").textContent = localized(
       "見た目を切り替えても、声・性格・会話は引き継がれます。",
@@ -3176,6 +3178,7 @@
     if (!state) return;
     const inputNames = {
       realtime: "GPT-Live / Codex Voice",
+      haru: "Haru 4B",
       "streaming-local": localized("ストリーミング音声認識", "Streaming speech recognition"),
       "sherpa-onnx": "sherpa-onnx",
       browser: localized("端末音声認識", "System speech recognition"),
@@ -3982,7 +3985,14 @@
     const enabled = Boolean(rlcd.enabled);
     const stackchan = rlcd.boardType === "m5stack-stackchan-k151";
     $("#characterDeviceBoardSelect").value = stackchan ? "m5stack-stackchan-k151" : "waveshare-rlcd-4.2";
-    $("#characterDeviceBoardSelect").disabled = enabled;
+    $("#characterDeviceBoardLabel").textContent = localized("設定する端末", "Device to configure");
+    $("#characterDeviceConnections").textContent = (state?.characterDevices || []).map(device => {
+      const status = device.connected ? device.transport === "wifi" ? localized("Wi-Fi接続", "Connected over Wi-Fi")
+        : localized("USB接続", "Connected over USB")
+        : device.enabled ? localized("接続待ち", "Waiting for connection")
+        : localized("オフ", "Off");
+      return device.name + " " + status;
+    }).join("　·　");
     $("#rlcd42Title").textContent = activeCharacterDeviceName();
     $("#stackchanFeatureNote").hidden = !stackchan;
     $("#stackchanMotionControls").hidden = !stackchan;
@@ -4045,8 +4055,30 @@
     updateRangeProgress(outputGainInput);
     $("#rlcd42MicrophoneToggle").checked = !privacyMuted && rlcd.microphoneEnabled !== false;
     $("#rlcd42CaptureModeSelect").value = rlcd.captureMode || "push-to-talk";
+    const addressMode = $("#rlcd42AddressModeSelect");
+    addressMode.value = rlcd.jevAddressMode || "inherit";
+    $("#rlcd42AddressModeLabel").textContent = localized("この端末の呼びかけ判定", "Address detection on this device");
+    $("#rlcd42AddressModeHelp").textContent = localized("ハンズフリーで通常TTSを使うときに適用します。", "Applies to hands-free input with standard TTS.");
+    const addressOptions = {
+      inherit: ["共通設定に従う", "Use shared setting"], off: ["オフ", "Off"],
+      standard: ["標準", "Standard"], strict: ["厳しめ", "Strict"], living: ["リビング向け", "Living room"],
+    };
+    for (const option of addressMode.options) option.textContent = localized(...addressOptions[option.value]);
     const cameraConversation = rlcd.captureMode === "camera-hands-free";
     const handsFree = rlcd.captureMode === "hands-free" || cameraConversation;
+    $("#stackchanFeatureNote").textContent = cameraConversation && rlcd.cameraTapReady
+      ? localized("顔と声で会話を始められます。頭を一度タップして話すこともできます。話し終えると録音が止まります。",
+        "Start a conversation with your face and voice, or tap the head once and speak. Recording stops when you finish.")
+      : localized("頭に触れたまま話し、再生中のタッチで割り込みます。話す声に口が合い、動きを有効にすると相づちや返事に首の仕草が加わります。",
+        "Hold the head sensor to speak, and touch it during playback to interrupt. Mouth movement follows speech. Enable motion for head gestures.");
+    const faceHold = $("#stackchanFaceHoldInput");
+    $("#stackchanFaceHoldSettings").hidden = !cameraConversation || !rlcd.faceHoldReady || rlcd.cameraEnabled === false;
+    $("#stackchanFaceHoldLabel").textContent = localized("顔を検知してからの待ち時間", "Face detection delay");
+    $("#stackchanFaceHoldHelp").textContent = localized("長くすると、通りすがりに反応しにくくなります。", "A longer delay reduces activation when someone walks past.");
+    faceHold.disabled = rlcd.microphoneEnabled === false || privacyMuted;
+    if (document.activeElement !== faceHold) faceHold.value = String(rlcd.faceHoldMs || 1000);
+    $("#stackchanFaceHoldValue").textContent = localized(`${Number(faceHold.value) / 1000}秒`, `${Number(faceHold.value) / 1000} s`);
+    updateRangeProgress(faceHold);
     $("#rlcd42CaptureModeSelect").disabled = rlcd.microphoneEnabled === false;
     const vadThresholdInput = $("#rlcd42VadThresholdInput");
     if (document.activeElement !== vadThresholdInput) vadThresholdInput.value = String(Math.max(80, Math.min(800, Number(rlcd.vadThreshold) || 120)));
@@ -4073,6 +4105,24 @@
       : localized("現在は接続されていません", "No active connection");
     badge.classList.toggle("is-ready", Boolean(rlcd.connected));
     badge.classList.toggle("is-warning", rlcd.connectionState === "error");
+    const battery = stackchan && rlcd.connected ? rlcd.device?.battery : null;
+    const batteryStatus = $("#stackchanBatteryStatus");
+    batteryStatus.hidden = !battery;
+    if (battery) {
+      const percent = `${battery.percent}%`;
+      const level = localized(`電池 ${percent}`, `Battery ${percent}`);
+      const charging = battery.state === "charging";
+      const full = battery.state === "full";
+      const condition = charging ? localized("充電中", "Charging") : full ? localized("充電済み", "Charged") : "";
+      const description = condition ? `${level} · ${condition}` : level;
+      $("#stackchanBatteryPercent").textContent = percent;
+      batteryStatus.title = description;
+      batteryStatus.setAttribute("aria-label", description);
+      batteryStatus.style.setProperty("--battery-level", percent);
+      batteryStatus.classList.toggle("is-charging", charging);
+      batteryStatus.classList.toggle("is-full", full);
+      batteryStatus.classList.toggle("is-low", battery.percent <= 15 && battery.state === "discharging");
+    }
     $("#syncRlcd42DisplayButton").disabled = !rlcd.connected;
     $("#testRlcd42SpeakerButton").disabled = !rlcd.connected
       || rlcd.speakerEnabled === false
@@ -4605,13 +4655,13 @@
     source.connect(analyser);
     lipSyncActive = true;
     $("#micLipSyncButton")?.setAttribute("aria-pressed", "true");
-    const samples = new Uint8Array(analyser.fftSize);
+    const samples = new Float32Array(analyser.fftSize);
     const update = (now) => {
       if (!lipSyncActive) return;
-      analyser.getByteTimeDomainData(samples);
+      analyser.getFloatTimeDomainData(samples);
       let sum = 0;
       for (const value of samples) {
-        const sample = (value - 128) / 128;
+        const sample = value;
         sum += sample * sample;
       }
       const rms = Math.sqrt(sum / samples.length);
@@ -4620,7 +4670,7 @@
       if (meter) meter.style.width = `${Math.min(100, level * 85)}%`;
       if (now - lastVoiceSentAt > 48) {
         lastVoiceSentAt = now;
-        api.sendVoiceLevel(level).catch(() => {});
+        api.sendVoiceLevel(level, playbackVowel(samples, audioContext.sampleRate)).catch(() => {});
       }
       meterFrame = requestAnimationFrame(update);
     };
@@ -4742,7 +4792,7 @@
     if (realtimeOutputSuppressed) api.sendVoiceLevel(0).catch(() => {});
   }
 
-  function reportRealtimeOutputRms(rawRms, now = performance.now()) {
+  function reportRealtimeOutputRms(rawRms, now = performance.now(), samples, rate) {
     if (realtimeOutputSuppressed) return;
     if (!(Number(rawRms) > 0)) {
       realtimeSpeechEnvelope.reset();
@@ -4752,7 +4802,7 @@
     const level = realtimeSpeechEnvelope.sample(rawRms, now);
     if (now - realtimeMeterLastSentAt < 32) return;
     realtimeMeterLastSentAt = now;
-    api.sendVoiceLevel(level).catch(() => {});
+    api.sendVoiceLevel(level, playbackVowel(samples, rate)).catch(() => {});
   }
 
   function stopRealtimeOutputMeter() {
@@ -4795,7 +4845,7 @@
       analyserNode.getFloatTimeDomainData(realtimeMeterSamples);
       let sum = 0;
       for (const sample of realtimeMeterSamples) sum += sample * sample;
-      reportRealtimeOutputRms(Math.sqrt(sum / realtimeMeterSamples.length), now);
+      reportRealtimeOutputRms(Math.sqrt(sum / realtimeMeterSamples.length), now, realtimeMeterSamples, context.sampleRate);
       realtimeMeterFrame = requestAnimationFrame(update);
     };
     realtimeMeterFrame = requestAnimationFrame(update);
@@ -5201,7 +5251,7 @@
       const level = speechEnvelope.sample(Math.sqrt(sum / speechAudioSamples.length), now);
       if (now - lastSentAt >= 32) {
         lastSentAt = now;
-        api.sendVoiceLevel(level).catch(() => {});
+        api.sendVoiceLevel(level, playbackVowel(speechAudioSamples, speechAudioContext.sampleRate)).catch(() => {});
       }
       speechAudioFrame = requestAnimationFrame(update);
     };
@@ -5253,7 +5303,7 @@
       const player = window.CharaDockPcmSpeech.create({ context: speechAudioContext,
         next: id => api.nextTtsChunk(id), cancel: () => result.streamId ? api.cancelTtsStream(result.streamId) : undefined,
         isCurrent: () => token === speechPlaybackToken,
-        onLevel: level => api.sendVoiceLevel(level).catch(() => {}),
+        onLevel: (level, samples, rate) => api.sendVoiceLevel(level, playbackVowel(samples, rate)).catch(() => {}),
       });
       pcmSpeechPlayback = player;
       try { await player.play(result); } finally { if (pcmSpeechPlayback === player) pcmSpeechPlayback = null; }
@@ -5613,7 +5663,7 @@
       renderAtomEchoVadStatus();
     });
     api.onRlcd42CaptureStatus?.((status) => {
-      if (!state?.rlcd42) return;
+      if (!state?.rlcd42 || (status.profileId && status.profileId !== state.rlcd42.profileId)) return;
       state.rlcd42.vadStatus = status;
       renderRlcd42VadStatus();
     });
@@ -5879,7 +5929,19 @@
     $("#rlcd42EnabledToggle").addEventListener("change", saveRlcd42Settings);
     $("#rlcd42TransportSelect").addEventListener("change", saveRlcd42Settings);
     $("#rlcd42PortSelect").addEventListener("change", saveRlcd42Settings);
-    $("#characterDeviceBoardSelect").addEventListener("change", saveRlcd42Settings);
+    $("#characterDeviceBoardSelect").addEventListener("change", async (event) => {
+      const select = event.currentTarget;
+      select.disabled = true;
+      try {
+        state = await api.setRlcd42Config({ boardType: select.value, selectDevice: true });
+        syncUi();
+      } catch (error) {
+        syncRlcd42Ui();
+        setStatus($("#rlcd42Status"), error.message, true);
+      } finally {
+        select.disabled = false;
+      }
+    });
     for (const [id, motionEnabled] of [["stackchanMotionEnable",true],["stackchanMotionDisable",false]]) {
       $("#"+id).addEventListener("click", async () => {
         try {
@@ -5928,6 +5990,30 @@
     });
     $("#rlcd42OutputGainInput").addEventListener("change", saveRlcd42Settings);
     $("#rlcd42CaptureModeSelect").addEventListener("change", saveRlcd42Settings);
+    $("#rlcd42AddressModeSelect").addEventListener("change", async (event) => {
+      try {
+        state = await api.setRlcd42Config({
+          boardType: $("#characterDeviceBoardSelect").value,
+          jevAddressMode: event.currentTarget.value,
+        });
+        syncRlcd42Ui();
+      } catch (error) {
+        state = await api.getState().catch(() => state);
+        syncRlcd42Ui();
+        setStatus($("#rlcd42Status"), error.message, true);
+      }
+    });
+    $("#stackchanFaceHoldInput").addEventListener("input", (event) => {
+      const input = event.currentTarget;
+      $("#stackchanFaceHoldValue").textContent = localized(`${Number(input.value) / 1000}秒`, `${Number(input.value) / 1000} s`);
+      updateRangeProgress(input);
+    });
+    $("#stackchanFaceHoldInput").addEventListener("change", async (event) => {
+      try {
+        state = await api.setRlcd42Config({ boardType: "m5stack-stackchan-k151", faceHoldMs: Number(event.target.value) });
+        syncRlcd42Ui();
+      } catch (error) { setStatus($("#rlcd42Status"), error.message, true); }
+    });
     $("#rlcd42LiveIdleTimeoutToggle").addEventListener("change", saveRlcd42Settings);
     $("#rlcd42VadThresholdInput").addEventListener("input", () => {
       const input = $("#rlcd42VadThresholdInput");
@@ -6350,6 +6436,13 @@
       } finally {
         button.disabled = false;
       }
+    });
+    $('#importKeshinAvatarButton').addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { state = await api.importKeshinAvatar(); syncUi(); }
+      catch (error) { setStatus($('#characterAppearanceStatus'), error.message, true); }
+      finally { button.disabled = false; }
     });
     $('#importLivlivAvatarButton').addEventListener('click',async()=>{
       const button=$('#importLivlivAvatarButton');button.disabled=true;
@@ -6898,8 +6991,9 @@
     for (const [selector, action] of [
       ["#haruDownloadButton", async () => { state.haru = await api.downloadHaru(); }],
       ["#haruOpenButton", async () => {
-        setStatus($("#haruStatus"), localized("Haru 4Bを起動しています…", "Starting Haru 4B…"));
-        await api.openHaru();
+        $("#speechInputProviderSelect").value = "haru";
+        await saveSettings();
+        await api.controlMascotWindow("openChat");
       }],
       ["#haruRemoveButton", async () => {
         if (window.confirm(localized("Haru 4Bのモデルを端末から削除しますか？", "Delete the Haru 4B model from this device?"))) {

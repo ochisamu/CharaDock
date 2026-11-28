@@ -793,7 +793,7 @@ test("Codex client starts WebRTC realtime and forwards transcript events", async
   assert.equal(calls[0].method, "thread/realtime/start");
   assert.equal(calls[0].params.outputModality, "audio");
   assert.equal(calls[0].params.version, "v3");
-  assert.equal(calls[0].params.model, "gpt-live-1-codex");
+  assert.equal(calls[0].params.model, "gpt-live-1.1-codex");
   assert.equal(calls[0].params.codexResponseHandoffMode, "thinking");
   assert.equal(calls[0].params.clientManagedHandoffs, true);
   assert.equal(calls[0].params.delegationAckFiller, false);
@@ -832,7 +832,7 @@ test("Codex client uses the approved top-level Realtime model workaround without
   const starts = calls.filter((call) => call.method === "thread/realtime/start");
   assert.equal(starts.length, 1);
   assert.deepEqual(starts[0].params.transport, { type: "webrtc", sdp: "v=0\r\n..." });
-  assert.equal(starts[0].params.model, "gpt-live-1-codex");
+  assert.equal(starts[0].params.model, "gpt-live-1.1-codex");
   assert.equal(Object.hasOwn(starts[0].params, "session"), false, "The Realtime model must not be nested under session");
   assert.equal(events.filter((event) => event.method === "thread/realtime/error").length, 1);
 });
@@ -1094,6 +1094,17 @@ test("Codex client remembers an interrupt requested while a turn is starting", a
   client.turnStarting = true;
   assert.equal(await client.interruptActiveTurn(), true);
   assert.equal(client.interruptRequested, true);
+});
+
+test("Codex client labels a server-confirmed interruption even with a generic error message", async () => {
+  const client = new CodexAppServerClient();
+  const result = new Promise((resolve, reject) => {
+    client.turnCollectors.set("turn", { resolve, reject, threadId: "thread" });
+  });
+  client.handleLine(JSON.stringify({ method: "turn/completed", params: {
+    threadId: "thread", turn: { id: "turn", status: "interrupted", error: { message: "Stopped" } },
+  } }));
+  await assert.rejects(result, { code: "CODEX_TURN_INTERRUPTED", message: "Stopped" });
 });
 
 test("missing Codex CLI reports a friendly error instead of crashing", async () => {

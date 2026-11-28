@@ -499,12 +499,33 @@ class RemoteCompanionServer {
     const liveAudioRequest = request.method === "POST" && url.pathname === "/api/live/beatrice/audio";
     const streamingSpeechChunkRequest = request.method === "POST" && url.pathname === "/api/streaming-speech/append";
     const avatarSettingsRequest=request.method==='POST'&&url.pathname==='/api/livliv/settings';
-    this.enforceRateLimit(request, avatarSettingsRequest ? 'avatar-settings' : liveAudioRequest ? "live-audio" : streamingSpeechChunkRequest ? "streaming-speech" : "all", avatarSettingsRequest || liveAudioRequest || streamingSpeechChunkRequest ? 1200 : 180);
+    const keshinPart = request.method === 'GET' && /^\/api\/keshin\/[a-f0-9-]{36}\/parts\/\d{1,3}\.png$/.test(url.pathname);
+    if (keshinPart) this.authenticate(request);
+    if (keshinPart) this.enforceRateLimit(request, 'keshin-part', 2048);
+    else this.enforceRateLimit(request, avatarSettingsRequest ? 'avatar-settings' : liveAudioRequest ? "live-audio" : streamingSpeechChunkRequest ? "streaming-speech" : "all", avatarSettingsRequest || liveAudioRequest || streamingSpeechChunkRequest ? 1200 : 180);
     if (request.method === "GET" && url.pathname === "/") return this.sendStatic(response, "index.html", "text/html; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/remote.css") return this.sendStatic(response, "remote.css", "text/css; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/remote-speech-caption.js") return this.sendStatic(response, "remote-speech-caption.js", "text/javascript; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/remote.js") return this.sendStatic(response, "remote.js", "text/javascript; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/live-capture-worklet.js") return this.sendStatic(response, "live-capture-worklet.js", "text/javascript; charset=utf-8");
+    if (request.method === "GET") {
+      const script = ["/desktop/keshin-avatar-runtime.js", "/vendor/keshin2d/player.js", "/vendor/keshin2d/keyshape.js", "/vendor/keshin2d/speech.js"].includes(url.pathname);
+      const model = /^\/assets\/amber-avatar\/keshin2d\/(?:kohaku|kohaku-toon)\/(?:model\.json|parts\/[\w-]+\.png)$/.test(url.pathname);
+      if (script || model) {
+        if (model) this.authenticate(request);
+        const type = script ? "text/javascript; charset=utf-8" : url.pathname.endsWith(".png") ? "image/png" : "application/json";
+        const file = path.resolve(this.rootDir, "../..", "." + url.pathname);
+        let body;
+        try { body = await fs.promises.readFile(file); }
+        catch (error) {
+          if (error.code === "ENOENT") return this.sendJson(response, 404, { error: "Avatar asset not found" });
+          throw error;
+        }
+        response.writeHead(200, securityHeaders(type));
+        response.end(body);
+        return;
+      }
+    }
     if (request.method === "GET" && url.pathname === "/remote-mesh-avatar.js") return this.sendStatic(response, "remote-mesh-avatar.js", "text/javascript; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/remote-authored-avatar.js") return this.sendStatic(response, "remote-authored-avatar.js", "text/javascript; charset=utf-8");
     if (request.method === "GET" && ["/vrm.js", "/livliv.js", "/livliv-avatar-runtime.js", "/livliv-controls.js", "/livliv-controls-ui.js", "/livliv-controls.css"].includes(url.pathname)) {
@@ -538,8 +559,8 @@ class RemoteCompanionServer {
       response.end(body);
       return;
     }
-    if (request.method === "GET" && url.pathname === "/realtime-turn-detection.js") {
-      const body = fs.readFileSync(path.resolve(this.rootDir, "..", "realtime-turn-detection.js"));
+    if (request.method === "GET" && ["/realtime-turn-detection.js", "/speech-endpoint.js"].includes(url.pathname)) {
+      const body = fs.readFileSync(path.resolve(this.rootDir, "..", url.pathname.slice(1)));
       response.writeHead(200, {
         ...securityHeaders("text/javascript; charset=utf-8"),
         "Content-Security-Policy": "default-src 'none'",
@@ -618,6 +639,15 @@ class RemoteCompanionServer {
       if (!asset?.body) throw Object.assign(new Error("Avatar asset not found."),{statusCode:404});
       response.writeHead(200,{...securityHeaders(asset.contentType),"Content-Security-Policy":"default-src 'none'"});response.end(asset.body);return;
     }
+    if (request.method === "GET" && url.pathname.startsWith("/api/keshin/")) {
+      this.authenticate(request);
+      const match = url.pathname.match(/^\/api\/keshin\/([a-f0-9-]{36})\/(model\.json|parts\/\d{1,3}\.png)$/);
+      const asset = match && this.callbacks.getKeshinAsset?.(match[1], match[2]);
+      if (!asset) return this.sendJson(response, 404, {error: "Avatar asset not found"});
+      response.writeHead(200, securityHeaders(asset.contentType));
+      response.end(asset.body);
+      return;
+    }
     if (request.method === "GET" && url.pathname.startsWith("/api/mesh/")) {
       this.authenticate(request);
       const parts = decodeURIComponent(url.pathname).match(/^\/api\/mesh\/([a-f0-9-]{36})\/(rig\.json|built\/[a-zA-Z0-9_/-]+\.(?:json|png))$/);
@@ -666,10 +696,12 @@ class RemoteCompanionServer {
       return;
     }
 
-    if(request.method==='POST'&&url.pathname==='/api/livliv/import'){
-      this.authenticate(request,{csrf:true});this.enforceRateLimit(request,'livliv-import',3);
+    if(request.method==='POST'&&['/api/livliv/import','/api/keshin/import'].includes(url.pathname)){
+      const keshin = url.pathname === '/api/keshin/import';
+      this.authenticate(request,{csrf:true});this.enforceRateLimit(request,keshin ? 'keshin-import' : 'livliv-import',3);
       const characterId=url.searchParams.get('characterId');let bytes=0;const chunks=[];
-      for await(const chunk of request){bytes+=chunk.length;if(bytes>128*1024*1024)throw Object.assign(Error('モデルは128MB以下にしてください。'),{statusCode:413});chunks.push(chunk);}
+      for await(const chunk of request){bytes+=chunk.length;if(bytes>(keshin?80:128)*1024*1024)throw Object.assign(Error(keshin?'ZIPは80MB以下にしてください。':'モデルは128MB以下にしてください。'),{statusCode:413});chunks.push(chunk);}
+      if (keshin) return this.sendJson(response,200,{state:await this.callbacks.importKeshin(Buffer.concat(chunks),characterId,url.searchParams.get('name'))});
       return this.sendJson(response,200,{state:await this.callbacks.importLivliv?.(Buffer.concat(chunks),characterId)});
     }
     if (request.method === "POST" && ["/api/livliv/settings", "/api/livliv/command", "/api/livliv/remove", "/api/appearance", "/api/message", "/api/pet", "/api/interrupt", "/api/settings", "/api/approval", "/api/secure-handoff", "/api/live/start", "/api/live/stop", "/api/live/beatrice/audio", "/api/live/beatrice/stop", "/api/streaming-speech/start", "/api/streaming-speech/append", "/api/streaming-speech/finish", "/api/streaming-speech/cancel", "/api/tts", "/api/tts/next", "/api/tts/cancel", "/api/mcp-app/bridge", "/api/disconnect"].includes(url.pathname)) {

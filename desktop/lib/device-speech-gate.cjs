@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Transport-independent, 16kHz PCM16 admission gate. No ASR or conversation
 // side effects until Silero confirms speech. Each device owns its detector.
+const { createSpeechEndpoint, suggestsContinuation } = require("../speech-endpoint.js");
+
 class DeviceSpeechGate {
   constructor({ createVad, onStart, onChunk, onEnd, onReject = async () => {}, requestEnd = async () => {},
     suppress = () => false, preRollSamples = 8000 }) {
@@ -23,10 +25,16 @@ class DeviceSpeechGate {
     await this.requestEnd();
   }
 
-  async begin({ bypass = false, handsfree = false, localEndpoint = false } = {}) {
+  async begin({ bypass = false, handsfree = false, localEndpoint = false, adaptiveEndpoint = false,
+    negotiateEndpoint, onBackchannel, allowInterruption } = {}) {
     this.cancel();
-    const session = this.current = { bypass, handsfree, localEndpoint, accepted: bypass, buffers: [], buffered: 0, samples: 0, squared: 0, measured: 0 };
-    session.rejected = !bypass && handsfree && this.suppress();
+    const endpoint = localEndpoint && adaptiveEndpoint ? createSpeechEndpoint() : null;
+    const session = this.current = { bypass, handsfree, localEndpoint, endpoint, negotiateEndpoint,
+      allowInterruption, accepted: bypass, buffers: [], buffered: 0, samples: 0, squared: 0, measured: 0 };
+    if (handsfree && endpoint && onBackchannel) {
+      session.backchannel = { send: onBackchannel, peak: 0, voiced: 0, quiet: 0 };
+    }
+    session.rejected = !bypass && handsfree && !allowInterruption && this.suppress();
     try {
       if (session.rejected) {
         if (localEndpoint) await this.requestCaptureEnd(session);
@@ -46,12 +54,67 @@ class DeviceSpeechGate {
     }
   }
 
+  interruptionPending() {
+    const session = this.current;
+    return Boolean(session?.allowInterruption && !session.rejected && !session.endRequested &&
+      (session.accepted || session.allowInterruption()));
+  }
+
+  async forwardLocalSpeech(session, bytes, vad, rms) {
+    const partial = await this.onChunk(bytes);
+    if (this.current !== session) return true;
+    // The hardware's ordinary 500 ms endpoint is faster for short answers.
+    // Ask it to keep this capture open only when ASR sees a continuation.
+    if (session.endpoint && session.negotiateEndpoint && suggestsContinuation(partial?.text)) {
+      const negotiate = session.negotiateEndpoint;
+      session.negotiateEndpoint = null;
+      session.endpointNegotiated = await negotiate();
+      if (!session.endpointNegotiated) session.endpoint = null;
+      if (this.current !== session) return true;
+    }
+    const finish = session.endpoint
+      ? session.endpoint.update({
+        now: session.measured / 16,
+        speaking: vad.detected,
+        candidate: vad.segmentComplete,
+        partial: partial?.text,
+      }) === "finish"
+      : vad.segmentComplete;
+    if (!finish) {
+      this.maybeBackchannel(session, bytes.length / 2, rms, vad, partial?.text);
+      return false;
+    }
+    await this.requestCaptureEnd(session);
+    return true;
+  }
+
+  maybeBackchannel(session, samples, rms, vad, partial) {
+    const cue = session.backchannel;
+    if (!cue) return;
+    cue.peak = Math.max(cue.peak, rms);
+    if (rms >= Math.max(180, cue.peak * 0.20)) {
+      cue.voiced += samples;
+      cue.quiet = 0;
+    } else {
+      cue.quiet += samples;
+    }
+    // Wait for a substantial utterance and a short clause pause. A completed
+    // VAD segment is already too late for a listening acknowledgement.
+    if (!session.endpointNegotiated || vad.segmentComplete || cue.voiced < 19_200 ||
+        cue.quiet < 2_560 || cue.quiet > 6_400 || !suggestsContinuation(partial)) return;
+    session.backchannel = null;
+    void Promise.resolve().then(() => {
+      if (this.current === session && !session.endRequested) return cue.send();
+    }).catch(() => {});
+  }
+
   async chunk(bytes) {
     const s = this.current;
     if (!s || s.rejected || s.endRequested) return;
     if (s.bypass) return this.onChunk(bytes);
     if (!bytes.length || bytes.length % 2) { this.cancel(); throw new Error("Invalid device PCM16 audio"); }
-    if (s.handsfree && !s.accepted && this.suppress()) {
+    if (s.handsfree && !s.accepted &&
+        (s.allowInterruption ? !s.allowInterruption() : this.suppress())) {
       s.rejected = true;
       s.vad?.stop(); s.buffers = [];
       if (s.localEndpoint) await this.requestCaptureEnd(s);
@@ -75,26 +138,25 @@ class DeviceSpeechGate {
             s.buffered -= s.buffers.shift().length / 2;
         }
         const samples = new Float32Array(block.length / 2);
+        let squared = 0;
         for (let i = 0; i < samples.length; i++) {
           const pcm = block.readInt16LE(i * 2);
           samples[i] = pcm / 32768;
-          s.squared += pcm * pcm;
-          s.measured++;
+          squared += pcm * pcm;
         }
+        s.squared += squared;
+        s.measured += samples.length;
+        const rms = Math.sqrt(squared / samples.length);
         const result = s.vad.accept(samples);
         if (s.accepted) {
-          await this.onChunk(block);
-          if (this.current !== s) return;
-          if (result.segmentComplete) {
-            await this.requestCaptureEnd(s);
-            return;
-          }
+          if (await this.forwardLocalSpeech(s, block, result, rms)) return;
           continue;
         }
         if (!result.detected && !result.segmentComplete) continue;
         s.accepted = true;
         if (!s.localEndpoint) s.vad.stop();
-        const admitted = await this.onStart({ handsfree: s.handsfree });
+        const admitted = await this.onStart(s.allowInterruption
+          ? { handsfree: s.handsfree, voiceInterruption: true } : { handsfree: s.handsfree });
         if (this.current !== s) return;
         if (admitted === false) {
           s.accepted = false;
@@ -105,15 +167,12 @@ class DeviceSpeechGate {
         }
         const initial = Buffer.concat(s.buffers);
         s.buffers = [];
-        await this.onChunk(initial);
-        if (this.current !== s) return;
         if (s.localEndpoint) {
-          if (result.segmentComplete) {
-            await this.requestCaptureEnd(s);
-            return;
-          }
+          if (await this.forwardLocalSpeech(s, initial, result, rms)) return;
           continue;
         }
+        await this.onChunk(initial);
+        if (this.current !== s) return;
         if (offset + block.length < bytes.length) await this.onChunk(bytes.subarray(offset + block.length));
         return;
       }

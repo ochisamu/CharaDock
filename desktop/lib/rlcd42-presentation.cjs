@@ -27,6 +27,7 @@ function buildRlcd42Scene({
   caption = "",
   liveCaption = false,
   activityOverride = "",
+  voiceInputStage = "",
   language = "ja",
   transport = "usb",
   nowPlaying = null,
@@ -45,9 +46,10 @@ function buildRlcd42Scene({
   }[String(turn.status || "idle")] || "idle";
   const workMode = status === "idle" ? interactionMode === "work" : turn.mode === "work";
   const visibleCaption = captionMode === "auto" ? truncateUtf8(caption, 960).trim() : "";
-  // Thinking/listening begins before answer text exists. Keep the portrait
-  // full-height until there is something real to put in the caption panel.
+  const voiceInput = (status === "listening" && voiceInputStage === "listening")
+    || (status === "thinking" && voiceInputStage === "recognizing");
   const scene = status === "error" ? "recovery"
+    : voiceInput ? "conversation"
     : liveCaption && visibleCaption ? "conversation"
     : status === "speaking" && visibleCaption ? "conversation" : workMode ? "work"
     : status === "idle" || !visibleCaption ? "home" : "conversation";
@@ -78,7 +80,10 @@ function buildRlcd42Scene({
     approval: status === "approval",
     elapsedSeconds: startedAt ? Math.max(0, Math.min(0xffffffff, Math.floor((currentTime - startedAt) / 1000))) : 0,
     artifactCount: Math.min(0xffff, Array.isArray(turn.artifacts) ? turn.artifacts.length : 0),
-    caption: scene === "conversation" ? visibleCaption : "",
+    caption: voiceInput
+      ? truncateUtf8(activityOverride || (status === "listening"
+        ? text("聞いています…", "Listening…") : text("音声を認識しています…", "Recognizing speech…")), 384)
+      : scene === "conversation" ? visibleCaption : "",
     activity: truncateUtf8(activityOverride || activity, 384),
     nextAction: status === "approval" ? text("許可または却下を選択", "Approve or decline") : "",
     // Reuse the existing bounded footer text channel. Never overwrite speech,

@@ -50,6 +50,7 @@
               <img id="avatarFace" class="avatar-layer face" alt="キャラクター" draggable="false" />
               <img id="avatarFrontHair" class="avatar-layer front-hair" alt="" draggable="false" />
               <canvas id="avatarLivliv" class="avatar-layer authored-avatar" width="640" height="640" hidden aria-hidden="true"></canvas>
+              <canvas id="avatarKeshin" class="avatar-layer authored-avatar" width="640" height="640" hidden aria-hidden="true"></canvas>
               <canvas id="avatarMesh" class="avatar-layer authored-avatar" width="640" height="640" hidden aria-hidden="true"></canvas>
             <canvas id="avatarAuthored" class="avatar-layer authored-avatar" width="640" height="640" hidden aria-hidden="true"></canvas>
             </span>
@@ -117,6 +118,7 @@
     <div class="remote-settings-form">
       <label class="settings-field"><span>キャラクター</span><select id="characterSelect"></select></label>
       <label class="settings-field"><span>見た目</span><select id="appearanceSelect"></select></label>
+      <label class="settings-field"><span id="keshinImportLabel">Keshin2Dを読み込む（ZIP）</span><input id="keshinImport" type="file" accept=".zip" /></label>
       <label class="settings-field"><span>VRM・LivLivを読み込む</span><input id="livlivImport" type="file" accept=".vrm,.livliv,.zip" /></label>
       <div id="livlivControls" hidden></div>
       <label class="settings-field"><span>応答音声</span><select id="responseModeSelect"><option value="tts">通常TTS</option><option value="live">GPT-Live</option></select></label>
@@ -150,6 +152,7 @@
   <script src="/audio-envelope.js"></script>
   <script src="/pcm-speech-player.js"></script>
   <script src="/realtime-turn-detection.js"></script>
+  <script src="/speech-endpoint.js"></script>
   <script src="/mcp-app-host.js"></script>
   <script src="/drawn-pose-runtime.js"></script>
   <script src="/remote-authored-avatar.js"></script>
@@ -159,6 +162,8 @@
   <script src="/remote-mesh-avatar.js"></script>
   <script src="/livliv.js"></script>
   <script src="/livliv-controls.js"></script>
+  <script src="/vendor/keshin2d/speech.js"></script>
+  <script src="/desktop/keshin-avatar-runtime.js"></script>
   <script src="/livliv-avatar-runtime.js"></script>
   <script src="/livliv-controls-ui.js"></script>
   <script src="/remote.js"></script>

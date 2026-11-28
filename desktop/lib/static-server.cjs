@@ -31,7 +31,8 @@ function jsonResponse(response, status, value) {
 }
 
 class MascotStaticServer {
-  constructor(rootDir, { onInput, getMeshAsset, getLivlivAsset } = {}) {
+  constructor(rootDir, { onInput, getKeshinAsset, getMeshAsset, getLivlivAsset } = {}) {
+    this.getKeshinAsset = getKeshinAsset;
     this.getMeshAsset = getMeshAsset;
     this.getLivlivAsset = getLivlivAsset;
     this.rootDir = path.resolve(rootDir);
@@ -74,7 +75,7 @@ class MascotStaticServer {
   }
 
   pushInput(values = {}) {
-    const expressionKeys = ["forceMouth", "forceEyesClosed", "emotion", "reaction", "durationMs", "intensity", "nikePerformance"];
+    const expressionKeys = ["forceMouth", "forceEyesClosed", "emotion", "reaction", "durationMs", "intensity", "nikePerformance", "listeningNod"];
     const persistent = { ...values };
     for (const key of expressionKeys) delete persistent[key];
     this.input = { ...this.input, ...persistent, timestamp: Date.now() };
@@ -118,6 +119,14 @@ class MascotStaticServer {
         const asset = match ? await this.getLivlivAsset?.(match[1], match[2]) : null;
         if (!asset?.body) return jsonResponse(response,404,{error:"Avatar asset not found"});
         response.writeHead(200,{"Content-Type":asset.contentType,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});response.end(asset.body);return;
+      }
+      if (request.method === "GET" && url.pathname.startsWith("/api/keshin/")) {
+        const match = url.pathname.match(/^\/api\/keshin\/([a-f0-9-]{36})\/(model\.json|parts\/\d{1,3}\.png)$/);
+        const asset = match && this.getKeshinAsset?.(match[1], match[2]);
+        if (!asset) return jsonResponse(response, 404, {error: "Avatar asset not found"});
+        response.writeHead(200, {"Content-Type":asset.contentType,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
+        response.end(asset.body);
+        return;
       }
       if (request.method === "GET" && url.pathname.startsWith("/api/mesh/")) {
         const parts = decodeURIComponent(url.pathname).match(/^\/api\/mesh\/([a-f0-9-]{36})\/(rig\.json|built\/[a-zA-Z0-9_/-]+\.(?:json|png))$/);

@@ -6,13 +6,13 @@
   'use strict';
   function create({canvas,shell,runtime,engine,raf=fn=>requestAnimationFrame(fn),cancel=id=>cancelAnimationFrame(id),
     descriptorKey='meshAvatar',className='is-mesh',visible=()=>!document.hidden,reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches,onError=()=>{}}) {
-    const ctx=canvas.getContext('2d'); let frame=null,settings={},mouth=0,level=0,blink=false;
+    const ctx=canvas.getContext('2d'); let frame=null,settings={},mouth=0,level=0,blink=false,vowel='';
     const expose=active=>{canvas.hidden=!active;shell.classList.toggle(className,active);};
     const controller=runtime.create({engine,onError:error=>{stop();expose(false);onError(error);}});
     function stop(){if(frame!==null)cancel(frame);frame=null;}
     function draw(){
       frame=null; if(!visible())return;
-      const surface=controller.draw({mouth,level,blink,motion:settings,reduced:reduced()});
+      const surface=controller.draw({mouth,level,blink,vowel,motion:settings,reduced:reduced()});
       if(!surface || !ctx){expose(false);return;}
       ctx.clearRect(0,0,canvas.width,canvas.height);
       const scale=Math.min(canvas.width/surface.width,canvas.height/surface.height);
@@ -24,11 +24,15 @@
       settings=character?.motion || {};
       const before=controller.status().identity;
       const loading=controller.sync(character?.[descriptorKey],character?.id || '');
-      if(before!==controller.status().identity){stop();expose(false);mouth=level=0;blink=false;}
+      if(before!==controller.status().identity){stop();expose(false);mouth=level=0;blink=false;vowel="";}
       await loading;resume();
     }
     return {sync,expression:controller.expression,command:input=>controller.command?.(input),snapshot:()=>controller.snapshot?.(),visibility:resume,
-      audio(stage,rms){mouth=({closed:0,half:.5,open:1})[stage]??0;level=Math.max(0,Math.min(1,Number(rms)||0));},
+      audio(stage, rms, shape = '') {
+        vowel = shape;
+        level = Math.max(0, Math.min(1, Number(rms) || 0));
+        mouth = descriptorKey === 'keshinAvatar' ? Math.min(1, Math.max(0, (level-.005)*11)) : ({closed:0, half:.5, open:1})[stage] ?? 0;
+      },
       blink(value){blink=Boolean(value);},dispose(){stop();controller.dispose();expose(false);},status:controller.status};
   }
   return {create};

@@ -56,7 +56,7 @@ function renderer(surface, backend, { hiddenHistory = false } = {}) {
     streamingMessage: null, streamingMessageMode: "", activeStreamMode: "", activeStreamTurnId: "", activeStreamWorkRunId: "",
     workHistoryState: {}, detachedRealtimeWorkBusy: false, detachedRealtimeWorkRunId: "",
     streamWorkMode: false, streamHasActivity: false, streamFullText: "", streamCurrentSpeechText: "",
-    streamTtsConfig: { enabled: false }, streamTtsFinished: false, streamTtsDraining: false,
+    streamTtsConfig: { enabled: false }, streamTtsFinished: false, streamTtsDraining: false, streamFillerPending: false,
     streamTtsQueue: [], ttsBusy: false, bubbleHideDuration: 9000, hideTimer: null,
     localized: (_ja, en) => en, uiText: (_ja, en) => en,
     friendlyConversationErrorMessage: (error) => error?.message || error,
@@ -297,3 +297,19 @@ for (const reason of ["connecting", "auto-attachments", "auto-skills", "unavaila
     assert.deepEqual([...r.c.chatSelectedMcpServerIds], ["queued-mcp", "new-mcp"]);
   });
 }
+
+test("desktop drops an unplayed filler before queuing the first answer", () => {
+  const r = renderer("mascot", backendHarness());
+  const speech = [];
+  r.c.stopTtsPlayback = () => { speech.push("cancel pending"); r.c.streamFillerPending = false; };
+  r.c.queueStreamSpeech = segments => {
+    if (segments?.length) r.c.streamFillerPending = Boolean(segments[0].filler);
+    speech.push(...(segments || []).map(segment => segment.text));
+  };
+  r.emit({ phase: "start", ttsEnabled: true });
+  speech.length = 0;
+  r.emit({ phase: "announcement", kind: "filler", text: "Hmm", speechSegments: [{ text: "Hmm" }] });
+  r.emit({ phase: "delta", text: "" });
+  r.emit({ phase: "delta", text: "Answer", speechSegments: [{ text: "Answer" }] });
+  assert.deepEqual(speech, ["Hmm", "cancel pending", "Answer"]);
+});

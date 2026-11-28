@@ -1,5 +1,119 @@
 // SPDX-License-Identifier: Apache-2.0
 const { ipcRenderer, webUtils } = require("electron");
+// BEGIN GENERATED SPEECH ENDPOINT
+const speechEndpoint = (() => {
+  "use strict";
+
+  const CONTINUATION_GRACE_MS = 450;
+
+  function suggestsContinuation(value) {
+    const text = String(value || "").trim();
+    if (!text || /[。.!！？?]["'」』）)\s]*$/u.test(text)) return false;
+    const tail = text.replace(/[、,，…‥\s]+$/u, "");
+    return /(?:けど|けれど(?:も)?|ですが|ますが|ので|からといって|といえば|について(?:は|の)?|に関して(?:は|の)?|たとえば|例えば|それから|それと|あとは)$/u.test(tail)
+      || /(?:^|\s)(?:and|because|but|although|such as|for example|as for|in order to)$/iu.test(tail);
+  }
+
+  // The caller still owns the capture, clock, native VAD and final decode.
+  // A partial only decides whether to wait at a candidate boundary.
+  function createSpeechEndpoint() {
+    let deadline = null;
+    return {
+      reset() { deadline = null; },
+      update({ now, speaking = false, candidate = false, partial = "" }) {
+        if (speaking && !candidate) {
+          const waiting = deadline !== null;
+          deadline = null;
+          return waiting ? "resumed" : "wait";
+        }
+        if (deadline === null) {
+          if (!candidate) return "wait";
+          if (!suggestsContinuation(partial)) return "finish";
+          deadline = now + CONTINUATION_GRACE_MS;
+        }
+        if (now < deadline) return "hold";
+        deadline = null;
+        return "finish";
+      },
+    };
+  }
+
+  function createListeningCue() {
+    let voiced = 0;
+    let quiet = 0;
+    let peak = 0;
+    let sent = false;
+    return {
+      reset() { voiced = quiet = peak = 0; sent = false; },
+      observe({ samples, rms, partial, motionWithoutText = false }) {
+        if (sent) return null;
+        peak = Math.max(peak, rms);
+        if (rms >= Math.max(180 / 32768, peak * .20)) {
+          voiced += samples;
+          quiet = 0;
+        } else quiet += samples;
+        const continuation = suggestsContinuation(partial);
+        if (quiet > 6400 || (continuation ? voiced < 19200 || quiet < 2560
+          : !motionWithoutText || partial || voiced < 28800 || quiet < 3520)) return null;
+        sent = true;
+        return { voice: continuation };
+      },
+    };
+  }
+
+  function createPlaybackEchoGate() {
+    // At 4 kHz, 1800 reference samples cover 450 ms of render/capture delay.
+    // Compare a high-passed mic frame to the recent PCM sent to the speaker.
+    const history = new Float32Array(1800);
+    let length = 0;
+    let observedMs = 0;
+    return {
+      reset() { length = observedMs = 0; },
+      filter(samples, reference, { requireVoice = true } = {}) {
+        const size = Math.min(reference.length, history.length);
+        const offset = Math.max(0, length + size - history.length);
+        history.copyWithin(0, offset, length);
+        length -= offset;
+        history.set(reference.subarray(reference.length - size), length);
+        length += size;
+        observedMs += size / 4;
+
+        let energy = 0;
+        for (const sample of samples) energy += sample * sample;
+        const silence = () => new Float32Array(samples.length);
+        if (requireVoice && (observedMs < 120 || energy < samples.length * .009 ** 2)) return silence();
+        const count = Math.floor(samples.length / 4);
+        if (count < 24 || length < count) return requireVoice ? silence() : samples;
+        const mic = new Float32Array(count);
+        let micEnergy = 0;
+        let previous = 0;
+        for (let i = 0; i < count; i += 1) {
+          const j = i * 4;
+          const average = (samples[j] + samples[j + 1] + samples[j + 2] + samples[j + 3]) / 4;
+          if (i) mic[i] = average - previous;
+          previous = average;
+          micEnergy += mic[i] * mic[i];
+        }
+        if (!micEnergy) return samples;
+        for (let start = 0; start + count <= length; start += 1) {
+          let dot = 0;
+          let refEnergy = 0;
+          for (let i = 1; i < count; i += 2) {
+            const value = history[start + i] - history[start + i - 1];
+            dot += value * mic[i];
+            refEnergy += value * value;
+          }
+          if (refEnergy > .000004 && dot * dot > .15 * micEnergy * refEnergy) return silence();
+        }
+        return samples;
+      },
+    };
+  }
+
+  return Object.freeze({ createSpeechEndpoint, createListeningCue, createPlaybackEchoGate,
+    suggestsContinuation, CONTINUATION_GRACE_MS });
+})();
+// END GENERATED SPEECH ENDPOINT
 // Sandboxed Electron preload scripts can only require Electron and a small set
 // of built-ins, so keep this renderer-safe projection aligned with vad-profile.cjs.
 const VAD_PROFILES = Object.freeze({
@@ -263,6 +377,8 @@ window.addEventListener("DOMContentLoaded", () => {
   let realtimeDataChannel = null;
   let realtimeInputBridge = null;
   let realtimeSessionState = "idle";
+  let haruSession = null;
+  let haruGeneration = 0;
   let externalRealtimeLive = false;
   let realtimeRemoteAudio = null;
   let realtimeOutputSuppressed = false;
@@ -310,6 +426,25 @@ window.addEventListener("DOMContentLoaded", () => {
   let vadEngine = "energy";
   let vadSileroDetected = false;
   let vadSileroSegmentComplete = false;
+  const vadEndpoint = speechEndpoint.createSpeechEndpoint();
+  const vadListeningCue = speechEndpoint.createListeningCue();
+  const vadPlaybackEcho = speechEndpoint.createPlaybackEchoGate();
+  let vadEchoCancellation = false;
+  let vadCaptureSource = "";
+  let vadAudioEpoch = 0;
+  let vadBargeIn = false;
+  let vadPlayedCue = false;
+  let vadVoiceFrames = 0;
+  let vadCueAudio = null;
+  let vadCueTailUntil = 0;
+  let ttsReferenceToken = null;
+  let ttsReferenceUntil = 0;
+  let ttsElementCancel = null;
+  let streamSpeechSuppressed = false;
+  let streamFillerPending = false;
+  let vadPartialText = "";
+  let vadPendingSegment = null;
+  let vadMergedSegments = false;
   let vadSileroSegmentSamples = null;
   let vadSileroQueue = Promise.resolve();
   let vadFrame = 0;
@@ -346,6 +481,83 @@ window.addEventListener("DOMContentLoaded", () => {
   let chatHistoryState = [];
   let workPanelCloseTimer;
   let permissionTimer;
+  // BEGIN GENERATED KESHIN SPEECH
+  const keshinSpeech = (() => {
+function lpc(x, P) {
+  const n = x.length, R = new Float64Array(P + 1);
+  for (let k = 0; k <= P; k++) { let s = 0; for (let i = k; i < n; i++) s += x[i] * x[i - k]; R[k] = s; }
+  if (R[0] < 1e-9) return null;
+  R[0] *= 1.0001;                                   // 少しだけ白色雑音を足して安定させる
+  const a = new Float64Array(P + 1), t = new Float64Array(P + 1);
+  a[0] = 1; let E = R[0];
+  for (let i = 1; i <= P; i++) {
+    let acc = R[i];
+    for (let j = 1; j < i; j++) acc += a[j] * R[i - j];
+    const k = -acc / E;
+    t.set(a);
+    for (let j = 1; j < i; j++) a[j] = t[j] + k * t[i - j];
+    a[i] = k; E *= 1 - k * k;
+    if (E <= 0) return null;
+  }
+  return a;
+}
+// LPC の響きの山（フォルマント）を、低いほうから探す
+function formants(a, fs) {
+  const P = a.length - 1, pk = [];
+  let p2 = 0, p1 = 0;
+  for (let f = 150; f <= 3600; f += 20) {
+    const w = (2 * Math.PI * f) / fs; let re = 1, im = 0;
+    for (let k = 1; k <= P; k++) { re += a[k] * Math.cos(k * w); im -= a[k] * Math.sin(k * w); }
+    const p = 1 / (re * re + im * im);
+    if (p1 > p2 && p1 >= p && f > 190) pk.push([f - 20, p1]);
+    p2 = p1; p1 = p;
+  }
+  return pk;
+}
+
+// F2 は、F1 より上の山のうち、いちばん強いもの（声が高いと、倍音の弱い山が間に出るので、最初の山を取ると外れる）
+function pickF2(pk, f1) {
+  let best = null;
+  for (const q of pk) if (q[0] >= Math.max(f1 + 250, 650) && q[0] <= 3000 && (!best || q[1] > best[1])) best = q;
+  return best;
+}
+
+
+const centers = {a:[780,1250],i:[290,2300],u:[330,1350],e:[480,1900],o:[480,850]};
+function vowel(samples, rate) {
+  if (!samples?.length || !Number.isFinite(rate) || rate < 8000) return '';
+  samples = samples.subarray(0, Math.ceil(rate * .045));
+  const step = Math.max(1, Math.round(rate / 11025));
+  const length = Math.floor(samples.length / step);
+  if (length < 96) return '';
+  const x = new Float64Array(length);
+  let energy = 0, crossings = 0, previous = 0;
+  for (let i=0; i<length; i++) {
+    let mean = 0;
+    for (let j=0; j<step; j++) mean += samples[i*step+j];
+    mean /= step;
+    energy += mean*mean;
+    if ((mean>0)!==(previous>0)) crossings++;
+    x[i] = (mean - .96*previous) * (.54 - .46*Math.cos(2*Math.PI*i/(length-1)));
+    previous = mean;
+  }
+  if (energy/length < .000025 || crossings*rate/(2*step*length)>3000) return '';
+  const fs = rate/step, a = lpc(x, Math.round(fs/1000)+3);
+  if (!a) return '';
+  const peaks = formants(a,fs), f1 = peaks.find(p=>p[0]>=220 && p[0]<=1200)?.[0];
+  const f2 = f1 && pickF2(peaks,f1)?.[0];
+  if (!f2) return '';
+  let best = '', distance = .45;
+  for (const [v,[first,second]] of Object.entries(centers)) {
+    const d = Math.log(f1/(first*1.12))**2 + Math.log(f2/(second*1.12))**2;
+    if (d < distance) { distance = d; best = v; }
+  }
+  return best;
+}
+return {vowel};
+  })();
+  // END GENERATED KESHIN SPEECH
+  const playbackVowel = (samples, rate) => appState?.avatarAppearance?.keshin ? keshinSpeech.vowel(samples, rate) : '';
   // BEGIN GENERATED PCM PLAYER
   const pcmSpeech = (() => {
   function decodePcm(pcm) {
@@ -457,10 +669,10 @@ window.addEventListener("DOMContentLoaded", () => {
     } } finally { signal?.removeEventListener('abort', abort); }
     return played;
   }
-  function create({ context, next, cancel, bufferMs = 0, isCurrent = () => true, onStart = () => {}, onLevel = () => {}, scheduleFrame = cb => requestAnimationFrame(cb), cancelFrame = id => cancelAnimationFrame(id) }) {
-    let stopped = false, frame = 0, caption = "", pullingDone = false, finish;
+  function create({ context, destination = context.destination, next, cancel, bufferMs = 0, isCurrent = () => true, onStart = () => {}, onLevel = () => {}, scheduleFrame = cb => requestAnimationFrame(cb), cancelFrame = id => cancelAnimationFrame(id) }) {
+    let stopped = false, frame = 0, caption = null, pullingDone = false, finish;
     const timers = new Set();
-    const analyser = context.createAnalyser(); analyser.fftSize = 256; analyser.connect(context.destination);
+    const analyser = context.createAnalyser(); analyser.fftSize = 2048; analyser.connect(destination);
     const data = new Float32Array(analyser.fftSize);
     const cancelled = new Promise(resolve => { finish = resolve; });
     const queue = createQueue({ context, destination: analyser, bufferMs, adaptive: bufferMs > 0, maxBufferSeconds: Infinity,
@@ -476,7 +688,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!isCurrent()) { stop(); return; }
       analyser.getFloatTimeDomainData(data);
       let energy = 0; for (const v of data) energy += v*v;
-      onLevel(Math.min(1,Math.sqrt(energy/data.length)*8));
+      onLevel(Math.min(1,Math.sqrt(energy/data.length)*8), data, context.sampleRate);
       frame = scheduleFrame(level);
     }
     function stop() {
@@ -531,7 +743,6 @@ window.addEventListener("DOMContentLoaded", () => {
   let ttsAudioSource = null;
   let ttsAudioFrame = null;
   let ttsAudioSamples = null;
-  let ttsAudioGraphConnected = false;
   let ttsEnvelope = 0;
   let ttsDynamicPeak = .022;
   let ttsNoiseFloor = .0015;
@@ -1142,23 +1353,30 @@ window.addEventListener("DOMContentLoaded", () => {
   const updateVoiceContext = () => {
     const english = appState?.language === "en";
     const workMode = appState?.interactionMode === "work";
+    const haruConfigured = appState?.speechInputProvider === "haru" && !workMode;
+    const haruActive = haruSession?.ready === true;
     const liveConfigured = appState?.speechInputProvider === "realtime" && appState?.backend === "codex";
-    const live = realtimeSessionState === "live" || externalRealtimeLive;
-    const connecting = realtimeSessionState === "connecting";
-    const voiceMode = live ? "LIVE" : connecting ? (english ? "CONNECTING" : "LIVE接続中") : appState?.ttsEnabled ? "TTS" : "TEXT";
+    const live = realtimeSessionState === "live" || externalRealtimeLive || haruActive;
+    const connecting = realtimeSessionState === "connecting" || Boolean(haruSession && !haruActive);
+    const voiceMode = haruSession ? "Haru 4B" : live ? "LIVE"
+      : connecting ? (english ? "CONNECTING" : "LIVE接続中")
+      : haruConfigured ? "Haru 4B" : appState?.ttsEnabled ? "TTS" : "TEXT";
     const mode = workMode ? "Work" : "Chat";
     voiceBadge.textContent = `${mode} · ${voiceMode}`;
     voiceBadge.classList.toggle("is-live", live);
     voiceBadge.classList.toggle("is-connecting", connecting);
     voiceBadge.classList.toggle("is-muted", !live && !connecting && !appState?.ttsEnabled);
-    voiceBadge.setAttribute("aria-label", english
+    voiceBadge.setAttribute("aria-label", haruSession || (haruConfigured && !live && !connecting)
+      ? `${mode} · Haru 4B` : english
       ? `${mode} mode, ${live ? "Realtime voice active" : connecting ? "connecting to Realtime voice" : appState?.ttsEnabled ? "standard text to speech active" : "text only"}`
       : `${mode}モード、${live ? "Realtime音声を使用中" : connecting ? "Realtime音声へ接続中" : appState?.ttsEnabled ? "通常TTSを使用中" : "文字のみ"}`);
     bubbleVoiceMode.textContent = voiceMode;
     bubbleVoiceMode.classList.toggle("is-live", live);
     bubbleVoiceMode.classList.toggle("is-connecting", connecting);
-    micButton.dataset.liveState = live ? "active" : connecting ? "connecting" : liveConfigured ? "ready" : "off";
-    const micLabel = live
+    micButton.dataset.liveState = live ? "active" : connecting ? "connecting" : liveConfigured || haruConfigured ? "ready" : "off";
+    const micLabel = haruSession ? uiText("Haru 4Bとの通話を終了", "End Haru 4B voice chat")
+      : haruConfigured && !live && !connecting ? uiText("Haru 4Bとの通話を開始", "Start Haru 4B voice chat")
+      : live
       ? (english ? "Stop LIVE voice" : "LIVE音声を終了")
       : connecting
         ? (english ? "Connecting to LIVE voice" : "LIVE音声へ接続中")
@@ -1506,15 +1724,19 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!sending && document.activeElement !== input && !speechRecognition && !vadActive) setOpen(false);
     }, 720);
   };
-  const stopTtsPlayback = () => {
+  const stopTtsPlayback = ({ localOnly = false } = {}) => {
+    if (ttsReferenceToken !== null) ttsReferenceUntil = performance.now() + 200;
+    ttsReferenceToken = null;
+    ttsElementCancel?.();
     pcmSpeechPlayback?.stop(); pcmSpeechPlayback = null;
     ipcRenderer.invoke("mascotInline:cancelTtsStream", "speech-cpp-pending").catch(() => {});
     ttsPlaybackToken += 1;
     ipcRenderer.invoke("mascotInline:speechCaption", { done: true, generation: ttsPlaybackToken }).catch(() => {});
-    ipcRenderer.invoke("rlcd42:stopSpeaker").catch(() => {});
+    if (!localOnly) ipcRenderer.invoke("rlcd42:stopSpeaker").catch(() => {});
     for (const streamId of activeTtsStreamIds) ipcRenderer.invoke("mascotInline:cancelTtsStream", streamId).catch(() => {});
     activeTtsStreamIds.clear();
     thinkingFillerActive = false;
+    streamFillerPending = false;
     streamTtsQueue = [];
     streamTtsQueueSignal?.();
     streamTtsQueueSignal = null;
@@ -1590,22 +1812,37 @@ window.addEventListener("DOMContentLoaded", () => {
       ipcRenderer.invoke("mascotInline:voice", textLipLevel(text, index, tick++)).catch(() => {});
     }, 82);
   };
-  const startMeasuredTtsPulse = async (audio, fallbackText) => {
+  const ensureTtsOutput = () => {
+    ttsAudioContext ||= new AudioContext();
+    if (!ttsAudioAnalyser) {
+      ttsAudioAnalyser = ttsAudioContext.createAnalyser();
+      ttsAudioAnalyser.fftSize = 2048;
+      ttsAudioAnalyser.smoothingTimeConstant = .1;
+      ttsAudioAnalyser.connect(ttsAudioContext.destination);
+      ttsAudioSamples = new Float32Array(ttsAudioAnalyser.fftSize);
+    }
+    return ttsAudioAnalyser;
+  };
+  const noteTtsReference = (token) => {
+    if (token !== ttsPlaybackToken) return;
+    if (ttsReferenceToken === null && performance.now() >= ttsReferenceUntil) vadPlaybackEcho.reset();
+    ttsReferenceToken = token;
+  };
+  const clearTtsReference = (token) => {
+    if (ttsReferenceToken !== token) return;
+    ttsReferenceToken = null;
+    ttsReferenceUntil = performance.now() + 200;
+  };
+  const startMeasuredTtsPulse = async (audio, fallbackText, token) => {
     stopTtsPulse();
     try {
-      ttsAudioContext ||= new AudioContext();
-      ttsAudioAnalyser ||= ttsAudioContext.createAnalyser();
-      ttsAudioAnalyser.fftSize = 1024;
-      ttsAudioAnalyser.smoothingTimeConstant = .1;
-      ttsAudioSamples ||= new Float32Array(ttsAudioAnalyser.fftSize);
+      const output = ensureTtsOutput();
       try { ttsAudioSource?.disconnect(); } catch {}
       ttsAudioSource = ttsAudioContext.createMediaElementSource(audio);
-      ttsAudioSource.connect(ttsAudioAnalyser);
-      if (!ttsAudioGraphConnected) {
-        ttsAudioAnalyser.connect(ttsAudioContext.destination);
-        ttsAudioGraphConnected = true;
-      }
+      ttsAudioSource.connect(output);
       await ttsAudioContext.resume();
+      if (audio !== ttsAudio || token !== ttsPlaybackToken) return;
+      noteTtsReference(token);
       let lastSentAt = 0;
       const update = (now) => {
         if (audio !== ttsAudio || audio.paused || audio.ended) return;
@@ -1616,45 +1853,52 @@ window.addEventListener("DOMContentLoaded", () => {
         const level = adaptiveTtsLevel(rms, now);
         if (now - lastSentAt >= 32) {
           lastSentAt = now;
-          ipcRenderer.invoke("mascotInline:voice", level).catch(() => {});
+          ipcRenderer.invoke("mascotInline:voice", level, playbackVowel(ttsAudioSamples, ttsAudioContext.sampleRate)).catch(() => {});
         }
         ttsAudioFrame = requestAnimationFrame(update);
       };
       ttsAudioFrame = requestAnimationFrame(update);
     } catch {
+      if (audio !== ttsAudio || token !== ttsPlaybackToken) return;
       const startedAt = performance.now();
       startTextTtsPulse(fallbackText, () => Math.floor((performance.now() - startedAt) / 140));
     }
   };
   const setTtsBusy = (busy) => {
+    if (busy) stopVadCueAudio();
     ttsBusy = Boolean(busy);
     bubble.classList.toggle("is-speaking", ttsBusy);
   };
   const playAudioSource = (source, text, token, onStart, playbackRate = 1) => new Promise((resolve, reject) => {
     if (token !== ttsPlaybackToken) return resolve();
-    ttsAudio = new Audio(source);
-    ttsAudio.preload = "auto";
-    ttsAudio.muted = false;
-    ttsAudio.volume = 1;
-    ttsAudio.playbackRate = Math.min(2, Math.max(.5, Number(playbackRate) || 1));
-    ttsAudio.preservesPitch = true;
-    ttsAudio.onplay = () => {
+    const audio = ttsAudio = new Audio(source);
+    audio.preload = "auto";
+    audio.volume = 1;
+    audio.playbackRate = Math.min(2, Math.max(.5, Number(playbackRate) || 1));
+    audio.preservesPitch = true;
+    const finish = (error) => {
+      if (ttsElementCancel !== cancel) return;
+      ttsElementCancel = null;
+      audio.onplay = audio.onended = audio.onerror = null;
+      if (ttsAudio === audio) {
+        stopTtsPulse();
+        clearTtsReference(token);
+        try { ttsAudioSource?.disconnect(); } catch {}
+        ttsAudioSource = null;
+        ttsAudio = null;
+      }
+      if (error) reject(error);
+      else resolve();
+    };
+    const cancel = () => { audio.pause(); audio.removeAttribute("src"); finish(); };
+    ttsElementCancel = cancel;
+    audio.onplay = () => {
       onStart?.();
-      startMeasuredTtsPulse(ttsAudio, text);
+      startMeasuredTtsPulse(audio, text, token);
     };
-    ttsAudio.onended = () => {
-      stopTtsPulse();
-      try { ttsAudioSource?.disconnect(); } catch {}
-      ttsAudioSource = null;
-      ttsAudio = null;
-      resolve();
-    };
-    ttsAudio.onerror = () => {
-      stopTtsPulse();
-      const detail = ({ 1: "再生が中断されました", 2: "音声データを読み込めません", 3: "音声形式をデコードできません", 4: "音声形式に対応していません" })[ttsAudio?.error?.code];
-      reject(new Error(`生成した音声を再生できません${detail ? `（${detail}）` : ""}。`));
-    };
-    ttsAudio.play().catch(reject);
+    audio.onended = () => finish();
+    audio.onerror = () => finish(new Error("生成した音声を再生できません。"));
+    audio.play().catch(finish);
   });
   const speakSystemSegment = (text, language, token, onStart) => new Promise((resolve) => {
     if (!window.speechSynthesis || token !== ttsPlaybackToken) return resolve();
@@ -1689,11 +1933,11 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       result = await ipcRenderer.invoke("mascotInline:synthesizeTts", spokenText);
     } catch (error) {
-      reportGeneratedTtsFailure(provider, error);
+      if (!segment?.filler && token === ttsPlaybackToken) reportGeneratedTtsFailure(provider, error);
       return null;
     }
     if (result?.error) {
-      reportGeneratedTtsFailure(provider, result.error);
+      if (!segment?.filler && token === ttsPlaybackToken) reportGeneratedTtsFailure(provider, result.error);
       return null;
     }
     if (result?.externalPlayback === "rlcd42") {
@@ -1703,7 +1947,8 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     const sources = result?.audioDataUrls || [];
     if (!sources.length) {
-      reportGeneratedTtsFailure(provider, new Error("音声合成から音声データが返されませんでした。"));
+      if (!segment?.filler && token === ttsPlaybackToken)
+        reportGeneratedTtsFailure(provider, new Error("音声合成から音声データが返されませんでした。"));
       return null;
     }
     clearGeneratedTtsFailure(provider);
@@ -1725,6 +1970,7 @@ window.addEventListener("DOMContentLoaded", () => {
     let activated = false;
     const activate = (caption = text) => {
       if (token !== ttsPlaybackToken) return;
+      streamFillerPending = false;
       streamCurrentSpeechText = caption;
       if (!bubble.classList.contains("is-expanded")) bubbleText.textContent = normalizeDisplayText(caption);
       syncBubbleOverflow();
@@ -1738,16 +1984,22 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     if (prepared.pcmResult) {
-      ttsAudioContext ||= new (window.AudioContext || window.webkitAudioContext)();
-      const player = pcmSpeech.create({ context: ttsAudioContext,
+      const output = ensureTtsOutput();
+      const player = pcmSpeech.create({ context: ttsAudioContext, destination: output,
         next: id => ipcRenderer.invoke("mascotInline:nextTtsChunk",id),
         cancel: () => { activeTtsStreamIds.delete(streamId); return streamId ? ipcRenderer.invoke("mascotInline:cancelTtsStream",streamId) : undefined; },
         isCurrent: () => token === ttsPlaybackToken,
-        onStart: caption => activate(caption || text),
-        onLevel: level => ipcRenderer.invoke("mascotInline:voice",level).catch(() => {}),
+        onStart: caption => { noteTtsReference(token); activate(caption || text); },
+        onLevel: (level, samples, rate) => ipcRenderer.invoke("mascotInline:voice",level,playbackVowel(samples, rate)).catch(() => {}),
       });
       pcmSpeechPlayback = player;
-      try { await player.play(prepared.pcmResult); } finally { if (pcmSpeechPlayback === player) pcmSpeechPlayback = null; }
+      try { await player.play(prepared.pcmResult); }
+      finally {
+        if (pcmSpeechPlayback === player) {
+          pcmSpeechPlayback = null;
+          clearTtsReference(token);
+        }
+      }
       return;
     }
     if (isGeneratedTtsProvider(provider)) {
@@ -1805,7 +2057,11 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       let preparedPromise = null;
       while (token === ttsPlaybackToken && (preparedPromise || streamTtsQueue.length)) {
-        preparedPromise ||= prepareQueuedSpeechSegment(streamTtsQueue.shift(), streamTtsConfig.provider, token);
+        if (!preparedPromise) {
+          const segment = streamTtsQueue.shift();
+          streamFillerPending = Boolean(segment.filler);
+          preparedPromise = prepareQueuedSpeechSegment(segment, streamTtsConfig.provider, token);
+        }
         const preparedResult = await preparedPromise;
         preparedPromise = null;
         if (preparedResult.error) throw preparedResult.error;
@@ -1814,6 +2070,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
         let playbackDone = false;
         const playback = playPreparedSpeechSegment(prepared, streamTtsConfig.provider, streamTtsConfig.language, token)
+          .catch(error => { if (!prepared.segment?.filler) throw error; })
           .finally(() => {
             playbackDone = true;
             streamTtsQueueSignal?.();
@@ -1824,6 +2081,10 @@ window.addEventListener("DOMContentLoaded", () => {
         // playback without launching concurrent Irodori sessions or retaining
         // a long answer's worth of WAV data in memory.
         while (token === ttsPlaybackToken && !playbackDone && !preparedPromise && !prepared.streamId && !prepared.externalPlayback) {
+          if (streamTtsQueue[0]?.filler) {
+            await playback;
+            break;
+          }
           if (streamTtsQueue.length) {
             preparedPromise = prepareQueuedSpeechSegment(streamTtsQueue.shift(), streamTtsConfig.provider, token);
             break;
@@ -1841,6 +2102,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } finally {
       if (token === ttsPlaybackToken) {
         streamTtsDraining = false;
+        streamFillerPending = false;
         finishTtsPlayback();
         if (streamTtsQueue.length) drainStreamTtsQueue();
         else if (streamTtsFinished) scheduleBubbleHide(Math.max(9000, bubbleHideDuration));
@@ -1848,7 +2110,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   };
   const queueStreamSpeech = (segments) => {
-    if (!streamTtsConfig.enabled) return;
+    if (!streamTtsConfig.enabled || streamSpeechSuppressed) return;
     for (const segment of Array.isArray(segments) ? segments : []) {
       const text = String(segment?.text || segment || "").trim();
       if (text) {
@@ -2340,6 +2602,11 @@ window.addEventListener("DOMContentLoaded", () => {
     const yRatio = petBounds.height > 0
       ? Math.max(0, Math.min(1, (event.clientY - petBounds.top) / petBounds.height))
       : .5;
+    if (haruSession) {
+      ipcRenderer.invoke("mascotInline:pet", { yRatio, reactionOnly: true }).catch(() => {});
+      setOpen(true);
+      return;
+    }
     const responseSpeaking = ttsBusy || streamTtsDraining || thinkingFillerActive || Boolean(ttsAudio);
     if (sending || responseSpeaking) {
       // Touch remains physically responsive while a turn is running, but it
@@ -2458,8 +2725,20 @@ window.addEventListener("DOMContentLoaded", () => {
     micButton.title = phase === "speaking" ? "音声を認識しています" : phase === "processing" ? "文字起こし中" : active ? "音声待機を停止" : "音声入力";
   };
 
+  const stopVadCueAudio = () => {
+    if (!vadCueAudio) return;
+    try { vadCueAudio.stop(); } catch {}
+    vadCueTailUntil = performance.now() + 200;
+    vadCueAudio = null;
+  };
   const cleanupVadMedia = () => {
     cancelAnimationFrame(vadFrame);
+    stopVadCueAudio();
+    vadPlaybackEcho.reset();
+    vadCaptureSource = "";
+    vadEchoCancellation = false;
+    vadAudioEpoch += 1;
+    vadBargeIn = false;
     vadFrame = 0;
     if (vadRecorder?.state === "recording") vadRecorder.stop();
     vadRecorder = null;
@@ -2473,6 +2752,9 @@ window.addEventListener("DOMContentLoaded", () => {
     vadStreamingQueue = Promise.resolve();
     vadStreamingPreRoll = [];
     vadStreamingError = null;
+    vadEndpoint.reset();
+    vadPartialText = "";
+    vadPendingSegment = null;
     try { vadProcessor?.disconnect?.(); } catch {}
     try { vadSource?.disconnect?.(); } catch {}
     vadProcessor = null;
@@ -2602,10 +2884,7 @@ window.addEventListener("DOMContentLoaded", () => {
         samples,
         sampleRate: 16_000,
       });
-      if (vadStreamingSessionId === sessionId && result?.text) {
-        input.value = result.text;
-        resizeInput();
-      }
+      showVadStreamingPartial(sessionId, result);
     });
     vadStreamingQueue.catch((error) => {
       if (vadStreamingSessionId !== sessionId || vadStreamingError) return;
@@ -2613,6 +2892,14 @@ window.addEventListener("DOMContentLoaded", () => {
       setStatus(`音声認識: ${error.message}`, 5000);
     });
     return vadStreamingQueue;
+  };
+
+  const showVadStreamingPartial = (sessionId, result) => {
+    if (vadStreamingSessionId !== sessionId) return;
+    vadPartialText = result?.text || "";
+    if (!vadPartialText) return;
+    input.value = vadPartialText;
+    resizeInput();
   };
 
   const beginVadStreamingSession = () => {
@@ -2636,10 +2923,7 @@ window.addEventListener("DOMContentLoaded", () => {
           samples,
           sampleRate: 16_000,
         });
-        if (vadStreamingSessionId === sessionId && result?.text) {
-          input.value = result.text;
-          resizeInput();
-        }
+        showVadStreamingPartial(sessionId, result);
       }
     })();
     vadStreamingQueue.catch((error) => {
@@ -2655,30 +2939,38 @@ window.addEventListener("DOMContentLoaded", () => {
     vadSpeaking = false;
     setVadUi("processing");
     const chunks = vadChunks;
+    const filteredCapture = vadBargeIn || vadPlayedCue;
+    stopVadCueAudio();
+    vadBargeIn = false;
     vadChunks = [];
     if (vadProvider === "streaming-local" && vadStreamingSessionId) {
       const sessionId = vadStreamingSessionId;
+      const merged = vadMergedSegments;
       vadProcessing = true;
       setVadUi("processing");
-      // Partials are only visual feedback. The final command is decoded again
-      // from Silero's authoritative segment (Mojicast-style), never committed
-      // from the last renderer-assembled partial. If Silero is unavailable,
-      // fall back to the same MediaRecorder blob path used by the proven
-      // regular sherpa-onnx input.
+      // A single Silero segment keeps its native boundaries. After a resume,
+      // decode the complete ordered PCM stream so the join cannot lose words.
       vadStreamingQueue.catch(() => {}).then(async () => {
+        if (!vadActive || generation !== vadGeneration) return "";
+        if ((merged || filteredCapture) && !vadStreamingError) {
+          const result = await ipcRenderer.invoke("mascotInline:streamingSpeechFinish", { sessionId });
+          if (vadStreamingSessionId === sessionId) vadStreamingSessionId = "";
+          return result;
+        }
         await ipcRenderer.invoke("mascotInline:streamingSpeechCancel", { sessionId }).catch(() => {});
         if (!vadActive || generation !== vadGeneration) return "";
         if (vadStreamingSessionId === sessionId) vadStreamingSessionId = "";
         const exactSegment = sileroSegmentSamples instanceof Float32Array
           ? sileroSegmentSamples
           : new Float32Array(sileroSegmentSamples || []);
-        if (exactSegment.length) {
+        if (exactSegment.length && !merged) {
           return ipcRenderer.invoke("mascotInline:transcribeStreamingSpeech", {
             samples: exactSegment,
             sampleRate: 16_000,
             modelId: appState?.streamingSpeechModelId,
           });
         }
+        if (filteredCapture) return "";
         const blob = new Blob(chunks, { type: vadRecorder?.mimeType || "audio/webm" });
         if (blob.size <= 512) return "";
         return transcribeRecordedBlob(blob, "streaming-local");
@@ -2697,6 +2989,17 @@ window.addEventListener("DOMContentLoaded", () => {
         });
       return;
     }
+    if (filteredCapture && vadProvider === "sherpa-onnx") {
+      vadProcessing = true;
+      const samples = sileroSegmentSamples;
+      const transcription = samples?.length
+        ? ipcRenderer.invoke("mascotInline:transcribeSherpa", { samples, sampleRate: 16_000 })
+        : Promise.resolve("");
+      transcription.catch(() => "").then(text => {
+        if (vadActive && generation === vadGeneration) return processVadRecognizedText(text);
+      });
+      return;
+    }
     const blob = new Blob(chunks, { type: vadRecorder?.mimeType || "audio/webm" });
     if (blob.size > 512) processVadTranscript(blob, vadProvider);
     else if (vadActive) {
@@ -2705,16 +3008,98 @@ window.addEventListener("DOMContentLoaded", () => {
     } else if (!vadProcessing) cleanupVadMedia();
   };
 
-  const beginVadUtterance = () => {
+  const beginVadUtterance = ({ bargeIn = false } = {}) => {
     if (!vadActive || vadProcessing || vadSpeaking || vadRecorder?.state !== "recording") return;
+    vadBargeIn = bargeIn;
+    vadPlayedCue = false;
+    vadListeningCue.reset();
+    if (bargeIn) {
+      // Keep the normal Chat/Work follow-up route for the recognized text.
+      // Only stop the PC reading, including later clauses from this reply.
+      streamSpeechSuppressed = true;
+      streamCurrentSpeechText = "";
+      stopTtsPlayback({ localOnly: true });
+    }
     vadChunks = vadPreRoll.splice(0);
     if (vadHeaderChunk && vadChunks[0] !== vadHeaderChunk) vadChunks.unshift(vadHeaderChunk);
     vadSpeaking = true;
     vadSpeechStartedAt = performance.now();
     vadSilentSince = 0;
+    vadEndpoint.reset();
+    vadPartialText = "";
+    vadPendingSegment = null;
+    vadMergedSegments = false;
     if (vadProvider === "streaming-local") beginVadStreamingSession();
     setVadUi("speaking");
     setStatus("聞いています…話し終えると自動で認識します", 30_000);
+  };
+
+  const updateSileroEndpoint = (now) => {
+    const candidate = vadSileroSegmentComplete;
+    if (candidate) {
+      if (vadPendingSegment) vadMergedSegments = true;
+      vadPendingSegment = { samples: vadSileroSegmentSamples };
+      vadSileroSegmentComplete = false;
+      vadSileroSegmentSamples = null;
+    }
+    if (vadProvider !== "streaming-local" || vadStreamingError) {
+      if (vadPendingSegment) finishVadUtterance(vadPendingSegment.samples);
+      return;
+    }
+    const decision = vadEndpoint.update({
+      now, candidate, speaking: vadSileroDetected, partial: vadPartialText,
+    });
+    if (decision === "resumed") {
+      vadMergedSegments = true;
+      vadPendingSegment = null;
+    }
+    if (decision === "finish" || (vadMergedSegments && now - vadSpeechStartedAt >= 20_000)) {
+      finishVadUtterance(vadPendingSegment?.samples);
+    }
+  };
+
+  const canInterruptStandardSpeech = () => vadEngine === "silero" && vadEchoCancellation && ttsReferenceToken !== null && ttsBusy &&
+    !externalRealtimeLive && !hasRealtimeTransport();
+
+  const maybePlayVadListeningCue = (samples) => {
+    if (ttsBusy || vadSileroSegmentComplete) return;
+    let energy = 0;
+    for (const sample of samples) energy += sample * sample;
+    const cue = vadListeningCue.observe({
+      samples: samples.length,
+      rms: Math.sqrt(energy / samples.length),
+      partial: vadPartialText,
+      motionWithoutText: vadProvider !== "streaming-local",
+    });
+    if (!cue) return;
+    const generation = vadGeneration;
+    const utterance = vadSpeechStartedAt;
+    const audio = cue.voice && vadEchoCancellation && vadEngine === "silero" && !vadStreamingError;
+    ipcRenderer.invoke("mascotInline:listeningCue", { audio }).then(async (result) => {
+      if (!result?.pcm || !vadSpeaking || generation !== vadGeneration ||
+          utterance !== vadSpeechStartedAt || ttsBusy) return;
+      const destination = ensureTtsOutput();
+      await ttsAudioContext.resume();
+      if (!vadSpeaking || generation !== vadGeneration || utterance !== vadSpeechStartedAt || ttsBusy) return;
+      const source = ttsAudioContext.createBufferSource();
+      const samples = pcmSpeech.decodePcm(result.pcm);
+      const buffer = ttsAudioContext.createBuffer(1, samples.length, 16_000);
+      buffer.copyToChannel(samples, 0);
+      const gain = ttsAudioContext.createGain();
+      gain.gain.value = .32;
+      source.buffer = buffer;
+      source.connect(gain).connect(destination);
+      source.onended = () => {
+        gain.disconnect();
+        if (vadCueAudio !== source) return;
+        vadCueAudio = null;
+        vadCueTailUntil = performance.now() + 200;
+      };
+      vadPlaybackEcho.reset();
+      vadCueAudio = source;
+      vadPlayedCue = true;
+      source.start();
+    }).catch(() => {});
   };
 
   const runVadFrame = () => {
@@ -2725,16 +3110,11 @@ window.addEventListener("DOMContentLoaded", () => {
     for (const sample of samples) energy += sample * sample;
     const rms = Math.sqrt(energy / samples.length);
     const now = performance.now();
-    const paused = sending || ttsBusy || vadProcessing || now < vadResumeAt;
+    const paused = vadProcessing || now < vadResumeAt || ((sending || ttsBusy) && !vadBargeIn);
     const profile = vadProfile(appState?.vadSensitivity);
     if (vadEngine === "silero" && !paused) {
       if (!vadSpeaking && vadSileroDetected) beginVadUtterance();
-      if (vadSpeaking && vadSileroSegmentComplete) {
-        vadSileroSegmentComplete = false;
-        const segmentSamples = vadSileroSegmentSamples;
-        vadSileroSegmentSamples = null;
-        finishVadUtterance(segmentSamples);
-      }
+      if (vadSpeaking) updateSileroEndpoint(now);
     } else if (vadEngine !== "silero" && !paused && !vadSpeaking) {
       vadNoiseFloor = Math.min(.04, Math.max(.0035, vadNoiseFloor * .96 + rms * .04));
       const startThreshold = Math.max(profile.startMin, vadNoiseFloor * profile.startFactor);
@@ -2749,8 +3129,9 @@ window.addEventListener("DOMContentLoaded", () => {
       if (rms < stopThreshold) vadSilentSince ||= now;
       else vadSilentSince = 0;
       const commitSilenceMs = profile.silenceMs + (vadProvider === "streaming-local" ? 650 : 0);
-      if ((vadSilentSince && now - vadSilentSince >= commitSilenceMs && now - vadSpeechStartedAt >= 550)
-        || now - vadSpeechStartedAt >= 20_000) finishVadUtterance();
+      const candidate = Boolean(vadSilentSince && now - vadSilentSince >= commitSilenceMs && now - vadSpeechStartedAt >= 550);
+      const finish = vadEndpoint.update({ now, candidate, speaking: !vadSilentSince, partial: vadPartialText }) === "finish";
+      if (finish || now - vadSpeechStartedAt >= 20_000) finishVadUtterance();
     } else {
       vadLoudSince = 0;
       vadSilentSince = 0;
@@ -2793,6 +3174,7 @@ window.addEventListener("DOMContentLoaded", () => {
     vadStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false,
     });
+    vadEchoCancellation = vadStream.getAudioTracks()[0]?.getSettings().echoCancellation === true;
     vadContext = new AudioContext();
     await vadContext.resume().catch(() => {});
     vadAnalyser = vadContext.createAnalyser();
@@ -2803,37 +3185,68 @@ window.addEventListener("DOMContentLoaded", () => {
     setStatus("Silero VADを準備しています…", 30_000);
     vadProcessor = vadContext.createScriptProcessor(2048, 1, 1);
     vadProcessor.onaudioprocess = (event) => {
-      if (!vadActive || sending || ttsBusy || vadProcessing) return;
-      const source = event.inputBuffer.getChannelData(0);
-      const ratio = vadContext.sampleRate / 16_000;
-      const length = Math.max(1, Math.floor(source.length / ratio));
-      const samples = new Float32Array(length);
-      for (let index = 0; index < length; index += 1) {
-        const start = Math.floor(index * ratio);
-        const end = Math.max(start + 1, Math.min(source.length, Math.floor((index + 1) * ratio)));
-        let sum = 0;
-        for (let sourceIndex = start; sourceIndex < end; sourceIndex += 1) sum += source[sourceIndex];
-        samples[index] = sum / (end - start);
+      if (!vadActive || vadProcessing || performance.now() < vadResumeAt) return;
+      const route = !vadSpeaking && canInterruptStandardSpeech() ? "barge-in"
+        : (sending || ttsBusy) && !vadBargeIn ? "paused" : "capture";
+      const changed = route !== vadCaptureSource;
+      if (changed) {
+        vadCaptureSource = route;
+        if (!vadSpeaking) {
+          vadAudioEpoch += 1;
+          vadVoiceFrames = 0;
+          vadSileroDetected = false;
+          vadSileroSegmentComplete = false;
+          vadSileroSegmentSamples = null;
+          vadStreamingPreRoll = [];
+        }
+      }
+      const generation = vadGeneration;
+      const epoch = vadAudioEpoch;
+      const live = () => vadActive && generation === vadGeneration && epoch === vadAudioEpoch;
+      if (changed && !vadSpeaking && vadEngine === "silero") {
+        vadSileroQueue = vadSileroQueue.then(() => {
+          if (live()) return ipcRenderer.invoke("mascotInline:vadReset");
+        }).catch(() => {});
+      }
+      if (route === "paused") return;
+      let samples = resampleStreamingSpeechSamples(event.inputBuffer.getChannelData(0), vadContext.sampleRate);
+      if (route === "barge-in" || vadCueAudio || performance.now() < Math.max(ttsReferenceUntil, vadCueTailUntil)) {
+        if (ttsAudioAnalyser) {
+          ttsAudioAnalyser.getFloatTimeDomainData(ttsAudioSamples);
+          const ref = resampleStreamingSpeechSamples(ttsAudioSamples, ttsAudioContext.sampleRate, 4000);
+          const filtered = vadPlaybackEcho.filter(samples, ref, { requireVoice: route === "barge-in" });
+          if (route === "barge-in") vadVoiceFrames = filtered === samples ? vadVoiceFrames + 1 : 0;
+          samples = filtered;
+        } else if (route === "barge-in") return;
       }
       if (vadProvider === "streaming-local") {
         if (vadSpeaking && vadStreamingSessionId) appendVadStreamingSamples(vadStreamingSessionId, samples);
         else {
-          vadStreamingPreRoll.push(samples.slice());
+          vadStreamingPreRoll.push(samples);
           if (vadStreamingPreRoll.length > 8) vadStreamingPreRoll.shift();
         }
       }
+      if (vadSpeaking) maybePlayVadListeningCue(samples);
       if (vadEngine !== "silero") return;
+      const voiceFrames = vadVoiceFrames;
+      const referenceToken = ttsReferenceToken;
       vadSileroQueue = vadSileroQueue.then(async () => {
-        if (!vadActive || vadEngine !== "silero") return;
+        if (!live() || vadEngine !== "silero") return;
         const result = await ipcRenderer.invoke("mascotInline:vadAccept", samples);
+        if (!live()) return;
+        if (route === "barge-in" && !vadSpeaking) {
+          if (result?.detected && voiceFrames >= 3 && referenceToken === ttsReferenceToken && canInterruptStandardSpeech())
+            beginVadUtterance({ bargeIn: true });
+          return;
+        }
         vadSileroDetected = Boolean(result?.detected);
-        if (result?.segmentComplete) {
+        if (result?.segmentComplete && vadSpeaking) {
           vadSileroSegmentComplete = true;
           vadSileroSegmentSamples = result.segmentSamples instanceof Float32Array
-            ? result.segmentSamples
-            : new Float32Array(result.segmentSamples || []);
+            ? result.segmentSamples : new Float32Array(result.segmentSamples || []);
         }
       }).catch(() => {
+        if (!live()) return;
         vadEngine = "energy";
         vadSileroDetected = false;
         vadSileroSegmentComplete = false;
@@ -2868,6 +3281,7 @@ window.addEventListener("DOMContentLoaded", () => {
     vadRecorder.start(100);
     vadNoiseFloor = .008;
     vadActive = true;
+    void ipcRenderer.invoke("mascotInline:prepareListeningCue").catch(() => {});
     setVadUi("waiting");
     setStatus(waitingVoiceStatus(), 30_000);
     runVadFrame();
@@ -2911,9 +3325,9 @@ window.addEventListener("DOMContentLoaded", () => {
     setStatus("録音中…もう一度押すと認識", 30_000);
   };
 
-  const resampleStreamingSpeechSamples = (source, sourceRate) => {
-    if (sourceRate === 16_000) return source.slice();
-    const ratio = sourceRate / 16_000;
+  const resampleStreamingSpeechSamples = (source, sourceRate, targetRate = 16_000) => {
+    if (sourceRate === targetRate) return source.slice();
+    const ratio = sourceRate / targetRate;
     const length = Math.max(1, Math.floor(source.length / ratio));
     const samples = new Float32Array(length);
     for (let index = 0; index < length; index += 1) {
@@ -3046,7 +3460,7 @@ window.addEventListener("DOMContentLoaded", () => {
     await ipcRenderer.invoke("beatrice:stop").catch(() => {});
   };
 
-  const reportRealtimeRms = (rawRms, now = performance.now()) => {
+  const reportRealtimeRms = (rawRms, now = performance.now(), samples, rate) => {
     if (realtimeOutputSuppressed) return;
     if (!(Number(rawRms) > 0)) {
       ttsEnvelope = 0;
@@ -3058,7 +3472,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (now - realtimeMeterLastSentAt < 32) return;
     realtimeMeterLastSentAt = now;
-    ipcRenderer.invoke("mascotInline:voice", adaptiveTtsLevel(rawRms, now)).catch(() => {});
+    ipcRenderer.invoke("mascotInline:voice", adaptiveTtsLevel(rawRms, now), playbackVowel(samples, rate)).catch(() => {});
   };
 
   const stopRealtimeOutputMeter = () => {
@@ -3101,7 +3515,7 @@ window.addEventListener("DOMContentLoaded", () => {
       analyserNode.getFloatTimeDomainData(realtimeMeterSamples);
       let sum = 0;
       for (const sample of realtimeMeterSamples) sum += sample * sample;
-      reportRealtimeRms(Math.sqrt(sum / realtimeMeterSamples.length), now);
+      reportRealtimeRms(Math.sqrt(sum / realtimeMeterSamples.length), now, realtimeMeterSamples, context.sampleRate);
       realtimeMeterFrame = requestAnimationFrame(update);
     };
     realtimeMeterFrame = requestAnimationFrame(update);
@@ -3155,7 +3569,7 @@ window.addEventListener("DOMContentLoaded", () => {
       realtimeBeatriceLevelTimers.delete(levelTimer);
       realtimeBeatriceCaptionReady = true;
       releaseRealtimeBeatriceCaption();
-      reportRealtimeRms(rms, performance.now());
+      reportRealtimeRms(rms, performance.now(), combined, 48000);
     }, Math.max(0, (playbackTime - context.currentTime) * 1000));
     realtimeBeatriceLevelTimers.add(levelTimer);
     realtimeBeatricePlaybackSources.add(playback);
@@ -3358,8 +3772,156 @@ window.addEventListener("DOMContentLoaded", () => {
     setStatus("Codex Realtimeへ接続中…", 30_000);
   };
 
+  const stopHaru = ({ notify = true, message = "" } = {}) => {
+    const current = haruSession;
+    if (!current) return;
+    haruSession = null;
+    cancelAnimationFrame(current.animation);
+    for (const track of current.stream?.getTracks() || []) track.stop();
+    current.context?.close().catch(() => {});
+    if (notify) ipcRenderer.invoke("haru:stop", current.generation).catch(() => {});
+    reportRealtimeRms(0);
+    micButton.setAttribute("aria-pressed", "false");
+    updateVoiceContext();
+    setStatus(message || uiText("音声会話を終了しました", "Voice chat ended"), message ? 7000 : 2600);
+  };
+
+  const startHaru = async () => {
+    stopTtsPlayback();
+    const current = haruSession = {
+      generation: ++haruGeneration, ready: false, playbackEnd: 0,
+      captions: [], reply: "", lastVoiceAt: -Infinity, speaking: false,
+    };
+    micButton.setAttribute("aria-pressed", "true");
+    updateVoiceContext();
+    setStatus(uiText("Haru 4Bを準備しています…", "Getting Haru 4B ready…"), 120_000);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }, video: false,
+      });
+      if (haruSession !== current) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+      current.stream = stream;
+      stream.getAudioTracks()[0]?.addEventListener("ended", () => {
+        if (haruSession === current) stopHaru({ message: uiText("マイクとの接続が切れました。", "The microphone was disconnected.") });
+      });
+      const context = current.context = new AudioContext({ latencyHint: "interactive", sampleRate: 24_000 });
+      current.analyser = context.createAnalyser();
+      current.analyser.fftSize = 1024;
+      current.analyser.connect(context.destination);
+      await context.resume();
+      await context.audioWorklet.addModule("/desktop/remote/live-capture-worklet.js");
+      if (haruSession !== current) return;
+      const capture = new AudioWorkletNode(context, "charadock-live-capture", { outputChannelCount: [1] });
+      context.createMediaStreamSource(stream).connect(capture);
+      capture.connect(context.destination); // The capture worklet outputs silence.
+      capture.port.onmessage = ({ data }) => {
+        if (haruSession !== current || !current.ready || !(data instanceof ArrayBuffer)) return;
+        const samples = new Float32Array(data);
+        const pcm = new ArrayBuffer(samples.length * 2);
+        const view = new DataView(pcm);
+        for (let index = 0; index < samples.length; index += 1) {
+          const sample = Math.max(-1, Math.min(1, samples[index]));
+          view.setInt16(index * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+        }
+        ipcRenderer.send("haru:pcm", current.generation, pcm);
+      };
+      const rate = await ipcRenderer.invoke("haru:start", current.generation);
+      if (haruSession !== current) return;
+      if (rate !== context.sampleRate) {
+        stopHaru({ message: uiText("Haru 4Bを開始できませんでした。", "Haru 4B could not start.") });
+        return;
+      }
+      current.ready = true;
+      updateVoiceContext();
+      const listening = uiText("話してください…もう一度押すと終了", "Listening… Press the microphone again to stop");
+      setStatus(listening, 30_000);
+      const samples = new Float32Array(current.analyser.fftSize);
+      let lastMeter = 0;
+      let speakingUntil = 0;
+      const animate = (now) => {
+        if (haruSession !== current) return;
+        const time = context.currentTime;
+        while (current.captions[0]?.at <= time) {
+          const { caption, newReply } = current.captions.shift();
+          if (newReply) {
+            current.reply = "";
+            bubble.classList.remove("is-expanded");
+            bubbleMore.setAttribute("aria-expanded", "false");
+          }
+          current.reply = (current.reply + caption).slice(-1600);
+          streamFullText = normalizeDisplayText(current.reply);
+          bubbleText.textContent = streamFullText;
+          bubble.classList.add("is-visible");
+          bubblePersistent = false;
+          syncBubbleOverflow();
+          scheduleBubbleHide(9000);
+        }
+        if (now - lastMeter >= 34) {
+          lastMeter = now;
+          current.analyser.getFloatTimeDomainData(samples);
+          let energy = 0;
+          for (const sample of samples) energy += sample * sample;
+          const rms = Math.sqrt(energy / samples.length);
+          if (rms >= .003) speakingUntil = time + .42;
+          if (time < speakingUntil) {
+            reportRealtimeRms(rms, now, samples, current.context.sampleRate);
+            if (!current.speaking) setStatus(uiText("話しています…", "Speaking…"), 30_000);
+            current.speaking = true;
+          } else if (current.speaking) {
+            reportRealtimeRms(0);
+            current.speaking = false;
+            setStatus(listening, 30_000);
+          }
+        }
+        current.animation = requestAnimationFrame(animate);
+      };
+      current.animation = requestAnimationFrame(animate);
+    } catch (error) {
+      if (haruSession === current) stopHaru({ message: error.message || uiText("マイクを開始できません。", "Could not open the microphone.") });
+    }
+  };
+
+  ipcRenderer.on("haru:audio", (_event, generation, audio, caption) => {
+    const current = haruSession;
+    if (current?.generation !== generation) return;
+    const context = current.context;
+    const bytes = exactArrayBuffer(audio);
+    if (!context || !bytes?.byteLength || bytes.byteLength % 2) return;
+    const now = context.currentTime;
+    const at = current.playbackEnd > now + .005 ? current.playbackEnd : now + .1;
+    if (at - context.currentTime > 1.5) {
+      stopHaru({ message: uiText("音声の再生が遅れたため、Haru 4Bを終了しました。", "Haru 4B ended because audio playback fell behind.") });
+      return;
+    }
+    const view = new DataView(bytes);
+    const buffer = context.createBuffer(1, view.byteLength / 2, context.sampleRate);
+    const samples = buffer.getChannelData(0);
+    let energy = 0;
+    for (let index = 0; index < samples.length; index += 1) {
+      const sample = view.getInt16(index * 2, true) / 32768;
+      samples[index] = sample;
+      energy += sample * sample;
+    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(current.analyser);
+    source.start(at);
+    current.playbackEnd = at + buffer.duration;
+    const newReply = at - current.lastVoiceAt > .85;
+    if (caption || energy / samples.length >= .003 ** 2) current.lastVoiceAt = current.playbackEnd;
+    if (caption) current.captions.push({ at, caption, newReply });
+  });
+
+  ipcRenderer.on("haru:ended", (_event, generation, message) => {
+    if (haruSession?.generation === generation) stopHaru({ notify: false, message });
+  });
+
   const toggleVoiceInput = async () => {
     if (appState?.companionEnabled) { setStatus("Companionは閲覧専用です。設定から停止すると会話できます", 5000); return; }
+    if (haruSession) { stopHaru(); return; }
     if (vadActive || vadStream) {
       stopVadListening();
       setStatus("音声待機を終了しました");
@@ -3381,6 +3943,16 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     appState = await ipcRenderer.invoke("mascotInline:getState").catch(() => appState);
     const provider = appState?.speechInputProvider || "browser";
+    if (provider === "haru") {
+      if (appState?.interactionMode === "work") {
+        setStatus(uiText("Haru 4Bとの音声会話はChatで使えます。", "Haru 4B voice chat is available in Chat."), 5000);
+      } else if (sending) {
+        setStatus(uiText("今の返答が終わってからマイクを押してください。", "Wait for the current reply before opening the microphone."), 5000);
+      } else {
+        void startHaru();
+      }
+      return;
+    }
     if (provider === "browser") {
       ensureFallbackRecognition();
       return;
@@ -3500,6 +4072,7 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     if (payload?.phase === "start") {
+      streamSpeechSuppressed = false;
       clearPermission();
       clearBubbleArtifactActions();
       stopTtsPlayback();
@@ -3530,9 +4103,17 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (payload?.phase === "delta") {
       streamFullText = normalizeDisplayText(payload.displayText || payload.text);
+      if (streamFullText) {
+        if (streamFillerPending) stopTtsPlayback({ localOnly: true });
+        streamTtsQueue = streamTtsQueue.filter(segment => !segment.filler);
+        if (streamHasActivity && !streamWorkMode) {
+          streamHasActivity = false;
+          setWorkActivity("");
+        }
+      }
       // Generated/system TTS owns the compact bubble while it is active. The
       // complete streaming answer remains available from the `全文` action.
-      if (bubble.classList.contains("is-expanded") || !streamTtsConfig.enabled) {
+      if (bubble.classList.contains("is-expanded") || !streamTtsConfig.enabled || streamSpeechSuppressed) {
         bubbleText.textContent = normalizeDisplayText(streamFullText);
       }
       bubble.classList.add("is-visible");
@@ -3562,7 +4143,8 @@ window.addEventListener("DOMContentLoaded", () => {
         if (!streamTtsConfig.enabled) bubbleText.textContent = announcement;
         syncBubbleOverflow();
       }
-      queueStreamSpeech(payload?.speechSegments);
+      const filler = payload.kind === "filler";
+      queueStreamSpeech(filler ? payload.speechSegments?.map(segment => ({ ...segment, filler })) : payload.speechSegments);
       return;
     }
     if (payload?.phase === "realtime-caption") {
@@ -3586,6 +4168,8 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     if (payload?.phase === "done") {
+      if (streamFillerPending) stopTtsPlayback({ localOnly: true });
+      streamTtsQueue = streamTtsQueue.filter(segment => !segment.filler);
       if (payload?.ttsEnabled !== undefined) {
         streamTtsConfig = {
           enabled: Boolean(payload.ttsEnabled),
@@ -3718,6 +4302,7 @@ window.addEventListener("DOMContentLoaded", () => {
   ipcRenderer.on("mascot:pointerState", (_event, state) => applyPointerState(state));
   ipcRenderer.on("mascot:mode", (_event, state) => {
     appState = { ...appState, ...state };
+    if (haruSession && appState.interactionMode === "work") stopHaru();
     applyInterfaceLanguage(appState.language);
     applyInteractionMode(appState);
     renderMascotSelectedSkills();
@@ -3729,6 +4314,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (snapshot.enabled) {
       if (!wasEnabled) {
         stopVadListening(); clearAutoSendCountdown(); stopTtsPlayback(); closeRealtime();
+        if (haruSession) stopHaru();
         speechRecognition?.abort?.();
         stopManualStreamingSpeech({ cancel: true }).catch(() => {});
       }
@@ -3766,6 +4352,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const previousSensitivity = appState?.vadSensitivity;
     appState = { ...appState, ...payload };
     if (previousProvider === "realtime" && appState.speechInputProvider !== "realtime") closeRealtime();
+    if (haruSession && appState.speechInputProvider !== "haru") stopHaru();
     if (manualStreamingSpeechSessionId && appState.speechInputProvider !== "streaming-local") {
       stopManualStreamingSpeech({ cancel: true }).catch(() => {});
     }
@@ -3779,7 +4366,7 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   ipcRenderer.on("mascot:thinkingFiller", (_event, payload) => {
     const text = String(payload?.text || "").trim();
-    if (!text || !sending) return;
+    if (!text || !sending || streamSpeechSuppressed) return;
     stopTtsPlayback();
     thinkingFillerActive = true;
     const playback = isGeneratedTtsProvider(payload?.ttsProvider)

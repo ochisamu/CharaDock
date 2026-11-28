@@ -22,6 +22,7 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-it-does">Features</a> ·
   <a href="#create-a-character-from-one-image">Avatar Studio</a> ·
+  <a href="#use-a-keshin2d-appearance">Keshin2D</a> ·
   <a href="./DESKTOP_APP.md">Desktop guide</a> ·
   <a href="./docs/usage.md">Browser editor guide</a>
 </p>
@@ -130,7 +131,7 @@ AI Nike-chan is bundled with permission. Credit: [tegnike](https://x.com/tegnike
 
 ### Windows — download a release
 
-Download the newest installer or portable executable from [GitHub Releases](https://github.com/ochisamu/CharaDock/releases):
+Install CharaDock from the [Microsoft Store](https://apps.microsoft.com/detail/9nxd2k8fxv3v), or download the installer or portable executable from [GitHub Releases](https://github.com/ochisamu/CharaDock/releases):
 
 - **Installer:** download `CharaDock.Setup.*.exe` and follow the setup flow
 - **Portable:** download `CharaDock.*.exe` and run it from any folder
@@ -234,9 +235,24 @@ When connected to Codex app-server, select a PNG, JPEG, or WebP image in `Codex 
 
 Only upload images for which you have all rights required to upload, modify, and use the result.
 
+Existing `.purupuru` packages can also be added or deleted in character settings. Edited characters can be exported as a portable, self-contained `.purupuru` avatar package containing their images. It does not depend on the original PNG asset folder, so it can be backed up or moved to another PC.
+
+## Mesh Avatar Studio appearances
+
 Mesh Avatar Studio projects can be imported as additional appearances for the selected character. In **Character → Appearance → Import Mesh Avatar**, select a project folder containing `rig.json` and generated `built/` assets. CharaDock validates and copies the runtime assets into its profile; the original project stays unchanged. Choose **Original appearance** to return to the existing avatar. Each character retains its own selection, name, personality, voice, and conversation history. PC, OBS and paired CharaDock Link render the selected mesh appearance with expressions, blinking and audio-driven lips. Build the project in Mesh Avatar Studio before importing; images alone and incomplete projects are not supported. Imported images are kept locally and are not included in the CharaDock repository or `.purupuru` exports. The ESP32 portrait renderer continues to use the character’s existing portrait assets.
 
-Existing `.purupuru` packages can also be added or deleted in character settings. Edited characters can be exported as a portable, self-contained `.purupuru` avatar package containing their images. It does not depend on the original PNG asset folder, so it can be backed up or moved to another PC.
+## Use a Keshin2D appearance
+
+Select Kohaku and open **Character → Appearance** to switch between **Keshin2D · Kohaku (Original)** and **Keshin2D · Kohaku (Cartoon)**. Both are appearances for the same character. When Kohaku smiles, each model uses its own smiling-eye artwork while her mouth follows her voice. [Watch both appearances (15 seconds, silent)](site/assets/keshin2d-kohaku.mp4).
+
+To use an existing Keshin2D model, select the character who will wear it.
+
+- **Desktop** — Open **Character → Appearance → Import Keshin2D**. Select the `model.json` beside the model’s `parts/` folder, or a ZIP containing one model.
+- **Phone** — In paired CharaDock Link, open **Settings → Import Keshin2D (ZIP)**. The ZIP limit is 80 MB on both desktop and Link.
+
+CharaDock saves the appearance in the selected character’s profile on the PC. On desktop, OBS and Link, the mouth follows vowels estimated from playback audio. When only volume is available, it controls how far the mouth opens. Between turns, the eyes occasionally glance aside and the head follows. Reduced motion suppresses these idle turns.
+
+CharaDock uses an adapted version of ろてじん’s Keshin2D renderer. [Keshin2D](https://github.com/rotejin/Keshin2D) · [License and credits](THIRD_PARTY_NOTICES.md#keshin2d).
 
 ## Windows binaries and GitHub Pages
 

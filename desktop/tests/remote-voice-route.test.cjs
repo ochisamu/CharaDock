@@ -41,8 +41,8 @@ test("remote renderer routes normal TTS and Live audio through the shared mouth 
   const source = fs.readFileSync(path.join(__dirname, "..", "remote", "remote.js"), "utf8");
   assert.match(source, /createThreeStageMouthTracker/);
   assert.match(source, /source\.connect\(analyser\);\s*analyser\.connect\(audioContext\.destination\)/);
-  assert.match(source, /updateRemoteMouth\(analyserRms\(analyser, samples\), now\)/);
-  assert.match(source, /updateRemoteMouth\(rms\)/);
+  assert.match(source, /updateRemoteMouth\(analyserRms\(analyser, samples\), now, samples, analyser\.context\.sampleRate\)/);
+  assert.match(source, /updateRemoteMouth\(rms, performance\.now\(\), samples, sampleRate\)/);
   assert.match(source, /resetRemoteMouth\(\)/);
   assert.equal((source.match(/speak\(result\.spokenText \|\| result\.text\)\.catch/g) || []).length, 1);
 });

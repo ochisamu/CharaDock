@@ -6,6 +6,8 @@ class Rlcd42Hub {
   constructor({
     GatewayClass = Rlcd42SerialGateway,
     expectedBoard,
+    selectUsbPort,
+    wifiDiscovery,
     onInput,
     onPttStart,
     onPcmChunk,
@@ -79,12 +81,12 @@ class Rlcd42Hub {
         try { return await onPttEnd?.(); }
         finally { this.releaseInput(capture); }
       },
-      onInterrupt: async () => {
+      onInterrupt: async (options) => {
         // A pending response can outlive a transport preference change. The
         // currently preferred device must still be able to interrupt it.
         if (!active(source) && !(this.inputCapture?.endPending && this.activeSource() === source)) return;
         this.releaseInput(this.inputCapture);
-        return onInterrupt?.();
+        return onInterrupt?.(options);
       },
       onCaptureStatus: async (status) => {
         if (active(source)) return onCaptureStatus?.({ ...status, source });
@@ -109,13 +111,17 @@ class Rlcd42Hub {
 
     this.serial = new GatewayClass({
       ...callbacks("usb"),
+      selectUsbPort,
       onWifiStatus: async (status) => {
         this.wifiSetupStatus = status && typeof status === "object" ? { ...status } : {};
         this.notifyStatus();
         return onWifiStatus?.(this.wifiSetupStatus);
       },
     });
-    this.wifi = new Rlcd42WifiGateway({ ...callbacks("wifi"), GatewayClass, expectedBoard });
+    this.wifi = new Rlcd42WifiGateway({
+      ...callbacks("wifi"), GatewayClass, expectedBoard,
+      ...(wifiDiscovery ? { discovery: wifiDiscovery, audioPort: 0 } : {}),
+    });
   }
 
   notifyStatus() {

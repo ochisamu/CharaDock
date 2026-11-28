@@ -25,6 +25,12 @@
     angry: Object.freeze({ durationMs: 1550, fadeMs: 390, shake: 0.006, tiltKick: -0.014, scalePop: 0.022, idleAmplitude: 0.72, idleSpeed: 1.12 }),
   });
 
+  function listeningNodProgress(elapsedMs) {
+    const progress = elapsedMs / 480;
+    if (!(progress > 0 && progress < 1)) return 0;
+    return progress < .36 ? smoothstep(progress / .36) : 1 - smoothstep((progress - .36) / .64);
+  }
+
   function normalizeReactionKind(value) {
     const key = String(value || "neutral").toLowerCase();
     return Object.prototype.hasOwnProperty.call(REACTION_PRESETS, key) ? key : "neutral";
@@ -255,5 +261,5 @@
     }
     return { x, y };
   }
-  return { REACTION_PRESETS, normalizeReactionKind, createReactionController, createIdleGazeController, createPerformanceController, performanceWarpPoint, PERFORMANCE_KINDS };
+  return { REACTION_PRESETS, listeningNodProgress, normalizeReactionKind, createReactionController, createIdleGazeController, createPerformanceController, performanceWarpPoint, PERFORMANCE_KINDS };
 });

@@ -660,7 +660,7 @@ test("remote access exposes compact avatar dialogue, device controls, and Live r
   assert.match(main, /speechSegments: \(Array\.isArray\(coordinated\.speechSegments\)/);
   assert.match(remoteJs, /beginMobileStreamSpeech\(payload\.turnId\)/);
   assert.match(remoteJs, /queueMobileStreamSpeech\(payload, \{ finished: true \}\)/);
-  assert.match(remoteJs, /playMobileTtsValue\(segment\.spokenText, token, caption => speechCaption\.audio\(caption \|\| segment\.caption\)\)/);
+  assert.match(remoteJs, /playMobileTtsValue\(segment\.spokenText, token, caption => \{[\s\S]*?speechCaption\.audio\(caption \|\| segment\.caption\)/);
   assert.match(remoteJs, /playAudioUrl\(chunk\.url, next\.playbackRate \|\| result\.playbackRate, \(\) => activate\(chunk\.text\), \(\) => token === mobileSpeechToken\)/);
   assert.match(remoteJs, /CharaDockPcmSpeech\.playChunks/);
   assert.doesNotMatch(remoteJs, /if \(audioRoute === "mobile-tts"\) speak\(value\)/);
@@ -717,11 +717,11 @@ test("ESP32 devices have a scalable settings page independent of CharaDock Link"
   assert.match(atomSettings, /id="stackchanMotionEnable"[\s\S]*id="stackchanMotionDisable"/);
   assert.doesNotMatch(atomSettings, /検討中/);
   assert.doesNotMatch(atomSettings, /Bluetooth|atomEchoAudioOutputSelect/);
-  assert.match(main, /deviceProfiles[\s\S]*RLCD42_PROFILE_ID/);
+  assert.match(main, /deviceProfiles[\s\S]*characterDevice\(\)\.id/);
   assert.match(main, /syncRlcd42Presentation/);
   assert.match(main, /playRlcd42Speech[\s\S]*resamplePcm16[\s\S]*playPcm16/);
   assert.match(main, /onPttStart: async \(options\) => esp32InputStart\("rlcd42", options\)[\s\S]*onPcmChunk: async \(chunk\) => esp32InputGate\("rlcd42"\).chunk\(chunk\)/);
-  assert.match(main, /rlcd42LiveAudioRoute = new AtomEchoLiveAudioRoute\(\{[\s\S]*processorOptions: rlcd42OutputProfile/);
+  assert.match(main, /liveAudioRoute = new AtomEchoLiveAudioRoute\(\{[\s\S]*processorOptions: \(\) => withCharacterDevice\(id, rlcd42OutputProfile\)/);
   assert.match(main, /rlcd42:testSpeaker/);
   assert.match(main, /ipcMain\.handle\("rlcd42:stopSpeaker"[\s\S]*?assertTrustedAppSender\(event\)/);
   assert.match(main, /onReady:[\s\S]*scheduleRlcd42PresentationSync\(\)/);

@@ -109,8 +109,13 @@ class EmbeddedSherpaVad {
     return { detected: this.detector.isDetected(), segmentComplete, segmentSamples };
   }
 
-  stop() {
+  reset() {
     this.detector?.reset?.();
+    return true;
+  }
+
+  stop() {
+    this.reset();
     this.detector = null;
     return true;
   }

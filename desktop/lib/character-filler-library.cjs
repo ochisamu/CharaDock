@@ -51,9 +51,12 @@ class CharacterFillerLibrary {
       }
     } catch { /* Missing or corrupt cache must never block conversation. */ }
   }
-  get(profile) {
+  getVocabulary(profile) {
     const record = this.records.get(keyFor(profile));
-    return record?.fingerprint === fingerprint(profile) ? Object.values(record.vocabulary).flat() : [];
+    return record?.fingerprint === fingerprint(profile) ? record.vocabulary : null;
+  }
+  get(profile) {
+    return Object.values(this.getVocabulary(profile) || {}).flat();
   }
   ensure(profile) {
     if (this.closed) return Promise.resolve([]);

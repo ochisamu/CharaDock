@@ -4,9 +4,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
+const { createSpeechEndpoint } = require("../speech-endpoint.js");
 
 const mascot = fs.readFileSync(path.join(__dirname, "../preload-mascot.cjs"), "utf8");
 const control = fs.readFileSync(path.join(__dirname, "../control.js"), "utf8");
+const remote = fs.readFileSync(path.join(__dirname, "../remote/remote.js"), "utf8");
 
 // Execute the shipped renderer functions with controllable media and IPC timing.
 function section(source, start, end) {
@@ -36,7 +38,10 @@ function vadHarness(transcription) {
     Blob, Float32Array, performance,
     setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
     clearTimeout(id) { timers.delete(id); }, cancelAnimationFrame() {},
-    ipcRenderer: { invoke: async (channel) => channel.endsWith(":transcribeStreamingSpeech") ? transcription.promise : {} },
+    ipcRenderer: { invoke: async (channel) => {
+      events.push(channel);
+      return /:(?:transcribeStreamingSpeech|streamingSpeechFinish)$/.test(channel) ? transcription.promise : {};
+    } },
     input: { value: "" }, resizeInput() {}, setOpen() {}, setStatus() {}, setVadUi() {},
     transcribeRecordedBlob: () => transcription.promise,
     cleanupVadMedia() { events.push("cleanup"); context.vadStream = null; },
@@ -47,14 +52,19 @@ function vadHarness(transcription) {
     vadGeneration: 0, vadActive: true, vadStream: {}, vadFrame: 0, vadSpeaking: false,
     vadChunks: [], vadPreRoll: [], vadStreamingPreRoll: [], vadStreamingError: null,
     vadStreamingSessionId: "", vadStreamingQueue: Promise.resolve(), vadProcessing: false,
+    vadMergedSegments: false, vadPendingSegment: null, vadPartialText: "",
+    vadBargeIn: false, vadPlayedCue: false, stopVadCueAudio() {},
+    vadEndpoint: createSpeechEndpoint(), vadSileroSegmentComplete: false, vadSileroSegmentSamples: null,
+    vadSileroDetected: false, vadSpeechStartedAt: 10,
     vadRecorder: { mimeType: "audio/webm" }, vadProvider: "streaming-local", sending: false,
   });
   vm.runInContext([
     section(mascot, "  const clearAutoSendCountdown =", "  const setSendingControls ="),
     section(mascot, "  const waitingVoiceStatus =", "  const appendVadStreamingSamples ="),
     section(mascot, "  const finishVadUtterance =", "  const beginVadUtterance ="),
+    section(mascot, "  const updateSileroEndpoint =", "  const runVadFrame ="),
     section(mascot, "  const stopVadListening =", "  const startVadListening ="),
-    "globalThis.actions = { processVadTranscript, stopVadListening, finishVadUtterance, beginAutoSendCountdown };",
+    "globalThis.actions = { processVadTranscript, stopVadListening, finishVadUtterance, beginAutoSendCountdown, updateSileroEndpoint };",
   ].join("\n"), context);
   return { context, events, timers };
 }
@@ -110,6 +120,88 @@ test("cancelled streaming VAD finalization never schedules a command", async () 
   await new Promise(setImmediate);
   assert.equal(c.input.value, "");
   assert.equal(timers.size, 0);
+});
+
+test("mascot decodes all ordered audio once after speech resumes across a tentative Silero boundary", async () => {
+  const d = deferred();
+  const { context: c, events, timers } = vadHarness(d);
+  c.vadSpeaking = true;
+  c.vadStreamingSessionId = "active-capture";
+  c.vadPartialText = "明日のことなんだけど";
+  c.vadSileroSegmentComplete = true;
+  c.vadSileroSegmentSamples = new Float32Array([1, 2]);
+  c.actions.updateSileroEndpoint(900);
+  assert.equal(c.vadSpeaking, true);
+  assert.deepEqual(events, []);
+  c.vadSileroDetected = true;
+  c.actions.updateSileroEndpoint(1200);
+  c.vadSileroDetected = false;
+  c.vadSileroSegmentComplete = true;
+  c.vadSileroSegmentSamples = new Float32Array([3, 4]);
+  c.vadPartialText = "明日のことなんだけど予定を教えて";
+  c.actions.updateSileroEndpoint(2200);
+  d.resolve({ text: "明日のことなんだけど予定を教えて" });
+  await new Promise(setImmediate);
+  for (const fn of [...timers.values()]) fn();
+  assert.deepEqual(events, ["mascotInline:streamingSpeechFinish", "submit"]);
+});
+
+test("Link submits one final transcript after a connector and a longer pause", async () => {
+  const requests = [], composer = { value: "" };
+  const processor = { connect() {} };
+  let now = 0, partial = "明日のことなんだけど", submitted = 0;
+  const endText = "明日のことなんだけど予定を教えて";
+  const c = vm.createContext({
+    AudioContext: class {
+      sampleRate = 16_000;
+      createMediaStreamSource() { return { connect() {} }; }
+      createScriptProcessor() { return processor; }
+      createGain() { return { connect() {}, gain: {} }; }
+      async resume() {}
+    },
+    navigator: { mediaDevices: { async getUserMedia() { return {}; } } },
+    performance: { now: () => now }, Date, Math, Float32Array,
+    microphoneAvailable: () => true,
+    appState: { voice: { commitSilenceMs: 900, streamingSpeechModel: { installed: true, label: "test" } } },
+    text: ja => ja, setComposerHint() {}, syncMicrophoneButton() {},
+    pcm16Base64: () => "AA==", showRemoteSystemError(error) { throw error; },
+    $: selector => selector === "#messageInput" ? composer : { requestSubmit() { submitted++; } },
+    async request(url) {
+      const action = url.split("/").at(-1);
+      requests.push(action);
+      if (action === "append") return { text: partial };
+      if (action === "finish") return { text: endText };
+      return {};
+    },
+    dictationArmed: false, busy: false, mobileSpeechPending: false, activeAudioSource: null,
+    streamingSpeechEndpoint: createSpeechEndpoint(),
+    streamingSpeechSessionId: "", streamingSpeechFinalizing: false, streamingSpeechSpeaking: false,
+    streamingSpeechContext: null, streamingSpeechProcessor: null, streamingSpeechStream: null,
+    streamingSpeechSource: null, streamingSpeechPartial: "", streamingSpeechPreRoll: [],
+    streamingSpeechLoudSince: 0, streamingSpeechSilentSince: 0, streamingSpeechStartedAt: 0,
+    streamingSpeechNoiseFloor: .006, streamingSpeechQueue: Promise.resolve(),
+  });
+  vm.runInContext(section(remote, "  function resampleStreamingSpeech(", "  function scheduleDictationResume(")
+    + "\nglobalThis.start = startStreamingDictation;", c);
+  await c.start();
+  async function audio(ms, value) {
+    const samples = new Float32Array(640).fill(value);
+    for (let elapsed = 0; elapsed < ms; elapsed += 40) {
+      now += 40;
+      processor.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+      await new Promise(setImmediate);
+    }
+  }
+  await audio(640, .12);
+  await audio(1720, 0);
+  assert.equal(requests.filter(item => item === "finish").length, 0);
+  partial = endText;
+  await audio(800, .12);
+  await audio(1760, 0);
+  assert.equal(requests.filter(item => item === "start").length, 1);
+  assert.equal(requests.filter(item => item === "finish").length, 1);
+  assert.equal(submitted, 1);
+  assert.equal(composer.value, endText);
 });
 
 test("an active VAD transcription still auto-sends normally", async () => {
@@ -172,3 +264,20 @@ for (const fails of [false, true]) {
     assert.equal(input.value, fails ? "" : "recognized");
   });
 }
+
+test("Link abandons a pending filler before it queues the current answer", () => {
+  const events = [];
+  const c = vm.createContext({
+    waitingCueTurnId: "one", waitingCueMotion: { cancel() { events.push("stop motion"); } },
+    mobileStreamFillerPending: true, mobileStreamSpeechTurnId: "one",
+    mobileStreamSpeechQueue: [{ filler: true }],
+    beginMobileStreamSpeech(id) { events.push("restart " + id); c.mobileStreamFillerPending = false; },
+    queueMobileStreamSpeech(payload) { events.push("queue " + payload.displayText); return true; },
+    setComposerHint() {}, setResponseText() {}, liveBeatriceActive: false,
+  });
+  vm.runInContext(section(remote, "  function handleStream(", "  async function unlockAudio("), c);
+  c.handleStream({ phase: "delta", turnId: "one", displayText: "", audioRoute: "mobile-tts" });
+  events.length = 0;
+  c.handleStream({ phase: "delta", turnId: "one", displayText: "Answer", audioRoute: "mobile-tts" });
+  assert.deepEqual(events, ["stop motion", "restart one", "queue Answer"]);
+});

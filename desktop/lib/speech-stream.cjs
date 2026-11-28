@@ -158,23 +158,50 @@ class StreamingReplyPhrases {
     this.hasAnswer = false;
     this.filler = "";
     this.fillerOffered = false;
+    this.fillerController = null;
     this.closed = false;
     this.wake = null;
   }
 
-  offerFiller(value) {
-    if (this.closed || this.hasAnswer || this.fillerOffered) return false;
+  offerFiller(value, { progress = false } = {}) {
+    if (this.closed || this.hasAnswer || this.fillerController || (this.fillerOffered && !progress)) return false;
     const text = sanitizeSpeechText(value);
     if (!text) return false;
     this.filler = text;
     this.fillerOffered = true;
+    this.fillerController = new AbortController();
     this.wake?.();
     return true;
+  }
+
+  async prepareFiller(synthesize, { onCancel, onDiscard } = {}) {
+    const signal = this.fillerController?.signal;
+    if (!signal || signal.aborted) return null;
+    let abort;
+    const cancelled = new Promise(resolve => {
+      abort = () => {
+        resolve(null);
+        onCancel?.();
+      };
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    const audio = Promise.resolve().then(() => signal.aborted ? null : synthesize()).then(result => {
+      if (!signal.aborted) return result;
+      onDiscard?.(result);
+      return null;
+    }).catch(() => null);
+    try {
+      return await Promise.race([audio, cancelled]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (this.fillerController?.signal === signal) this.fillerController = null;
+    }
   }
 
   queueAnswer(phrases) {
     if (!phrases.length) return false;
     this.hasAnswer = true;
+    this.fillerController?.abort();
     this.filler = "";
     this.phrases.push(...phrases);
     this.wake?.();
@@ -202,6 +229,7 @@ class StreamingReplyPhrases {
     const text = finalText.startsWith(committed) ? finalText : fullText;
     this.segmenter.fullText = committed;
     const queued = this.queueAnswer(this.segmenter.push(text, { flush: true }));
+    this.fillerController?.abort();
     this.filler = "";
     this.closed = true;
     this.wake?.();
@@ -209,6 +237,7 @@ class StreamingReplyPhrases {
   }
 
   cancel() {
+    this.fillerController?.abort();
     this.filler = "";
     this.phrases = [];
     this.closed = true;

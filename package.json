@@ -1,7 +1,7 @@
 {
   "name": "charadock",
-  "version": "0.9.0",
-  "storePackageVersion": "0.9.0.0",
+  "version": "0.9.1",
+  "storePackageVersion": "0.9.1.0",
   "description": "CharaDock is a transparent Windows desktop companion powered by PuruPuru PNGTuber and Codex app-server with Sign in with ChatGPT.",
   "main": "desktop/main.cjs",
   "author": "ochisamu",

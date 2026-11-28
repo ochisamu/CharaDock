@@ -10,6 +10,10 @@ test('only standalone social turns reduce reasoning; confirmations and tool requ
   for (const text of ['うん', '了解', 'ありがとう、はい', 'ありがとう。次は修正して', 'こんにちは、原因を考えて']) assert.equal(isFastSocialTurn(text), false);
   assert.equal(isFastSocialTurn('ありがとう', { previousReply: 'このファイルを削除する？' }), false);
   assert.equal(isFastSocialTurn('ありがとう', { previousReply: '削除する？確認を待つよ。' }), false);
+  assert.equal(isFastSocialTurn(' こんにちは　。 ', { previousReply: '今日は何をしようか？' }), true);
+  assert.equal(isFastSocialTurn('こんにちわ！', { previousReply: '続けてもいい？' }), true);
+  assert.equal(isFastSocialTurn('Hello!', { previousReply: 'What should we talk about?' }), true);
+  assert.equal(isFastSocialTurn('こんにちは、はい。', { previousReply: '変更していい？' }), false);
   assert.equal(isFastSocialTurn('こんにちは', { hasAttachments: true }), false);
   assert.equal(isFastSocialTurn('こんにちは', { hasTools: true }), false);
   assert.equal(fastReasoningEffort('gpt-6-astra'), 'low');
@@ -27,7 +31,9 @@ test('filler uses only supplied phrases and high-confidence need decisions', asy
   let probability = .9, selected = 'phrase_0';
   const client = { ask: async (_state, questions, timeout) => {
     assert.equal(timeout, 900); assert.equal(questions.needed.type, 'noul');
-    return { needed: { type: 'noul', noul: probability }, filler: { type: 'choice', choice: selected, probabilities: { [selected]: .5 } } };
+    return { needed: { type: 'noul', noul: probability },
+      turnFunction: { type: 'choice', choice: 'conversation', probabilities: { conversation: .9 } },
+      filler: { type: 'choice', choice: selected, probabilities: { [selected]: .5 } } };
   } };
   assert.equal((await decideFiller(client, '相談', { candidates })).text, candidates[0]);
   probability = .7; assert.equal((await decideFiller(client, '相談', { candidates })).text, candidates[0]);

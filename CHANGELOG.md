@@ -4,6 +4,12 @@ All notable changes to CharaDock will be documented here.
 
 ## Unreleased
 
+## 0.9.1 - 2026-11-28
+
+- Import Keshin2D appearances on desktop and CharaDock Link. Switch between Kohaku’s original and cartoon looks, with voice-driven mouth shapes, smiling eyes and occasional idle glances.
+- Improve Japanese speech turn detection, listening cues and echo suppression. Stream Haru captions with the matching microphone audio and recover when the speech transport stalls.
+- Improve USB device selection and speech playback across connected ESP32 companions. The companion StackChan K151 firmware update uses two-stage face detection to track smaller faces.
+
 ## 0.9.0 - 2026-11-18
 
 - Add StackChan K151 support across USB and Wi-Fi, with a native animated face, camera-assisted hands-free conversation, face tracking, physical voice commands, and on-device privacy controls. Pair with CharaDock ESP32 firmware v0.9.0.

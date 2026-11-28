@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { wireCharacterDevices } = require("./character-device-harness.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,6 +17,7 @@ test("completed captions expire and no longer seed a later utterance", () => {
     rlcd42LastDisplayText: "最後の文", rlcd42LastSceneSignature: "old",
     scheduleRlcd42SceneSync: () => syncs++,
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("function scheduleRlcd42CaptionExpiry("), main.indexOf("function rlcd42SpeakerSelected(")), ctx);
   ctx.publishSpeechCaption({ source: "rlcd42", text: "前の文" });
   ctx.publishSpeechCaption({ source: "rlcd42", done: true });
@@ -34,6 +36,7 @@ function playbackHarness() {
   const holds = [];
   const ctx = vm.createContext({
     speechCpp: { cancelOwner() {} },
+    RLCD42_FILLER_TTS_OWNER_ID: "device-filler",
     RLCD42_TTS_OWNER_ID: "test", rlcd42SpeechGeneration: 0, atomEchoReplyGeneration: 0,
     rlcd42SpeechActive: false, rlcd42SpeechStream: null, rlcd42SpeechPhrases: null, rlcd42PlaybackCaption: "",
     configuredSpeechText: (text) => text, rlcd42SpeakerSelected: () => true,
@@ -61,6 +64,7 @@ function playbackHarness() {
     rlcd42OutputProfile: () => ({}), mainText: (ja) => ja, diagnosticLog: null,
     waitForEsp32PlaybackSlot: async (isCurrent) => isCurrent(),
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("function publishSpeechCaption("), main.indexOf("function rlcd42SpeakerSelected(")), ctx);
   vm.runInContext(main.slice(main.indexOf("async function stopRlcd42Speech("), main.indexOf("async function esp32PttEnd(")), ctx);
   return { ctx, events, holds };
@@ -94,6 +98,7 @@ test("StackChan finishes streaming speech independently of the caption acknowled
   assert.equal((await ctx.playRlcd42Speech("回答全文")).spoken, true);
   assert.deepEqual(events.filter(([type]) => type === "audio"), [["audio", "a"], ["audio", "b"], ["audio", "c"]]);
   assert.equal(events.filter(([type]) => type === "scene").length, 3);
+  assert.equal(ctx.rlcd42VoiceStage, "", "the post-playback scene must let StackChan resume scanning");
 });
 
 test("StackChan plays a rejected staged phrase through the normal audio path", async () => {
@@ -156,6 +161,21 @@ test("RLCD prepares the next Chat phrase as the current phrase plays", async () 
   assert.deepEqual(events.filter(([type]) => type === "caption" || type === "audio"),
     [["caption", first], ["audio", first], ["caption", second], ["audio", second]]);
   assert.deepEqual(holds, [true, false]);
+});
+
+test("RLCD skips an unsent filler when the answer arrives during the caption transfer", async () => {
+  const { ctx, events } = playbackHarness();
+  const phrases = new StreamingReplyPhrases();
+  const filler = "ちょっと考えるね。";
+  const answer = "この道をまっすぐだよ。";
+  ctx.synthesizeConfiguredTts = async (text) => ({ audioDataUrls: [text] });
+  ctx.syncRlcd42Scene = async () => {
+    if (ctx.rlcd42PlaybackCaption === filler) phrases.finish(answer);
+  };
+  assert.equal(phrases.offerFiller(filler), true);
+  assert.equal((await ctx.playRlcd42Speech("", "test", { phrases })).spoken, true);
+  assert.deepEqual(events.filter(([type]) => type === "caption" || type === "audio"),
+    [["caption", answer], ["audio", answer]]);
 });
 
 test("caption window previews without advancing, keeps repeats, and bounds old context", () => {

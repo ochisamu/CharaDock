@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { wireCharacterDevices } = require("./character-device-harness.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { DeviceSpeechGate } = require("../lib/device-speech-gate.cjs");
@@ -24,10 +25,12 @@ test("main routes both devices through independent gates and cancels pending mod
     rlcd42Profile: () => profile,
     stackchanProfile: () => false,
     stackchanPrivacyMuted: false,
+    warmCharacterDeviceStandardVoice() {},
     atomEchoUsesRealtime: () => false, diagnosticLog: null,
     esp32PttStart: async (device) => events.push(device), esp32PcmChunk: async () => {},
     esp32PttEnd: async () => {},
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("function rlcd42CaptureModeForDevice("), main.indexOf("function publicRlcd42State(")), ctx);
   vm.runInContext(main.slice(main.indexOf("function esp32SpeechOutput("), main.indexOf("function pcm16Samples(")), ctx);
   for (const device of ["atom-echo", "rlcd42"]) {
@@ -111,6 +114,36 @@ test("playback starting during a pending candidate suppresses it", async () => {
   assert.deepEqual(events, ["suppressed"]);
 });
 
+test("an authorized voice interruption preserves speech onset and settles once", async () => {
+  const { gate, events } = harness({ detectAt: 3, suppress: () => true });
+  gate.onStart = ({ voiceInterruption }) => events.push(voiceInterruption ? "stop reply" : "start");
+  const blocks = [1, 2, 3, 4].map(index => Buffer.alloc(640, index));
+  await gate.begin({ handsfree: true, localEndpoint: true, allowInterruption: () => true });
+  assert.equal(gate.interruptionPending(), true);
+  await gate.chunk(blocks[0]);
+  await gate.chunk(blocks[1]);
+  assert.deepEqual(events, []);
+  await gate.chunk(blocks[2]);
+  await gate.chunk(blocks[3]);
+  await gate.end();
+  assert.deepEqual(events, ["stop reply", Buffer.concat(blocks.slice(0, 3)), blocks[3], "end"]);
+  assert.equal(gate.interruptionPending(), false);
+});
+
+test("playback survives unconfirmed noise and a superseded interruption candidate", async () => {
+  const { gate, events } = harness({ detectAt: 2, suppress: () => true });
+  const noise = Buffer.alloc(640);
+  let current = true;
+  await gate.begin({ handsfree: true, localEndpoint: true, allowInterruption: () => current });
+  await gate.chunk(noise);
+  current = false;
+  assert.equal(gate.interruptionPending(), false);
+  await gate.chunk(noise);
+  assert.equal(gate.interruptionPending(), false);
+  await gate.end();
+  assert.deepEqual(events, ["suppressed"]);
+});
+
 test("StackChan closes steady noise before opening a Live turn", async () => {
   let started = 0, requested = 0;
   const gate = new DeviceSpeechGate({
@@ -176,6 +209,89 @@ test("Live bypass never initializes Silero and forwards unchanged audio", async 
   await gate.begin({ bypass: true, handsfree: true });
   await gate.chunk(Buffer.alloc(64)); await gate.end();
   assert.equal(events[0], "start"); assert.equal(events.at(-1), "end");
+});
+
+test("adaptive StackChan keeps ordered PCM across a tentative end and commits it once", async () => {
+  const blocks = [];
+  let frame = 0, requests = 0, commits = 0;
+  const gate = new DeviceSpeechGate({
+    createVad: async () => ({ accept: () => {
+      frame++;
+      return { detected: [1, 58].includes(frame), segmentComplete: [48, 109].includes(frame) };
+    }, stop() {} }),
+    onStart() {},
+    onChunk(bytes) {
+      blocks.push(bytes[0]);
+      return { text: frame < 58 ? "明日の予定なんだけど" : "明日は雨です" };
+    },
+    requestEnd() { requests++; },
+    onEnd() { commits++; },
+  });
+  await gate.begin({ handsfree: true, localEndpoint: true, adaptiveEndpoint: true });
+  for (let index = 1; index <= 112; index++) await gate.chunk(Buffer.alloc(640, index));
+  await gate.end();
+  assert.equal(requests, 1);
+  assert.equal(commits, 1);
+  assert.deepEqual(blocks, Array.from({ length: 109 }, (_, index) => index + 1));
+});
+
+test("when endpoint negotiation fails the gate finishes at the original VAD boundary", async () => {
+  let frame = 0, requests = 0;
+  const gate = new DeviceSpeechGate({
+    createVad: async () => ({ accept: () => ({ detected: ++frame === 1, segmentComplete: frame === 2 }), stop() {} }),
+    onStart() {}, onChunk: () => ({ text: "そうなんだけど" }), onEnd() {},
+    requestEnd() { requests++; },
+  });
+  await gate.begin({ handsfree: true, localEndpoint: true, adaptiveEndpoint: true, negotiateEndpoint: async () => false });
+  await gate.chunk(Buffer.alloc(640));
+  await gate.chunk(Buffer.alloc(640));
+  assert.equal(requests, 1);
+  await gate.end();
+});
+
+test("a negotiated backchannel plays once while all microphone PCM continues to the same turn", async () => {
+  const voiced = Buffer.alloc(640);
+  for (let offset = 0; offset < voiced.length; offset += 2) voiced.writeInt16LE(1_200, offset);
+  const quiet = Buffer.alloc(640);
+  const transmitted = [];
+  let detected = true, candidate = false, text = "詳しい経緯なんだけど";
+  let plays = 0, ends = 0, requests = 0;
+  const gate = new DeviceSpeechGate({
+    createVad: async () => ({ accept: () => ({ detected, segmentComplete: candidate }), stop() {} }),
+    onStart() {},
+    onChunk: bytes => { transmitted.push(bytes); return { text }; },
+    onEnd: () => { ends++; },
+    requestEnd: () => { requests++; },
+  });
+  await gate.begin({ handsfree: true, localEndpoint: true, adaptiveEndpoint: true,
+    negotiateEndpoint: async () => true, onBackchannel: async () => { plays++; throw new Error("link lost"); } });
+  const turn = [...Array(65).fill(voiced), ...Array(9).fill(quiet), ...Array(65).fill(voiced), ...Array(9).fill(quiet)];
+  for (const block of turn) await gate.chunk(block);
+  assert.equal(plays, 1);
+  assert.equal(requests, 0);
+  text = "予定を確認してください";
+  detected = false;
+  candidate = true;
+  await gate.chunk(quiet);
+  await gate.end();
+  assert.equal(requests, 1);
+  assert.equal(ends, 1);
+  assert.deepEqual(transmitted, [...turn, quiet]);
+});
+
+test("complete StackChan speech leaves the firmware's fast endpoint active", async () => {
+  let requests = 0;
+  const gate = new DeviceSpeechGate({
+    createVad: async () => ({ accept: () => ({ detected: true, segmentComplete: false }), stop() {} }),
+    onStart() {}, onChunk: () => ({ text: "明日の天気を教えて" }), onEnd() {},
+  });
+  await gate.begin({ handsfree: true, localEndpoint: true, adaptiveEndpoint: true, negotiateEndpoint: async () => {
+    requests++;
+    return true;
+  } });
+  await gate.chunk(Buffer.alloc(640));
+  await gate.end();
+  assert.equal(requests, 0);
 });
 
 test("interrupt during asynchronous model initialization cannot resurrect a capture", async () => {

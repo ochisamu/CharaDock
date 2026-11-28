@@ -64,6 +64,7 @@
        f.params.angleX+=speechActivity*1.8*Math.sin(t*1.7);
        f.params.angleZ+=speechActivity*.8*Math.sin(t*1.3);
       }
+      if(!input.frozen) f.params.angleY -= (input.nod || 0) * 7;
       if(input.frozen)Object.assign(f.params,{angleX:0,angleY:0,angleZ:0,bodyX:0,bodyZ:0,breath:0});
       else if(input.pose)for(const key of ['angleX','angleY','angleZ','bodyX','bodyZ'])if(Number.isFinite(input.pose[key]))f.params[key]=clamp(input.pose[key],-20,20);
       for(const [key,value] of Object.entries(controls.params))if(!input.speaking||!['mouthOpen','vowel'].includes(key))f.params[key]=value;
@@ -104,10 +105,10 @@
    if(input.action==='blink'){manualBlinkUntil=now()+180;player.blink?.();}else player.act(input.action);return true;
   }
   const clamp=(v,min=0,max=1)=>Math.max(min,Math.min(max,Number(v)||0));
-  function draw({mouth=0,level=0,blink=false,gazeX=0,gazeY=0,motion={},reduced=false,pose=null,vowel=0,force=false}={}){
+  function draw({mouth=0,level=0,blink=false,gazeX=0,gazeY=0,motion={},reduced=false,pose=null,vowel=0,nod=0,force=false}={}){
    if(!player)return null;
    if(controls.paused&&!force){last=now();return canvas;}
-   lastDrawInput={mouth,level,blink,gazeX,gazeY,motion,reduced,pose,vowel};
+   lastDrawInput={mouth,level,blink,gazeX,gazeY,motion,reduced,pose,vowel,nod};
    try{
     const current=now(),dt=controls.paused?0:clamp((current-last)/1000,0,.05);last=current;
     if(cue&&current>=cue.until){cue=null;applyExpression();}
@@ -131,7 +132,7 @@
     p.vowel = clamp(speaking ? vowel : mood === 'surprised' ? -1 : vowel, -1, 1);
     p.eyeBallX=clamp(gazeX,-1,1);p.eyeBallY=clamp(gazeY,-1,1);
     // The host owns blinking; use a driver so upstream idle cannot reopen the eyes.
-    frameInput={blink:blink||cue?.forceEyesClosed===true||now()<manualBlinkUntil,frozen,gazeX:clamp(controls.gaze?.x??gazeX,-1,1),gazeY:clamp(controls.gaze?.y??gazeY,-1,1),pose,speaking,time:current/1000};
+    frameInput={blink:blink||cue?.forceEyesClosed===true||now()<manualBlinkUntil,frozen,gazeX:clamp(controls.gaze?.x??gazeX,-1,1),gazeY:clamp(controls.gaze?.y??gazeY,-1,1),pose,speaking,nod,time:current/1000};
     player.advance(dt);return canvas;
    }catch(failure){reset();error=String(failure.message||failure);onError(failure);return null;}
   }

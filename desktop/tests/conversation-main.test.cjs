@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { wireCharacterDevices } = require("./character-device-harness.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -6,8 +7,45 @@ const vm = require("node:vm");
 const test = require("node:test");
 const routes = require("../lib/conversation-submit.cjs");
 const { StreamingReplyPhrases } = require("../lib/speech-stream.cjs");
+const { JevAddressGate } = require("../lib/jev-address-gate.cjs");
+const { stackchanVoiceMotion } = require("../lib/stackchan-voice-motion.cjs");
 
 const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8");
+
+test("a board's mute report only stops its own conversation or speaker", async () => {
+  const actions = [];
+  const ctx = wireCharacterDevices(vm.createContext({
+    diagnosticLog: null, clearTimeout,
+    Rlcd42Hub: class { constructor(options) { this.options = options; } },
+    rlcd42Profile: () => ({}), stackchanProfile: () => false,
+    activeRealtimeTarget: "", broadcastAppState() {}, scheduleRlcd42SceneSync() {},
+    esp32InputGate: () => ({ cancel() {} }),
+    esp32Interrupt: async () => actions.push(["interrupt", ctx.characterDevice().id]),
+    stopRlcd42Speech: async () => actions.push(["stop", ctx.characterDevice().id]),
+  }), main);
+  vm.runInContext(main.slice(main.indexOf("function createRlcd42Gateway()"),
+    main.indexOf("async function configureRlcd42(")), ctx);
+  const rlcd = ctx.characterDevice("rlcd42-default");
+  const stackchan = ctx.characterDevice("stackchan-default");
+  const hub = ctx.withCharacterDevice(rlcd.id, ctx.createRlcd42Gateway);
+  stackchan.speechActive = true; // PC preview playback need not own a microphone admission.
+  await hub.options.onInput({ event: 7 });
+  assert.equal(rlcd.privacyMuted, true);
+  assert.deepEqual(actions, []);
+  await hub.options.onInput({ event: 8 });
+  assert.equal(rlcd.privacyMuted, false);
+  assert.deepEqual(actions, []);
+
+  rlcd.speechActive = true;
+  await hub.options.onInput({ event: 7 });
+  await hub.options.onInput({ event: 7 }); // Firmware periodically repeats its mute state.
+  assert.deepEqual(actions, [["stop", rlcd.id]]);
+  await hub.options.onInput({ event: 8 });
+  const owner = ctx.withCharacterDevice(rlcd.id, () => ctx.admitEsp32Capture("rlcd42"));
+  await hub.options.onInput({ event: 7 });
+  assert.deepEqual(actions, [["stop", rlcd.id], ["interrupt", rlcd.id]]);
+  ctx.releaseEsp32Capture(owner);
+});
 // Exercise the production wiring with actual client references (including
 // null after reset), rather than only precomputed active/conflict booleans.
 function routingHarness(overrides = {}) {
@@ -81,6 +119,7 @@ function speechHarness(overrides = {}) {
     playRlcd42Speech: async (text) => { spoken.push(text); },
     ...overrides,
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("async function setEsp32VoiceState("), main.indexOf("async function esp32PcmChunk("))
     + main.slice(main.indexOf("function cancelStackchanLiveReplyWait("), main.indexOf("async function esp32Interrupt(")), ctx);
   return { ctx, gateway, states, cancelled, spoken };
@@ -94,6 +133,104 @@ test("failed recognition startup releases the session and permits retry", async 
   h.ctx.startStreamingSpeechSession = async () => ({});
   await h.ctx.esp32PttStart("rlcd42");
   assert.equal(h.ctx.rlcd42VoiceStage, "listening");
+});
+
+test("StackChan and RLCD take turns without stealing the microphone or reply", async () => {
+  const pending = deferred();
+  const submitted = deferred();
+  const outputs = [];
+  const stackchan = "stackchan-default";
+  const rlcd = "rlcd42-default";
+  const { ctx } = speechHarness({
+    handleMascotConversation: () => { submitted.resolve(); return pending.promise; },
+    playRlcd42Speech: async () => outputs.push(ctx.characterDevice().id),
+    liveCharacterDeviceId: "",
+  });
+  const start = (id) => ctx.withCharacterDevice(id, () => ctx.esp32PttStart("rlcd42"));
+  const end = (id) => ctx.withCharacterDevice(id, () => ctx.esp32PttEnd("rlcd42"));
+  await start(stackchan);
+  assert.equal(await start(rlcd), false);
+  await end(rlcd);
+  assert.equal(ctx.atomEchoCapture.admission.deviceId, stackchan);
+  const playing = end(stackchan);
+  await submitted.promise;
+  assert.equal(await start(rlcd), false);
+  pending.resolve({ text: "端末向けの返事です" });
+  await playing;
+  assert.deepEqual(outputs, [stackchan]);
+  await start(rlcd);
+  await end(rlcd);
+  assert.deepEqual(outputs, [stackchan, rlcd]);
+});
+
+test("hands-free address detection receives the individual display profile", async () => {
+  const sources = [];
+  const { ctx } = speechHarness({
+    jevAddressGate: { check: async (_text, options) => {
+      sources.push([options.source, options.handsfree]);
+      return { accepted: false, reason: "uncertain" };
+    } },
+  });
+  for (const id of ["stackchan-default", "rlcd42-default"]) {
+    await ctx.withCharacterDevice(id, async () => {
+      await ctx.esp32PttStart("rlcd42", { handsfree: true });
+      await ctx.esp32PttEnd("rlcd42");
+    });
+  }
+  assert.deepEqual(sources, [["stackchan-default", true], ["rlcd42-default", true]]);
+});
+
+test("face-started StackChan captures in living mode accept exact head commands", async () => {
+  const classified = [], submitted = [];
+  let text, mode = "living", captureMode = "camera-hands-free", conversationGate = true;
+  const gate = new JevAddressGate({
+    mode: () => mode, enabled: () => true, context: () => "Kohaku",
+    classify: async (utterance) => {
+      classified.push(utterance);
+      return utterance === "こんにちは" ? "greeting" : "uncertain";
+    },
+  });
+  const { ctx, gateway } = speechHarness({
+    stackchanProfile: () => true,
+    rlcd42Profile: () => ({ captureMode }),
+    rlcd42CaptureModeForDevice: (profile) => profile.captureMode,
+    rlcd42SpeakerSelected: () => false,
+    stackchanGestures: { beginTurn() {}, waitForReply() {} },
+    finishStreamingSpeechSession: async () => ({ text }),
+    jevAddressGate: gate, stackchanVoiceMotion,
+    handleMascotConversation: async (utterance, options) => {
+      submitted.push([utterance, stackchanVoiceMotion(utterance, { directed: options.stackchanVoice })?.id]);
+      return { text: "了解" };
+    },
+  });
+  gateway.status = () => ({
+    connected: true, transport: "wifi",
+    capabilities: { camera: { conversationGate }, audio: { handsFree: true } },
+  });
+  const say = (utterance, options = {}) => ctx.withCharacterDevice("stackchan-default", async () => {
+    text = utterance;
+    await ctx.esp32PttStart("rlcd42", { handsfree: true, ...options });
+    await ctx.esp32PttEnd("rlcd42");
+  });
+  await say("右向いて");
+  await say("回って");
+  await say("みぎむいて");
+  await say("まわって");
+  await say("こんにちは");
+  await say("右向いてと言って");
+  await say("回って", { voiceInterruption: true });
+  captureMode = "hands-free";
+  await say("右向いて");
+  captureMode = "camera-hands-free";
+  conversationGate = false;
+  await say("回って");
+  conversationGate = true;
+  mode = "strict";
+  await say("右向いて");
+  assert.deepEqual(submitted, [
+    ["右向いて", 8], ["回って", 11], ["みぎむいて", 8], ["まわって", 11], ["こんにちは", undefined],
+  ]);
+  assert.deepEqual(classified, ["こんにちは", "右向いてと言って", "回って", "右向いて", "回って", "右向いて"]);
 });
 
 test("playback failure returns to idle and permits the next utterance", async () => {
@@ -234,6 +371,17 @@ test("playback failure is distinct from recognition failure and retains the repl
   assert.equal(h.ctx.atomEchoRecognizingCapture, null);
 });
 
+test("a cancelled device turn returns to idle without showing a recovery error", async () => {
+  const h = speechHarness({ handleMascotConversation: async () => {
+    throw Object.assign(new Error("Stopped"), { code: "CODEX_TURN_INTERRUPTED" });
+  } });
+  await h.ctx.esp32PttStart("rlcd42");
+  await h.ctx.esp32PttEnd("rlcd42");
+  assert.equal(h.ctx.rlcd42VoiceStage, "");
+  assert.equal(h.ctx.atomEchoRecognizingCapture, null);
+  assert.equal(h.spoken.length, 0);
+});
+
 test("repeated recognition failures and successful retries leave no capture owner", async () => {
   const h = speechHarness();
   for (let index = 0; index < 50; index++) {
@@ -296,6 +444,43 @@ for (const board of ["StackChan", "RLCD 4.2"]) {
     assert.equal(starts, 1);
     assert.deepEqual(heard, ["川沿いを散歩したよ。", "また一緒に行こうね"]);
   });
+
+  test(`${board} routes a waiting filler and the answer through one speaker queue`, async () => {
+    const fillerPlayed = deferred();
+    const supplyAnswer = deferred();
+    const heard = [];
+    let starts = 0;
+    const h = speechHarness({
+      stackchanProfile: () => board === "StackChan",
+      stackchanGestures: { beginTurn() {}, waitForReply() {} },
+      RLCD42_TTS_OWNER_ID: "device",
+      handleMascotConversation: async (_text, { onDeviceFiller, onReplyText }) => {
+        assert.equal(onDeviceFiller("ちょっと考えるね。"), true);
+        await supplyAnswer.promise;
+        onReplyText("この道をまっすぐだよ。", { final: true });
+        assert.equal(onDeviceFiller("もう少し考えるね。", { progress: true }), false);
+        return { text: "この道をまっすぐだよ。" };
+      },
+      playRlcd42Speech: async (_text, _owner, { phrases }) => {
+        starts++;
+        for await (const entry of phrases) {
+          heard.push(entry.filler ? entry.value : entry);
+          if (entry.filler) {
+            await phrases.prepareFiller(async () => ({}));
+            fillerPlayed.resolve();
+          }
+        }
+        return { spoken: true };
+      },
+    });
+    await h.ctx.esp32PttStart("rlcd42");
+    const pending = h.ctx.esp32PttEnd("rlcd42");
+    await fillerPlayed.promise;
+    supplyAnswer.resolve();
+    await pending;
+    assert.equal(starts, 1);
+    assert.deepEqual(heard, ["ちょっと考えるね。", "この道をまっすぐだよ。"]);
+  });
 }
 
 test("late synthesis cannot replace the active RLCD stream cancellation handle", async () => {
@@ -326,6 +511,7 @@ test("late synthesis cannot replace the active RLCD stream cancellation handle",
     rlcd42OutputProfile: () => ({}), mainText: (ja) => ja, diagnosticLog: null,
     waitForEsp32PlaybackSlot: async (isCurrent) => isCurrent(),
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("async function stopRlcd42Speech("), main.indexOf("async function esp32PttEnd(")), ctx);
   const old = ctx.playRlcd42Speech("old");
   await oldStarted.promise;
@@ -363,18 +549,20 @@ test("overlong StackChan audio clears the listening state and tells the device t
   const trace = [];
   const ctx = vm.createContext({
     atomEchoTurnGeneration: 1,
-    atomEchoCapture: { deviceKind: "rlcd42", generation: 1, samples: 480000, mode: "standard", sessionId: "noise",
+    atomEchoCapture: { deviceKind: "rlcd42", admission: { deviceId: "rlcd42-default" }, generation: 1, samples: 480000, mode: "standard", sessionId: "noise",
       gateway: {
         abortCurrentCapture: async () => trace.push("abort-device"),
         setDeviceState: async (state) => trace.push(state),
       },
     },
     esp32InputGate: () => ({ cancel: () => trace.push("gate") }),
+    clearTimeout,
     streamingSpeechRecognition: { cancel: (id) => trace.push(id) },
     rlcd42VoiceStage: "listening", rlcd42LastSceneSignature: "prior",
     scheduleRlcd42SceneSync: () => trace.push("scene"), mainText: ja => ja,
     pcm16Samples: () => [0],
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("async function releaseOverlongDeviceCapture("),
     main.indexOf("async function waitForEsp32PlaybackSlot(")), ctx);
   await assert.rejects(ctx.esp32PcmChunk(Buffer.alloc(2)), /30/);
@@ -405,6 +593,7 @@ test("StackChan listens promptly after confirmed speaker drain and retains echo 
     Date: { now: () => now }, stackchanProfile: () => true, rlcd42Profile: () => ({}),
     codexCompanion: { state: { enabled: false } },
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("function esp32SpeechOutput("), main.indexOf("function esp32InputGate(")), ctx);
   ctx.esp32SpeechOutput(true);
   assert.equal(ctx.esp32SpeechSuppressed("rlcd42"), true);
@@ -420,24 +609,35 @@ test("StackChan listens promptly after confirmed speaker drain and retains echo 
 
 test("StackChan arms the local end detector for hands-free standard TTS and Live", async () => {
   const begun = [];
+  const negotiations = [];
+  const audio = { captureFinalize: true, captureHostEndpoint: true };
   const ctx = vm.createContext({
     rlcd42Profile: () => ({ microphoneEnabled: true }),
     stackchanProfile: () => true,
     rlcd42CaptureModeForDevice: () => "hands-free",
     stackchanPrivacyMuted: false,
     rlcd42LiveAudioRoute: { active: () => false },
-    rlcd42Gateway: { status: () => ({ capabilities: { audio: { captureFinalize: true } } }) },
+    rlcd42Gateway: {
+      status: () => ({ capabilities: { audio } }),
+      activeGateway: () => ({ useHostCaptureEndpoint(sequence) { negotiations.push(sequence); return true; } }),
+    },
     atomEchoUsesRealtime: () => false,
-    warmStackchanStandardVoice() {},
+    warmCharacterDeviceStandardVoice() {},
     esp32InputGate: () => ({ begin: (options) => begun.push(options) }),
   });
+  wireCharacterDevices(ctx, main);
   vm.runInContext(main.slice(main.indexOf("async function esp32InputStart("), main.indexOf("function pcm16Samples(")), ctx);
-  await ctx.esp32InputStart("rlcd42");
+  await ctx.esp32InputStart("rlcd42", { sequence: 1024 });
   ctx.atomEchoUsesRealtime = () => true;
   await ctx.esp32InputStart("rlcd42");
   await ctx.esp32InputStart("rlcd42", { manual: true });
-  assert.deepEqual(begun.map(({ bypass, handsfree, localEndpoint }) => [bypass, handsfree, localEndpoint]),
-    [[false, true, true], [false, true, true], [true, false, false]]);
+  ctx.atomEchoUsesRealtime = () => false;
+  audio.captureHostEndpoint = false;
+  await ctx.esp32InputStart("rlcd42", { sequence: 8 });
+  assert.deepEqual(begun.map(({ bypass, handsfree, localEndpoint, adaptiveEndpoint }) => [bypass, handsfree, localEndpoint, adaptiveEndpoint]),
+    [[false, true, true, true], [false, true, true, false], [true, false, false, false], [false, true, true, false]]);
+  assert.equal(await begun[0].negotiateEndpoint(), true);
+  assert.deepEqual(negotiations, [1024]);
 });
 
 test("a missed StackChan display state ACK does not abort an accepted capture", async () => {

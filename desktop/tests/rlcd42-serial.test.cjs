@@ -55,6 +55,26 @@ test("stop during completion query cannot complete or clear a newer playback", a
   assert.equal(gateway.activePlayback, replacement);
 });
 
+test("RLCD retries a lost drain status without replaying audio", async () => {
+  const gateway = new Rlcd42SerialGateway();
+  gateway.connectionState = "ready";
+  gateway.capabilities = { capabilities: { audio: { playbackStatus: true } } };
+  gateway.playbackGeneration = 1;
+  gateway.activePlayback = { totalSamples: 16_000, sampleRate: 16_000 };
+  const writes = [];
+  gateway.writeWithAck = async type => { writes.push(type); };
+  gateway.setDeviceState = async () => {};
+  let polls = 0;
+  gateway.requestFrame = async (type) => {
+    assert.equal(type, FRAME_TYPES.AUDIO_STATUS);
+    if (++polls === 1) throw Object.assign(new Error("missing status"), { code: "DEVICE_RESPONSE_TIMEOUT" });
+    return { payload: Buffer.from([0]) };
+  };
+  assert.deepEqual(await gateway.endPcm16Playback(1), { interrupted: false });
+  assert.equal(polls, 2);
+  assert.deepEqual(writes, [FRAME_TYPES.AUDIO_END]);
+});
+
 test("ACK deadline also bounds a stalled transport write callback", async () => {
   const gateway = new Rlcd42SerialGateway();
   gateway.connectionState = "ready";

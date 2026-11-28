@@ -98,12 +98,60 @@ class SocketPortAdapter extends EventEmitter {
   }
 }
 
+// Both boards use the same discovery port. The firmware follows the TCP port
+// advertised in its device-specific discovery reply.
+function createCharacterDeviceWifiDiscovery({ host = "0.0.0.0", port = DEFAULT_DISCOVERY_PORT } = {}) {
+  const subscribers = new Set();
+  let binding = null;
+  let closing = Promise.resolve();
+  return {
+    async subscribe(listener) {
+      subscribers.add(listener);
+      const ready = binding ??= closing.then(() => new Promise((resolve, reject) => {
+        const socket = dgram.createSocket("udp4");
+        const rejectBind = (error) => {
+          try { socket.close(); } catch {}
+          reject(error);
+        };
+        socket.once("error", rejectBind);
+        socket.on("message", (message, remote) => {
+          for (const entry of subscribers) entry.message(message, remote);
+        });
+        socket.bind(port, host, () => {
+          socket.off("error", rejectBind);
+          socket.on("error", (error) => {
+            for (const entry of subscribers) entry.error(error);
+          });
+          socket.setBroadcast(true);
+          resolve(socket);
+        });
+      }));
+      try {
+        return await ready;
+      } catch (error) {
+        subscribers.delete(listener);
+        if (binding === ready) binding = null;
+        throw error;
+      }
+    },
+    async unsubscribe(listener) {
+      subscribers.delete(listener);
+      if (subscribers.size || !binding) return;
+      const ready = binding;
+      binding = null;
+      closing = ready.then(socket => new Promise(resolve => socket.close(resolve)), () => {});
+      await closing;
+    },
+  };
+}
+
 class Rlcd42WifiGateway {
   constructor({
     GatewayClass = Rlcd42SerialGateway,
     expectedBoard = EXPECTED_BOARD,
     discoveryPort = DEFAULT_DISCOVERY_PORT,
     audioPort = DEFAULT_AUDIO_PORT,
+    discovery,
     host = "0.0.0.0",
     onInput = async () => {},
     onPttStart = async () => {},
@@ -119,6 +167,11 @@ class Rlcd42WifiGateway {
     this.discoveryPort = discoveryPort;
     this.audioPort = audioPort;
     this.host = host;
+    this.discovery = discovery || createCharacterDeviceWifiDiscovery({ host, port: discoveryPort });
+    this.discoveryListener = {
+      message: (message, remote) => this.handleDiscovery(message, remote),
+      error: (error) => this.serverFailure(error),
+    };
     this.onStatus = onStatus;
     this.logger = logger;
     this.enabled = false;
@@ -230,23 +283,12 @@ class Rlcd42WifiGateway {
       this.tcpServer = tcpServer;
       tcpServer.on("error", (error) => this.serverFailure(error));
 
-      const udpSocket = dgram.createSocket("udp4");
-      await new Promise((resolve, reject) => {
-        udpSocket.once("error", reject);
-        udpSocket.bind(this.discoveryPort, this.host, () => {
-          udpSocket.off("error", reject);
-          udpSocket.setBroadcast(true);
-          resolve();
-        });
-      });
-      this.udpSocket = udpSocket;
-      udpSocket.on("error", (error) => this.serverFailure(error));
-      udpSocket.on("message", (message, remote) => this.handleDiscovery(message, remote));
+      this.udpSocket = await this.discovery.subscribe(this.discoveryListener);
       this.connectionState = this.expectedDeviceId && this.pairingToken ? "waiting" : "setup-required";
       this.lastError = "";
       this.notify();
       this.log("info", "rlcd42-wifi-listening", {
-        discoveryPort: udpSocket.address().port,
+        discoveryPort: this.udpSocket.address().port,
         audioPort: tcpServer.address().port,
       });
     } catch (error) {
@@ -422,11 +464,10 @@ class Rlcd42WifiGateway {
     }
     this.candidates.clear();
     this.activeCandidate = null;
-    const udpSocket = this.udpSocket;
     const tcpServer = this.tcpServer;
     this.udpSocket = null;
     this.tcpServer = null;
-    if (udpSocket) await new Promise((resolve) => { try { udpSocket.close(resolve); } catch { resolve(); } });
+    await this.discovery.unsubscribe(this.discoveryListener);
     if (tcpServer) await new Promise((resolve) => { try { tcpServer.close(resolve); } catch { resolve(); } });
   }
 
@@ -451,6 +492,10 @@ class Rlcd42WifiGateway {
   setCameraControls(...args) { return this.inner.setCameraControls?.(...args); }
   setHomePitch(degrees) { return this.inner.setHomePitch?.(degrees); }
   finishCurrentCapture() { return this.inner.finishCurrentCapture?.(); }
+  useHostCaptureEndpoint(sequence) { return this.inner.useHostCaptureEndpoint?.(sequence); }
+  supportsVoiceInterruption(sequence) { return this.inner.supportsVoiceInterruption?.(sequence) === true; }
+  playCaptureNod(sequence) { return this.inner.playCaptureNod?.(sequence); }
+  playCaptureBackchannel(sequence, pcm) { return this.inner.playCaptureBackchannel?.(sequence, pcm); }
   abortCurrentCapture() { return this.inner.abortCurrentCapture?.(); }
   sendConversationExpression(value, options) { return this.inner.sendConversationExpression?.(value, options); }
   sendVoiceMotion(id) { return this.inner.sendVoiceMotion?.(id); }
@@ -473,6 +518,7 @@ module.exports = {
   HOST_PREFIX,
   HOST_PROOF_DOMAIN,
   Rlcd42WifiGateway,
+  createCharacterDeviceWifiDiscovery,
   SocketPortAdapter,
   matchingLocalAddress,
   validDeviceId,

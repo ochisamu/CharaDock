@@ -27,6 +27,11 @@
     canvas: $('#avatarAuthored'), shell: $('#avatarMotion'), runtime: window.PuruPuruDrawnPoseRuntime,
     onError: () => console.warn('Link authored avatar unavailable; using standard avatar'),
   });
+  const keshinAvatar = window.CharaDockRemoteMeshAvatar.create({
+    canvas: $('#avatarKeshin'), shell: $('#avatarMotion'), runtime: window.CharaDockKeshinAvatar,
+    descriptorKey: 'keshinAvatar', className: 'is-keshin',
+    onError: error => console.warn('Link Keshin2D avatar unavailable', error),
+  });
   const meshAvatar = window.CharaDockRemoteMeshAvatar.create({
     canvas: $('#avatarMesh'), shell: $('#avatarMotion'), runtime: window.CharaDockMeshAvatar, engine: window.MeshAvatarStudio,
     onError: () => console.warn('Link Mesh avatar unavailable; using standard appearance'),
@@ -51,6 +56,18 @@
     },
     onSnapshot:()=>{const data=livlivAvatar.snapshot();if(!data)throw Error(text('アバターを表示してください。','Show the avatar first.'));const anchor=document.createElement('a');anchor.href=data;anchor.download='charadock-avatar.png';anchor.click();}});
   $('#appearanceSelect').addEventListener('change',async event=>{try{const result=await request('/api/appearance',{method:'POST',body:JSON.stringify({characterId:appState.character.id,selection:event.target.value})});applyState(result.state);}catch(error){setSettingsStatus(error.message,'error');}});
+  $('#keshinImport').addEventListener('change', async event => {
+    const input = event.currentTarget, file = input.files[0];
+    if (!file) return;
+    input.disabled = true;
+    try {
+      if (file.size > 80 * 1024 * 1024) throw Error(text('ZIPは80MB以下にしてください。', 'Choose a ZIP of 80 MB or less.'));
+      const params = new URLSearchParams({characterId: appState.character.id, name: file.name});
+      const result = await request('/api/keshin/import?' + params, {method:'POST', headers:{'Content-Type':'application/octet-stream'}, body:file});
+      applyState(result.state);
+    } catch (error) { setSettingsStatus(error.message, 'error'); }
+    finally { input.disabled = false; input.value = ''; }
+  });
   $('#livlivImport').addEventListener('change',async event=>{const file=event.target.files[0];if(!file)return;const id=appState?.character?.id;event.target.disabled=true;
     try{if(file.size>(/\.vrm$/i.test(file.name)?128:80)*1024*1024)throw Error('VRMは128MB、LivLivは80MB以下にしてください。');const result=await request('/api/livliv/import?characterId='+encodeURIComponent(id),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});applyState(result.state);}catch(error){setSettingsStatus(error.message,'error');}finally{event.target.disabled=false;event.target.value='';}});
   let petRequestInFlight = false;
@@ -63,6 +80,9 @@
   let mobileStreamSpeechFullText = "";
   let mobileStreamSpeechDraining = false;
   let mobileStreamSpeechSignal = null;
+  let mobileStreamFillerPending = false;
+  let waitingCueTurnId = "";
+  let waitingCueMotion = null;
   const speechCaption = window.CharaDockRemoteSpeechCaption.create(renderSpeechCaption);
   let settingsSaving = false;
   let settingsStatusTimer = 0;
@@ -118,6 +138,8 @@
   let dictationRestartTimer = 0;
   let streamingSpeechStream = null;
   let streamingSpeechContext = null;
+  const streamingSpeechEndpoint = globalThis.CharaDockSpeechEndpoint?.createSpeechEndpoint();
+  let streamingSpeechPartial = "";
   let streamingSpeechSource = null;
   let streamingSpeechProcessor = null;
   let streamingSpeechSessionId = "";
@@ -437,6 +459,7 @@
 
   function showFace(key) {
     authoredAvatar.blink(key.startsWith('eyesClosed'));
+    keshinAvatar.blink(key.startsWith('eyesClosed'));
     meshAvatar.blink(key.startsWith('eyesClosed'));
     livlivAvatar.blink(key.startsWith('eyesClosed'));
     if (!appState?.character?.assetKeys?.includes(key)) key = "eyesOpenMouthClosed";
@@ -467,7 +490,7 @@
     }, releaseMs);
   }
 
-  function updateRemoteMouth(rawRms, now = performance.now()) {
+  function updateRemoteMouth(rawRms, now = performance.now(), samples, rate) {
     const next = remoteMouthTracker.sample(rawRms, now);
     if (next.changed || currentMouth !== next.mouth) {
       currentMouth = next.mouth;
@@ -475,6 +498,10 @@
     }
     setAvatarSpeaking(next.speaking);
     authoredAvatar.audio(currentMouth, rawRms);
+    if (appState?.character?.keshinAvatar) {
+      const vowel = window.CharaDockKeshinSpeech.vowel(samples, rate);
+      keshinAvatar.audio(currentMouth, rawRms, vowel);
+    }
     meshAvatar.audio(currentMouth, rawRms);
     livlivAvatar.audio(currentMouth, rawRms);
     return next;
@@ -484,6 +511,7 @@
     remoteMouthTracker.reset();
     currentMouth = "closed";
     authoredAvatar.audio('closed', 0);
+    keshinAvatar.audio('closed', 0);
     meshAvatar.audio('closed', 0);
     livlivAvatar.audio('closed', 0);
     showFace(faceKey(true));
@@ -538,8 +566,9 @@
     const shell = $("#avatarReactionShell");
     for (const name of ["happy", "soft", "surprised"]) shell.classList.remove(`is-reacting-${name}`);
     void shell.offsetWidth;
-    if (!authoredAvatar.status().ready && !meshAvatar.status().ready && !livlivAvatar.status().ready) shell.classList.add(`is-reacting-${emotion}`);
+    if (!authoredAvatar.status().ready && !keshinAvatar.status().ready && !meshAvatar.status().ready && !livlivAvatar.status().ready) shell.classList.add(`is-reacting-${emotion}`);
     authoredAvatar.expression({ ...payload, emotion, characterId: appState?.character?.id });
+    keshinAvatar.expression({ ...payload, emotion, characterId: appState?.character?.id });
     meshAvatar.expression({ ...payload, emotion, characterId: appState?.character?.id });
     livlivAvatar.expression({ ...payload, emotion, characterId: appState?.character?.id });
     currentEmotion = emotion;
@@ -556,6 +585,7 @@
     if (!character) return;
     const generation = ++avatarSyncGeneration;
     authoredAvatar.sync(character);
+    keshinAvatar.sync(character);
     meshAvatar.sync(character);
     livlivAvatar.sync(character);
     clearTimeout(reactionTimer);
@@ -1001,7 +1031,7 @@
       if (!liveBeatricePlaybackQueue) liveBeatricePlaybackQueue = window.CharaDockPcmSpeech.createQueue({
         context, destination: liveBeatricePlaybackGain, bufferMs: 300,
         onIdle: () => { liveBeatriceCaptionReady = false; releaseLiveBeatriceCaption(); },
-        onSchedule: ({ samples, start: playbackTime, duration }) => {
+        onSchedule: ({ samples, sampleRate, start: playbackTime, duration }) => {
           let sum = 0;
           for (const sample of samples) sum += sample * sample;
           const rms = Math.sqrt(sum / Math.max(1, samples.length));
@@ -1010,7 +1040,7 @@
             if (!liveBeatriceActive || generation !== liveBeatriceGeneration) return;
             liveBeatriceCaptionReady = true;
             releaseLiveBeatriceCaption();
-            updateRemoteMouth(rms);
+            updateRemoteMouth(rms, performance.now(), samples, sampleRate);
             clearTimeout(liveBeatriceMouthCloseTimer);
             liveBeatriceMouthCloseTimer = setTimeout(() => {
               if (!liveBeatriceActive || generation !== liveBeatriceGeneration) return;
@@ -1056,7 +1086,7 @@
         liveAudioFrame = requestAnimationFrame(animate);
         return;
       }
-      updateRemoteMouth(analyserRms(analyser, samples), now);
+      updateRemoteMouth(analyserRms(analyser, samples), now, samples, analyser.context.sampleRate);
       liveAudioFrame = requestAnimationFrame(animate);
     };
     liveAudioFrame = requestAnimationFrame(animate);
@@ -1448,9 +1478,11 @@
     observeStateTransitions(nextState);
     appState = nextState;
     authoredAvatar.sync(appState.character);
+    keshinAvatar.sync(appState.character);
     meshAvatar.sync(appState.character);
     livlivAvatar.sync(appState.character);
     livlivControls.sync(appState.character?.livlivAvatar,appState.character?.id,appState.language);
+    $('#keshinImportLabel').textContent = text('Keshin2Dを読み込む（ZIP）', 'Import Keshin2D (ZIP)');
     const appearanceSelect=$('#appearanceSelect');appearanceSelect.replaceChildren();
     for(const option of appState.character?.avatarAppearance?.options||[])appearanceSelect.append(new Option(option.label,option.id));
     appearanceSelect.value=appState.character?.avatarAppearance?.selected||'standard';
@@ -1510,8 +1542,17 @@
     eventSource = new EventSource("/api/events");
     eventSource.addEventListener("state", (event) => applyState(JSON.parse(event.data)));
     eventSource.addEventListener('livliv-command',event=>livlivAvatar.command(JSON.parse(event.data)));
-    eventSource.addEventListener('expression', event => { const input=JSON.parse(event.data); authoredAvatar.expression(input); meshAvatar.expression(input); livlivAvatar.expression(input); });
+    eventSource.addEventListener('expression', event => { const input=JSON.parse(event.data); authoredAvatar.expression(input); keshinAvatar.expression(input); meshAvatar.expression(input); livlivAvatar.expression(input); });
     eventSource.addEventListener("stream", (event) => handleStream(JSON.parse(event.data)));
+    eventSource.addEventListener("waiting-cue", (event) => {
+      const { turnId } = JSON.parse(event.data);
+      if (!turnId || turnId !== waitingCueTurnId || document.hidden ||
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      waitingCueMotion?.cancel();
+      waitingCueMotion = $("#avatarReactionShell").animate([
+        { translate: "0 0" }, { translate: "0 3px", offset: .42 }, { translate: "0 0" },
+      ], { duration: 420, easing: "ease-in-out" });
+    });
     eventSource.addEventListener("history", (event) => {
       if (!appState) return;
       const nextWorkHistory = JSON.parse(event.data);
@@ -1573,6 +1614,7 @@
   function showPairing(message = "") {
     avatarSyncGeneration++;
     authoredAvatar.dispose();
+    keshinAvatar.dispose();
     meshAvatar.dispose();
     livlivAvatar.dispose();
     eventSource?.close();
@@ -1715,10 +1757,11 @@
         method: "POST",
         body: JSON.stringify({ sessionId, pcm16Base64: pcm16Base64(samples) }),
       });
-      if (streamingSpeechSessionId === sessionId && result?.text) {
-        $("#messageInput").value = result.text;
-        setComposerHint(text("聞き取っています…", "Listening…"));
-      }
+      if (streamingSpeechSessionId !== sessionId) return;
+      streamingSpeechPartial = result?.text || "";
+      if (!streamingSpeechPartial) return;
+      $("#messageInput").value = streamingSpeechPartial;
+      setComposerHint(text("聞き取っています…", "Listening…"));
     });
   }
 
@@ -1727,6 +1770,8 @@
     const sessionId = `phone-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     streamingSpeechSessionId = sessionId;
     streamingSpeechSpeaking = true;
+    streamingSpeechEndpoint?.reset();
+    streamingSpeechPartial = "";
     streamingSpeechStartedAt = performance.now();
     streamingSpeechSilentSince = 0;
     const preRoll = streamingSpeechPreRoll.splice(0);
@@ -1745,6 +1790,7 @@
     const sessionId = streamingSpeechSessionId;
     try {
       await streamingSpeechQueue;
+      if (streamingSpeechSessionId !== sessionId) return;
       const result = await request("/api/streaming-speech/finish", {
         method: "POST",
         body: JSON.stringify({ sessionId }),
@@ -1759,14 +1805,19 @@
         setComposerHint(text("聞き取れませんでした · そのまま話し直せます", "No speech recognized · Try again"));
       }
     } catch (error) {
-      if (streamingSpeechSessionId === sessionId) streamingSpeechSessionId = "";
+      if (streamingSpeechSessionId !== sessionId) return;
+      streamingSpeechSessionId = "";
       request("/api/streaming-speech/cancel", { method: "POST", body: JSON.stringify({ sessionId }) }).catch(() => {});
       showRemoteSystemError(error);
     } finally {
-      streamingSpeechFinalizing = false;
-      streamingSpeechPreRoll = [];
-      streamingSpeechLoudSince = 0;
-      streamingSpeechSilentSince = 0;
+      if (!streamingSpeechSessionId || streamingSpeechSessionId === sessionId) {
+        streamingSpeechFinalizing = false;
+        streamingSpeechPreRoll = [];
+        streamingSpeechLoudSince = 0;
+        streamingSpeechSilentSince = 0;
+        streamingSpeechEndpoint?.reset();
+        streamingSpeechPartial = "";
+      }
     }
   }
 
@@ -1776,6 +1827,8 @@
     streamingSpeechSessionId = "";
     streamingSpeechSpeaking = false;
     streamingSpeechFinalizing = false;
+    streamingSpeechEndpoint?.reset();
+    streamingSpeechPartial = "";
     streamingSpeechPreRoll = [];
     try { streamingSpeechProcessor?.disconnect(); } catch {}
     try { streamingSpeechSource?.disconnect(); } catch {}
@@ -1834,8 +1887,14 @@
       // not submit a one-word prefix as a complete command. Keep a small merge
       // window beyond the configured VAD silence only for local streaming.
       const commitSilenceMs = Math.max(1350, Math.min(2050, (Number(appState?.voice?.commitSilenceMs) || 900) + 650));
-      if ((streamingSpeechSilentSince && now - streamingSpeechSilentSince >= commitSilenceMs && now - streamingSpeechStartedAt >= 500)
-        || now - streamingSpeechStartedAt >= 25_000) finishStreamingSpeechUtterance();
+      const candidate = Boolean(streamingSpeechSilentSince && now - streamingSpeechSilentSince >= commitSilenceMs
+        && now - streamingSpeechStartedAt >= 500);
+      const finish = streamingSpeechEndpoint
+        ? streamingSpeechEndpoint.update({
+          now, candidate, speaking: !streamingSpeechSilentSince, partial: streamingSpeechPartial,
+        }) === "finish"
+        : candidate;
+      if (finish || now - streamingSpeechStartedAt >= 25_000) finishStreamingSpeechUtterance();
     };
     await context.resume();
     syncMicrophoneButton();
@@ -1972,6 +2031,8 @@
       return;
     }
     if (payload.phase === "start") {
+      waitingCueMotion?.cancel();
+      waitingCueTurnId = audioRoute === "live" ? "" : payload.turnId || "";
       if (payload.remoteTtsEnabled) beginMobileStreamSpeech(payload.turnId);
       else if (mobileStreamSpeechTurnId) stopMobileSpeech({ resumeDictation: false });
       setBusy(true);
@@ -1987,6 +2048,7 @@
       return;
     }
     if (payload.phase === "announcement") {
+      if (payload.kind !== "ack") waitingCueMotion?.cancel();
       const value = payload.displayText || payload.text;
       const queued = audioRoute === "mobile-tts" && queueMobileStreamSpeech(payload);
       if (value && !queued && !mobileStreamSpeechTurnId) setResponseText(value);
@@ -1994,6 +2056,13 @@
     }
     if (["delta", "realtime-caption"].includes(payload.phase)) {
       const value = payload.displayText || payload.text;
+      if (value) {
+        if (waitingCueTurnId && payload.phase === "delta") setComposerHint("");
+        waitingCueTurnId = "";
+        waitingCueMotion?.cancel();
+        if (mobileStreamFillerPending) beginMobileStreamSpeech(payload.turnId);
+        mobileStreamSpeechQueue = mobileStreamSpeechQueue.filter(segment => !segment.filler);
+      }
       const queued = payload.phase === "delta" && audioRoute === "mobile-tts" && queueMobileStreamSpeech(payload);
       if (value && payload.phase === "realtime-caption" && liveBeatriceActive && !liveBeatriceCaptionReady) {
         pendingLiveBeatriceCaption = String(value);
@@ -2005,6 +2074,10 @@
       return;
     }
     if (payload.phase === "done") {
+      waitingCueTurnId = "";
+      waitingCueMotion?.cancel();
+      if (mobileStreamFillerPending) beginMobileStreamSpeech(payload.turnId);
+      mobileStreamSpeechQueue = mobileStreamSpeechQueue.filter(segment => !segment.filler);
       const value = payload.displayText || payload.text || text("完了したよ。", "Done.");
       const queued = audioRoute === "mobile-tts" && queueMobileStreamSpeech(payload, { finished: true });
       if (!payload.deferDisplayToRealtime && !mobileStreamSpeechTurnId && !queued) {
@@ -2021,9 +2094,12 @@
       setTimeout(refreshState, 80);
       return;
     }
-    if (payload.phase === "error") {
+    if (["error", "interrupted", "cancelled"].includes(payload.phase)) {
+      waitingCueTurnId = "";
+      waitingCueMotion?.cancel();
       if (mobileStreamSpeechTurnId) stopMobileSpeech({ resumeDictation: false });
-      showRemoteSystemError(payload.message || text("処理を完了できませんでした。", "The request could not be completed."));
+      if (payload.phase === "error")
+        showRemoteSystemError(payload.message || text("処理を完了できませんでした。", "The request could not be completed."));
       setBusy(false);
       setTimeout(refreshState, 80);
     }
@@ -2087,7 +2163,7 @@
       setAvatarSpeaking(true);
       const samples = new Float32Array(analyser.fftSize);
       const animate = (now) => {
-        updateRemoteMouth(analyserRms(analyser, samples), now);
+        updateRemoteMouth(analyserRms(analyser, samples), now, samples, analyser.context.sampleRate);
         mouthTimer = requestAnimationFrame(animate);
       };
       mouthTimer = requestAnimationFrame(animate);
@@ -2109,6 +2185,7 @@
     mobileSpeechToken += 1;
     mobileSpeechPending = false;
     mobileStreamSpeechQueue = [];
+    mobileStreamFillerPending = false;
     mobileStreamSpeechTurnId = "";
     mobileStreamSpeechFinished = false;
     mobileStreamSpeechFullText = "";
@@ -2126,10 +2203,17 @@
     if (resumeDictation) scheduleDictationResume();
   }
 
-  async function playMobileTtsValue(value, token, onStart = null) {
+  async function playMobileTtsValue(value, token, onStart = null, optional = false) {
     const normalized = String(value || "").trim().slice(0, 4000);
     if (!normalized || token !== mobileSpeechToken) return false;
-    const result = await request("/api/tts", { method: "POST", body: JSON.stringify({ text: normalized }) });
+    const synthesis = optional ? new AbortController() : null;
+    if (synthesis) mobileFetchController = synthesis;
+    let result;
+    try {
+      result = await request("/api/tts", { method: "POST", body: JSON.stringify({ text: normalized }), signal: synthesis?.signal });
+    } finally {
+      if (mobileFetchController === synthesis) mobileFetchController = null;
+    }
     if (token !== mobileSpeechToken) {
       if (result?.streamId) request("/api/tts/cancel",{ method:"POST",body:JSON.stringify({streamId:result.streamId}) }).catch(() => {});
       return false;
@@ -2140,7 +2224,7 @@
     const activate = (caption) => {
       if (!activated) {
         activated = true;
-        if (result?.expression) { authoredAvatar.expression(result.expression); meshAvatar.expression(result.expression); livlivAvatar.expression(result.expression); }
+        if (result?.expression) { authoredAvatar.expression(result.expression); keshinAvatar.expression(result.expression); meshAvatar.expression(result.expression); livlivAvatar.expression(result.expression); }
       }
       onStart?.(caption);
     };
@@ -2153,7 +2237,7 @@
         cancel: () => result.streamId ? request("/api/tts/cancel",{method:"POST",body:JSON.stringify({streamId:result.streamId})}) : undefined,
         isCurrent: () => token === mobileSpeechToken,
         onStart: caption => activate(caption || normalized),
-        onLevel: level => updateRemoteMouth(level / 8),
+        onLevel: (level, samples, rate) => updateRemoteMouth(level / 8, performance.now(), samples, rate),
       });
       pcmSpeechPlayback = player;
       try { await player.play(result); return token === mobileSpeechToken; }
@@ -2196,7 +2280,7 @@
     const segments = (Array.isArray(payload?.speechSegments) ? payload.speechSegments : []).flatMap((segment) => {
       const caption = String(segment?.text || segment || "").trim();
       const spokenText = String(segment?.spokenText || caption).trim();
-      return caption && spokenText ? [{ caption, spokenText }] : [];
+      return caption && spokenText ? [{ caption, spokenText, filler: payload.kind === "filler" }] : [];
     });
     mobileStreamSpeechQueue.push(...segments);
     if (payload?.displayText || payload?.text) mobileStreamSpeechFullText = String(payload.displayText || payload.text);
@@ -2219,7 +2303,17 @@
       while (token === mobileSpeechToken && mobileStreamSpeechTurnId) {
         const segment = mobileStreamSpeechQueue.shift();
         if (segment) {
-          await playMobileTtsValue(segment.spokenText, token, caption => speechCaption.audio(caption || segment.caption));
+          const isPendingFiller = mobileStreamFillerPending = segment.filler;
+          try {
+            await playMobileTtsValue(segment.spokenText, token, caption => {
+              mobileStreamFillerPending = false;
+              speechCaption.audio(caption || segment.caption);
+            }, isPendingFiller);
+          } catch (error) {
+            if (!isPendingFiller || token !== mobileSpeechToken) throw error;
+          } finally {
+            if (token === mobileSpeechToken) mobileStreamFillerPending = false;
+          }
           continue;
         }
         if (mobileStreamSpeechFinished) break;
@@ -2553,6 +2647,7 @@
   });
   document.addEventListener("visibilitychange", () => {
     authoredAvatar.visibility();
+    keshinAvatar.visibility();
     meshAvatar.visibility();
     livlivAvatar.visibility();
     syncWakeLock();
@@ -2573,6 +2668,7 @@
   });
   window.addEventListener("pagehide", () => {
     authoredAvatar.dispose();
+    keshinAvatar.dispose();
     meshAvatar.dispose();
     livlivAvatar.dispose();
     clearInterval(approvalCountdownTimer);

@@ -62,7 +62,7 @@
       const rms = Math.sqrt(sum / combined.length);
       const levelTimer = setTimeout(() => {
         this.levelTimers.delete(levelTimer);
-        this.onLevel(rms, performance.now());
+        this.onLevel(rms, performance.now(), combined, 48000);
       }, Math.max(0, (playbackTime - context.currentTime) * 1000));
       this.levelTimers.add(levelTimer);
       this.playbackSources.add(playback);

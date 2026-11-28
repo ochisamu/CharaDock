@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { pathToFileURL } = require("node:url");
+const { AsyncLocalStorage } = require("node:async_hooks");
 const { createHash, randomBytes } = require("node:crypto");
 const QRCode = require("qrcode");
 const {
@@ -87,7 +88,7 @@ const jevClient = new DecisionClient({
 const jevAddressGate = new JevAddressGate({
   classify: (text, options) => jevClient.address(text, options),
   enabled: () => jevEnabled("jevEnabled"),
-  mode: () => preferences.data.jevAddressMode || "off",
+  mode: (source) => preferences.data.deviceProfiles?.[source]?.jevAddressMode || preferences.data.jevAddressMode || "off",
   context: () => `${activeCharacter().id}: ${activeCharacter().name || ""}`,
   observe: debugJev,
 });
@@ -219,7 +220,7 @@ const { boundedConversationHistory, scopedWorkHistory, searchContinuityEntries, 
 const { clearCharacterMemories, removeCharacterMemory, saveCharacterMemory, updateCharacterMemory, activeCharacterMemories } = require("./lib/character-memory.cjs");
 const { selectStartupTopic, markStartupOffered } = require("./lib/startup-topic.cjs");
 const { CharacterFillerLibrary, OUTPUT_SCHEMA: FILLER_OUTPUT_SCHEMA, GENERATION_INSTRUCTIONS: FILLER_GENERATION_INSTRUCTIONS } = require("./lib/character-filler-library.cjs");
-const { isFastSocialTurn, decideFiller, fillerCandidates, fastReasoningEffort, PendingFiller } = require("./lib/turn-policy.cjs");
+const { isFastSocialTurn, decideFiller, fillerCandidates, fastReasoningEffort, PendingFiller, waitingProgressCue } = require("./lib/turn-policy.cjs");
 const {
   COMMON_SCOPE_KEY,
   HOME_SCOPE_KEY,
@@ -279,17 +280,22 @@ const {
 } = require("./lib/beatrice-v2.cjs");
 const { MascotStaticServer } = require("./lib/static-server.cjs");
 const { MeshAvatarStore } = require("./lib/mesh-avatar-store.cjs");
+const { KeshinAvatarStore } = require('./lib/keshin-avatar-store.cjs');
+let keshinAvatarStore;
 let meshAvatarStore, livlivAvatarStore, livlivControlStore;
 const {LivlivAvatarStore}=require('./lib/livliv-avatar-store.cjs');
 const {LivlivControlStore}=require('./lib/livliv-control-store.cjs');
+const { keshinAppearances } = require("./lib/keshin-avatar.cjs");
 const { APPEARANCE: LIVLIV_KOHAKU, kohakuLivliv } = require("./lib/livliv-avatar.cjs");
 const { kohakuPackage, remoteExpression, remoteTtsWithExpression } = require("./lib/remote-kohaku.cjs");
 const { RemoteCompanionServer, isPrivateIpv4 } = require("./lib/remote-server.cjs");
 const { AtomEchoHub } = require("./lib/atom-echo-hub.cjs");
 const { AtomEchoLiveAudioRoute } = require("./lib/atom-echo-live-audio.cjs");
 const { Rlcd42Hub } = require("./lib/rlcd42-hub.cjs");
+const { createCharacterDeviceUsbDiscovery } = require("./lib/character-device-usb.cjs");
+const { createCharacterDeviceWifiDiscovery } = require("./lib/rlcd42-wifi.cjs");
 const { StackchanSerialGateway, STACKCHAN_BOARD, STACKCHAN_LIVE_PLAYBACK_OPTIONS } = require("./lib/stackchan-serial.cjs");
-const { FRAME_TYPES } = require("./lib/device-protocol-v2.cjs");
+const { FRAME_TYPES, normalizeStackchanFaceHoldMs } = require("./lib/device-protocol-v2.cjs");
 const { StackchanConversationGestures } = require("./lib/stackchan-gestures.cjs");
 const { renderCharacterPortraitFrames } = require("./lib/rlcd42-monochrome.cjs");
 const { buildRlcd42Scene, liveCaptionWindow } = require("./lib/rlcd42-presentation.cjs");
@@ -475,30 +481,122 @@ let diagnosticLog;
 let localServer;
 let remoteServer;
 let atomEchoGateway;
-let rlcd42Gateway;
-let rlcd42SceneTimer = null;
+const characterDeviceScope = new AsyncLocalStorage();
+const characterDevices = new Map(["rlcd42-default", "stackchan-default"].map(id => [id, {
+  id,
+  gateway: null,
+  sceneTimer: null,
+  lastSceneSignature: "",
+  lastDisplayText: "",
+  playbackCaption: "",
+  liveCaption: "",
+  voiceStage: "",
+  lastTransport: "",
+  syncGeneration: 0,
+  speechGeneration: 0,
+  speechActive: false,
+  speechStream: null,
+  speechPhrases: null,
+  liveAudioRoute: null,
+  privacyMuted: false,
+  vadStatus: null,
+  vadLastLoggedAt: 0,
+  captionTimer: null,
+  recoveryTimer: null,
+}]));
+let selectedCharacterDeviceId = "rlcd42-default";
+let liveCharacterDeviceId = "";
+let liveVoiceAdmission = null;
+const esp32VoiceAdmissions = new Set();
+
+// Bind device callbacks and their asynchronous replies to a specific board.
+// Selection in Settings is independent from microphone/speaker ownership.
+function characterDevice(id = characterDeviceScope.getStore()?.id || currentEsp32Admission()?.deviceId ||
+    liveCharacterDeviceId || selectedCharacterDeviceId) {
+  return characterDevices.get(id) || characterDevices.get(selectedCharacterDeviceId);
+}
+
+function withCharacterDevice(id, callback) {
+  return characterDeviceScope.run(characterDevice(id), callback);
+}
+
+function forEachCharacterDevice(callback) {
+  return Promise.all([...characterDevices.keys()].map(id => withCharacterDevice(id, callback)));
+}
+
+function esp32InputDeviceId(kind) {
+  return kind === "rlcd42" ? characterDevice().id : kind;
+}
+
+function currentEsp32Admission() {
+  return esp32VoiceAdmissions.values().next().value;
+}
+
+function esp32AdmissionBlocked(kind) {
+  const owner = currentEsp32Admission();
+  return Boolean(owner && owner.deviceId !== esp32InputDeviceId(kind));
+}
+
+function captureMatchesDevice(capture, kind) {
+  return capture?.deviceKind === kind && capture.admission?.deviceId === esp32InputDeviceId(kind);
+}
+
+function admitEsp32Capture(kind) {
+  if (esp32AdmissionBlocked(kind)) return null;
+  const admission = { deviceId: esp32InputDeviceId(kind), timer: null };
+  esp32VoiceAdmissions.add(admission);
+  return admission;
+}
+
+function releaseEsp32Capture(admission) {
+  if (!admission) return;
+  clearTimeout(admission.timer);
+  esp32VoiceAdmissions.delete(admission);
+  if (liveVoiceAdmission === admission) liveVoiceAdmission = null;
+}
+
+function waitForEsp32LiveReply(admission) {
+  if (!esp32VoiceAdmissions.has(admission)) return;
+  const check = () => {
+    if (currentRealtimeClient()?.hasActiveTurn?.() || esp32LiveAudioRoute()?.active()) {
+      admission.timer = setTimeout(check, 5_000);
+      admission.timer.unref();
+    } else {
+      releaseEsp32Capture(admission);
+    }
+  };
+  clearTimeout(admission.timer);
+  admission.timer = setTimeout(check, 35_000);
+  admission.timer.unref();
+}
+
+function characterDeviceIdForBoard(type) {
+  return type === STACKCHAN_BOARD ? "stackchan-default" : "rlcd42-default";
+}
+
+const discoverCharacterDeviceUsb = createCharacterDeviceUsbDiscovery({
+  occupiedBoard: port => {
+    for (const device of characterDevices.values()) {
+      const serial = device.gateway?.serial;
+      if (serial?.port?.isOpen && serial.portPath.toLowerCase() === port) return serial.expectedBoard;
+    }
+    return "";
+  },
+});
+const characterDeviceWifiDiscovery = createCharacterDeviceWifiDiscovery();
+
 const rlcd42MediaReader = createMediaController();
 const rlcd42NowPlaying = createNowPlayingMonitor({
   read: () => rlcd42MediaReader.call({ action: "list" }),
-  onChange: () => scheduleRlcd42SceneSync(),
+  onChange: () => withCharacterDevice("rlcd42-default", () => scheduleRlcd42SceneSync()),
 });
 function updateRlcd42NowPlaying() {
-  const status = rlcd42Gateway?.status();
+  if (characterDevice().id !== "rlcd42-default") return;
+  const status = characterDevice().gateway?.status();
   const enabled = process.platform === "win32" && preferences && rlcd42Profile().enabled
     && !stackchanProfile(rlcd42Profile()) && status?.connected;
   rlcd42NowPlaying.setConnection(enabled ? `${status.transport}:${status.port}` : "");
 }
-let rlcd42LastSceneSignature = "";
-let rlcd42LastDisplayText = "";
-let rlcd42PlaybackCaption = "";
-let rlcd42LiveCaption = "";
-let rlcd42VoiceStage = "";
-let rlcd42LastTransport = "";
-let rlcd42SyncGeneration = 0;
-let rlcd42SpeechGeneration = 0;
-let rlcd42SpeechActive = false;
-let rlcd42SpeechStream = null;
-let rlcd42SpeechPhrases = null;
 const rlcd42PortraitCache = new Map();
 let atomEchoCapture = null;
 let atomEchoTurnGeneration = 0;
@@ -509,16 +607,12 @@ let atomEchoLiveWindow = null;
 let atomEchoLiveReady = false;
 let atomEchoLivePendingCommands = [];
 let atomEchoLiveAudioRoute = null;
-let rlcd42LiveAudioRoute = null;
-let stackchanPrivacyMuted = false;
 let stackchanLiveReplyWait = null;
 const stackchanLiveMotionInput = new StackchanLiveMotionInput();
 let atomEchoLiveIdleTimer = null;
 let atomEchoLiveStatus = { state: "idle", error: "", beatrice: false };
 let atomEchoVadStatus = null;
 let atomEchoVadLastLoggedAt = 0;
-let rlcd42VadStatus = null;
-let rlcd42VadLastLoggedAt = 0;
 let remoteQrDataUrl = "";
 let remoteQrPairingUrl = "";
 let remoteLastError = "";
@@ -528,7 +622,9 @@ let tailscaleServeManager = new TailscaleServeManager();
 let remoteTailscaleStatus = { installed: null, active: false, managed: false, url: "", output: "", error: "" };
 const REMOTE_TTS_OWNER_ID = "charadock-link";
 const ATOM_ECHO_TTS_OWNER_ID = "atom-echo";
+const LISTENING_BACKCHANNEL_TTS_OWNER_ID = "listening-backchannel";
 const RLCD42_TTS_OWNER_ID = "rlcd42";
+const RLCD42_FILLER_TTS_OWNER_ID = "rlcd42-filler";
 let codexClient;
 let workCodexClient;
 const activeInteractionFollowUps = new WeakMap();
@@ -547,9 +643,7 @@ let embeddedSherpaVad;
 let streamingSpeechRecognition;
 let speechEnhancement;
 let haruServer;
-let haruWindow;
-let haruWindowOpening;
-let haruVoiceProxy;
+let haruDialogue;
 let embeddedTtsModels;
 let irodoriVoiceLibrary;
 let sbv2ModelLibrary;
@@ -1688,11 +1782,29 @@ function characterAppearance(characterId = preferences.data.characterId) {
   const mesh = meshAvatarStore?.descriptor(characterId, selection) || null;
   let livliv = characterId === "amber-avatar" && selection === LIVLIV_KOHAKU ? kohakuLivliv(projectRoot).descriptor : livlivAvatarStore?.descriptor(characterId,selection) || null;
   if(livliv)livliv={...livliv,controls:livlivControlStore?.get(characterId,livliv.id)};
-  return { selected: livliv ? selection : mesh ? selection : "standard", options: [{ id: "standard", label: mainText("標準の見た目", "Original appearance") }, ...(characterId === "amber-avatar" ? [{ id: LIVLIV_KOHAKU, label: mainText("LivLiv · コハク（試作）", "LivLiv · Kohaku (prototype)") }] : []), ...(meshAvatarStore?.list(characterId) || []), ...(livlivAvatarStore?.list(characterId) || [])], mesh, livliv };
+  const variants = keshinAppearances(characterId, mainText);
+  const keshin = variants.find(option => option.id === selection) || keshinAvatarStore?.descriptor(characterId, selection) || null;
+  const options = [{ id: "standard", label: mainText("標準の見た目", "Original appearance") }];
+  if (characterId === "amber-avatar") {
+    options.push({ id: LIVLIV_KOHAKU, label: mainText("LivLiv · コハク（試作）", "LivLiv · Kohaku (prototype)") }, ...variants);
+  }
+  options.push(...(keshinAvatarStore?.list(characterId) || []), ...(meshAvatarStore?.list(characterId) || []), ...(livlivAvatarStore?.list(characterId) || []));
+  return { selected: livliv || mesh || keshin ? selection : "standard", options, mesh, livliv, keshin };
 }
 function readSelectedLivlivAsset(id, file) {
   if (characterAppearance().livliv?.id !== id) return null;
   return id === "kohaku" ? kohakuLivliv(projectRoot).read(file) : livlivAvatarStore?.read(preferences.data.characterId,id,file) || null;
+}
+function readSelectedKeshinAsset(id, file) {
+  const characterId = preferences.data.characterId;
+  if (preferences.data.characterAvatarSelections?.[characterId] !== id) return null;
+  return keshinAvatarStore.read(characterId, id, file);
+}
+async function importKeshinModel(input, characterId, fileName) {
+  if (preferences.data.characterId !== characterId) throw Error("キャラクターが変わりました。");
+  const id = await keshinAvatarStore.import(input, characterId, fileName);
+  if (preferences.data.characterId !== characterId) throw Error("キャラクターが変わりました。");
+  return selectCharacterAppearance(characterId, id);
 }
 function readSelectedMeshAsset(id, file) {
   const characterId = preferences.data.characterId;
@@ -1729,6 +1841,7 @@ async function importLivlivModel(input,characterId=preferences.data.characterId)
 }
 function buildAvatarSnapshot(characterId, motionOverride = null) {
   const character = characterById(characterId);
+  const appearance = characterAppearance(character.id);
   const configured = effectiveCharacter(character);
   const motion = sanitizedMotion(motionOverride, configured.motion);
   const directory = characterAssetDirectory(character);
@@ -1754,9 +1867,10 @@ function buildAvatarSnapshot(characterId, motionOverride = null) {
     version: 1,
     createdAt: new Date().toISOString(),
     characterId: character.id,
-    meshAvatar: characterAppearance(character.id).mesh,
-    livlivAvatar: characterAppearance(character.id).livliv,
-    kohakuMotionEnabled: characterAppearance(character.id).selected === "standard" && character.id === "amber-avatar" && nikePerformanceEnabled(character.id),
+    keshinAvatar: appearance.keshin,
+    meshAvatar: appearance.mesh,
+    livlivAvatar: appearance.livliv,
+    kohakuMotionEnabled: appearance.selected === "standard" && character.id === "amber-avatar" && nikePerformanceEnabled(character.id),
     settings,
     avatarImages,
   };
@@ -2176,6 +2290,7 @@ function publicTurnState() {
 
 function publicRemoteState(context = {}) {
   const character = activeCharacter();
+  const appearance = characterAppearance(character.id);
   const characterTts = characterTtsSettings();
   const workDirectory = validWorkDirectory();
   const runs = publicWorkHistory().slice(0, 8).map((run) => ({
@@ -2198,9 +2313,10 @@ function publicRemoteState(context = {}) {
       motion: sanitizedMotion(character.motion, characterMotionDefaults(character)),
       touchHeadRatio: character.touchHeadRatio,
       authoredMotion: remoteKohakuDescriptor(character),
-      meshAvatar: characterAppearance(character.id).mesh,
-      livlivAvatar: characterAppearance(character.id).livliv,
-      avatarAppearance: characterAppearance(character.id),
+      keshinAvatar: appearance.keshin,
+      meshAvatar: appearance.mesh,
+      livlivAvatar: appearance.livliv,
+      avatarAppearance: appearance,
     },
     characters: allCharacters().map((item) => {
       const effective = effectiveCharacter(item);
@@ -2346,6 +2462,7 @@ async function startRemoteRealtime(payload = {}) {
   if (preferences.data.remoteResponseMode !== "live") {
     throw new Error(mainText("応答音声をGPT-Liveへ変更してください。", "Change the response voice to GPT-Live first."));
   }
+  if (haruDialogue) throw new Error(mainText("PCでHaru 4Bの通話を終了してから開始してください。", "End Haru 4B voice chat on the PC first."));
   const mode = payload.mode === "work" ? "work" : "chat";
   if (mode === "work" && !(preferences.data.remoteWorkEnabled && preferences.data.backend === "codex" && validWorkDirectory())) {
     throw new Error(mainText("スマートフォンからのWorkが許可されていないか、作業先がありません。", "Phone Work is not allowed or no work folder is selected."));
@@ -2601,6 +2718,8 @@ function createRemoteServer(address, sessionMinutes = preferences.data.remoteSes
     trustedDevices: preferences.data.remoteTrustedDevices,
     callbacks: {
       getState: publicRemoteState,
+      getKeshinAsset: readSelectedKeshinAsset,
+      importKeshin: async (body, characterId, fileName) => { await importKeshinModel(body, characterId, fileName); return publicRemoteState(); },
       getMeshAsset: readSelectedMeshAsset,
       getLivlivAsset: readSelectedLivlivAsset,
       setLivlivControls: input => {patchLivlivControls(input);return publicRemoteState();},
@@ -2739,15 +2858,16 @@ function isEsp32VoiceTarget(target) {
 }
 
 function esp32VoiceGateway(target = activeEsp32VoiceDevice) {
-  return target === "rlcd42" ? rlcd42Gateway : target === "atom-echo" ? atomEchoGateway : null;
+  return target === "rlcd42" ? characterDevice().gateway : target === "atom-echo" ? atomEchoGateway : null;
 }
 
 function esp32VoiceLabel(target = activeEsp32VoiceDevice) {
-  return target === "rlcd42" ? "RLCD 4.2" : "ATOM Echo";
+  return target === "rlcd42" ? rlcd42Profile().name : "ATOM Echo";
 }
 
 function esp32LiveAudioRoute(target = activeRealtimeTarget || activeEsp32VoiceDevice) {
-  return target === "rlcd42" ? rlcd42LiveAudioRoute : target === "atom-echo" ? atomEchoLiveAudioRoute : null;
+  return target === "rlcd42" ? characterDevice(liveCharacterDeviceId || undefined).liveAudioRoute
+    : target === "atom-echo" ? atomEchoLiveAudioRoute : null;
 }
 
 function atomEchoOutputProfile() {
@@ -2820,8 +2940,23 @@ function ensureAtomEchoLiveSession(deviceKind = "atom-echo") {
     `実行中のWorkを完了または中断してから、${label}のボタンを押してください。`,
     `Finish or stop the active Work run before pressing the ${label} button.`,
   ));
-  if (!route.startLive || (["connecting", "live"].includes(atomEchoLiveStatus.state)
-    && activeEsp32VoiceDevice === deviceKind)) return;
+  if (deviceKind === "rlcd42") {
+    const { id } = characterDevice();
+    // One Live peer carries the shared conversation. Its audio destination
+    // can move to another board only between replies.
+    if (liveCharacterDeviceId && liveCharacterDeviceId !== id && activeRealtimeTarget === "rlcd42") {
+      if (activeRealtimeStarting || currentRealtimeClient()?.hasActiveTurn?.() || esp32LiveAudioRoute()?.active())
+        return false;
+      withCharacterDevice(liveCharacterDeviceId, () => {
+        characterDevice().voiceStage = "";
+        void characterDevice().gateway?.setDeviceState("idle").catch(() => {});
+        scheduleRlcd42SceneSync(0, { force: true });
+      });
+    }
+    liveCharacterDeviceId = id;
+  }
+  if (!route.startLive || (["connecting", "live", "fallback"].includes(atomEchoLiveStatus.state)
+    && activeEsp32VoiceDevice === deviceKind)) return true;
   activeEsp32VoiceDevice = deviceKind;
   atomEchoLiveStatus = { state: "connecting", error: "", beatrice: characterTtsSettings().realtimeVoiceConversion === "beatrice-v2" };
   sendAtomEchoLiveCommand({
@@ -2832,12 +2967,14 @@ function ensureAtomEchoLiveSession(deviceKind = "atom-echo") {
     selectedMcpServerIds: [],
   });
   broadcastAppState();
+  return true;
 }
 
 function prepareStackchanHandsFreeLive() {
+  if (withCharacterDevice("rlcd42-default", () => rlcd42Profile().enabled)) return;
   const profile = rlcd42Profile();
   if (!stackchanProfile(profile) || !profile.enabled || profile.microphoneEnabled === false ||
-      stackchanPrivacyMuted || !atomEchoUsesRealtime() || !rlcd42Gateway?.status().connected ||
+      characterDevice().privacyMuted || !atomEchoUsesRealtime() || !characterDevice().gateway?.status().connected ||
       !["hands-free", "camera-hands-free"].includes(rlcd42CaptureModeForDevice(profile))) return;
   try {
     ensureAtomEchoLiveSession("rlcd42");
@@ -2861,6 +2998,7 @@ async function closeAtomEchoLiveAfterIdle() {
   }
   atomEchoLiveStatus = { state: "idle", error: "", beatrice: false };
   activeEsp32VoiceDevice = "";
+  liveCharacterDeviceId = "";
   await gateway?.setDeviceState("idle").catch(() => {});
   diagnosticLog?.write("info", "esp32-live-idle-closed", { target, timeoutMinutes: 5, stopped });
   broadcastAppState();
@@ -2927,19 +3065,15 @@ function publicAtomEchoState() {
   };
 }
 
-// One active display/conversation satellite, separately retained pairings.
-let RLCD42_PROFILE_ID = "rlcd42-default";
 const stackchanProfile = (profile) => profile?.type === "m5stack-stackchan-k151";
 const stackchanGestures = new StackchanConversationGestures({
   sendExpression: (value, options) => {
-    if (!stackchanProfile(rlcd42Profile())) return;
-    rlcd42Gateway?.activeGateway()?.sendConversationExpression?.(value, options)?.catch(error => {
+    characterDevice("stackchan-default").gateway?.activeGateway()?.sendConversationExpression?.(value, options)?.catch(error => {
       diagnosticLog?.write("warn", "stackchan-expression-send-failed", String(error?.message || error));
     });
   },
   send: gesture => {
-    if (!stackchanProfile(rlcd42Profile())) return;
-    const gateway = rlcd42Gateway?.activeGateway();
+    const gateway = characterDevice("stackchan-default").gateway?.activeGateway();
     gateway?.sendConversationGesture?.(gesture)?.catch(error => {
       diagnosticLog?.write("warn", "stackchan-gesture-send-failed", String(error?.message || error));
     });
@@ -2964,10 +3098,10 @@ const characterDeviceIdValid = (id, profile = rlcd42Profile()) =>
   (stackchanProfile(profile) ? /^stackchan-[a-f0-9]{12}$/ : /^cd-rlcd-[a-f0-9]{12}$/).test(String(id || "").toLowerCase());
 
 function rlcd42Profile() {
-  const stored = preferences?.data?.deviceProfiles?.[RLCD42_PROFILE_ID];
+  const stored = preferences?.data?.deviceProfiles?.[characterDevice().id];
   return ["waveshare-rlcd-4.2", STACKCHAN_BOARD].includes(stored?.type) ? stored : {
-    type: RLCD42_PROFILE_ID === "stackchan-default" ? STACKCHAN_BOARD : "waveshare-rlcd-4.2",
-    name: RLCD42_PROFILE_ID === "stackchan-default" ? "StackChan" : "RLCD 4.2",
+    type: characterDevice().id === "stackchan-default" ? STACKCHAN_BOARD : "waveshare-rlcd-4.2",
+    name: characterDevice().id === "stackchan-default" ? "StackChan" : "RLCD 4.2",
     enabled: false,
     transport: "auto",
     port: "",
@@ -2993,7 +3127,7 @@ function rlcd42CaptureModeForDevice(profile) {
 
 function publicRlcd42State() {
   const profile = rlcd42Profile();
-  const runtime = rlcd42Gateway?.status() || {
+  const runtime = characterDevice().gateway?.status() || {
     enabled: profile.enabled,
     requestedPort: profile.port,
     port: "",
@@ -3005,10 +3139,11 @@ function publicRlcd42State() {
     error: "",
   };
   const speechStatus = streamingSpeechRecognition?.status();
-  const ownsLive = activeEsp32VoiceDevice === "rlcd42" || activeRealtimeTarget === "rlcd42";
+  const ownsLive = characterDevice().id === liveCharacterDeviceId &&
+    (activeEsp32VoiceDevice === "rlcd42" || activeRealtimeTarget === "rlcd42");
   return {
     ...runtime,
-    profileId: RLCD42_PROFILE_ID,
+    profileId: characterDevice().id,
     boardType: profile.type,
     enabled: profile.enabled,
     requestedPort: profile.port || runtime.requestedPort || "",
@@ -3023,27 +3158,31 @@ function publicRlcd42State() {
     captureMode: profile.captureMode,
     vadThreshold: Math.max(80, Math.min(800, Math.round(Number(profile.vadThreshold) || 120))),
     deviceId: profile.deviceId || runtime.device?.deviceId || "",
-    paired: Boolean(profile.deviceId && preferences?.getDevicePairingToken(RLCD42_PROFILE_ID)),
+    paired: Boolean(profile.deviceId && preferences?.getDevicePairingToken(characterDevice().id)),
     wifiSsid: String(profile.wifiSsid || runtime.wifiSetup?.ssid || ""),
     wirelessConnected: Boolean(runtime.wirelessConnected),
     inputMode: atomEchoUsesRealtime() ? "live" : "standard",
     interactionMode: preferences?.data?.interactionMode === "work" ? "work" : "chat",
     liveState: ownsLive ? atomEchoLiveStatus.state : "idle",
-    liveConnected: activeRealtimeTarget === "rlcd42" && Boolean(currentRealtimeClient()),
+    liveConnected: ownsLive && Boolean(currentRealtimeClient()),
     liveError: ownsLive ? atomEchoLiveStatus.error : "",
     beatriceActive: Boolean(ownsLive && atomEchoLiveStatus.beatrice && ["connecting", "live"].includes(atomEchoLiveStatus.state)),
     liveIdleTimeoutEnabled: preferences?.data?.atomEchoLiveIdleTimeoutEnabled === true,
-    vadStatus: rlcd42VadStatus && Date.now() - rlcd42VadStatus.receivedAt < 5_000 ? { ...rlcd42VadStatus } : null,
+    vadStatus: characterDevice().vadStatus && Date.now() - characterDevice().vadStatus.receivedAt < 5_000 ? { ...characterDevice().vadStatus } : null,
     streamingSpeechReady: Boolean(speechStatus?.installed),
     streamingSpeechModel: speechStatus?.label || speechStatus?.modelId || "",
     microphoneReady: Boolean(runtime.connected && runtime.capabilities?.audio?.capture),
     handsFreeReady: !stackchanProfile(profile) || runtime.capabilities?.audio?.handsFree === true,
     cameraEnabled: profile.cameraEnabled !== false,
     faceTrackingEnabled: profile.faceTrackingEnabled === true,
-    privacyMuted: Boolean(runtime.connected && stackchanProfile(profile) && stackchanPrivacyMuted),
+    privacyMuted: Boolean(runtime.connected && stackchanProfile(profile) && characterDevice().privacyMuted),
     cameraControlsReady: Boolean(runtime.connected && runtime.capabilities?.camera?.controls),
     cameraHandsFreeReady: Boolean(profile.cameraEnabled !== false && stackchanProfile(profile) && runtime.capabilities?.camera?.conversationGate),
-    cameraPreviewReady: Boolean(!stackchanPrivacyMuted && profile.cameraEnabled !== false && runtime.connected && runtime.capabilities?.camera?.localPreview),
+    cameraTapReady: runtime.capabilities?.camera?.tapToTalk === true,
+    faceHoldReady: Boolean(runtime.connected && runtime.capabilities?.camera?.conversationDwell),
+    faceHoldMs: normalizeStackchanFaceHoldMs(profile.faceHoldMs),
+    jevAddressMode: profile.jevAddressMode || "inherit",
+    cameraPreviewReady: Boolean(!characterDevice().privacyMuted && profile.cameraEnabled !== false && runtime.connected && runtime.capabilities?.camera?.localPreview),
     homePitch: profile.homePitch ?? 8,
     homePitchReady: Boolean(runtime.connected && runtime.capabilities?.motion?.homePitch),
     motionEnabled: Boolean(runtime.connected && runtime.capabilities?.motion?.enabled),
@@ -3055,7 +3194,7 @@ function publicRlcd42State() {
 
 function rlcd42SceneSnapshot() {
   const profile = rlcd42Profile();
-  const transport = rlcd42Gateway?.status().transport || "usb";
+  const transport = characterDevice().gateway?.status().transport || "usb";
   const companion = codexCompanion.snapshot();
   if (companion.enabled) {
     const scene = buildRlcd42Scene({ characterName: activeCharacter().name, transport,
@@ -3070,6 +3209,7 @@ function rlcd42SceneSnapshot() {
       nextAction: companion.status === "needs-input" && !companion.stale ? "Codex側で確認してください" : "" };
   }
   const currentTurn = turnCoordinator.snapshot();
+  const separateVoice = currentEsp32Admission() && currentEsp32Admission().deviceId !== characterDevice().id;
   const voiceStage = {
     listening: { status: "listening", activity: mainText("聞いています…", "Listening…") },
     recognizing: { status: "thinking", activity: mainText("音声を認識しています…", "Recognizing speech…") },
@@ -3078,11 +3218,12 @@ function rlcd42SceneSnapshot() {
     "recognition-error": { status: "error", activity: mainText("声を認識できませんでした", "Speech was not recognized") },
     "send-error": { status: "error", activity: mainText("送信に失敗しました", "Could not send the message") },
     "playback-error": { status: "error", activity: mainText("返事の音声を再生できませんでした", "Could not play the reply") },
-  }[rlcd42VoiceStage];
+  }[characterDevice().voiceStage];
   return buildRlcd42Scene({
     characterName: activeCharacter().name,
     interactionMode: preferences.data.interactionMode,
-    turn: rlcd42PlaybackCaption && !atomEchoCapture && !atomEchoRecognizingCapture
+    turn: separateVoice ? { ...currentTurn, status: "idle" }
+      : characterDevice().playbackCaption && !atomEchoCapture && !atomEchoRecognizingCapture
       ? { ...currentTurn, status: "speaking" }
       : voiceStage
       ? { ...currentTurn, status: voiceStage.status, mode: atomEchoCapture?.interactionMode || currentTurn.mode }
@@ -3090,12 +3231,13 @@ function rlcd42SceneSnapshot() {
     speechInputProvider: preferences.data.speechInputProvider,
     beatrice: characterTtsSettings().realtimeVoiceConversion === "beatrice-v2",
     captionMode: profile.captionMode,
-    caption: rlcd42PlaybackCaption || rlcd42LiveCaption || rlcd42LastDisplayText,
-    liveCaption: Boolean(rlcd42LiveCaption) && !atomEchoCapture && !atomEchoRecognizingCapture,
+    caption: characterDevice().playbackCaption || characterDevice().liveCaption || characterDevice().lastDisplayText,
+    liveCaption: Boolean(characterDevice().liveCaption) && !atomEchoCapture && !atomEchoRecognizingCapture,
     activityOverride: voiceStage?.activity || "",
+    voiceInputStage: !separateVoice && !stackchanProfile(profile) ? characterDevice().voiceStage : "",
     language: interfaceLanguage(),
     transport,
-    nowPlaying: rlcd42NowPlaying.snapshot(),
+    nowPlaying: stackchanProfile(profile) ? null : rlcd42NowPlaying.snapshot(),
   });
 }
 
@@ -3135,34 +3277,38 @@ function rlcd42SceneSignature(snapshot) {
 }
 
 async function syncRlcd42Scene({ force = false } = {}) {
-  if (!rlcd42Profile().enabled || !rlcd42Gateway?.status().connected) return false;
+  if (!rlcd42Profile().enabled || !characterDevice().gateway?.status().connected) return false;
   const snapshot = rlcd42SceneSnapshot();
   const signature = rlcd42SceneSignature(snapshot);
-  if (!force && signature === rlcd42LastSceneSignature) return false;
-  await rlcd42Gateway.sendScene(snapshot);
-  rlcd42LastSceneSignature = signature;
-  rlcd42Gateway.clearError();
+  if (!force && signature === characterDevice().lastSceneSignature) return false;
+  await characterDevice().gateway.sendScene(snapshot);
+  characterDevice().lastSceneSignature = signature;
+  characterDevice().gateway.clearError();
   return true;
 }
 
 function scheduleRlcd42SceneSync(delayMs = 180, { force = false } = {}) {
-  clearTimeout(rlcd42SceneTimer);
-  if (!rlcd42Profile().enabled || !rlcd42Gateway?.status().connected) return;
-  rlcd42SceneTimer = setTimeout(() => {
-    rlcd42SceneTimer = null;
+  if (!characterDeviceScope.getStore()) {
+    void forEachCharacterDevice(() => scheduleRlcd42SceneSync(delayMs, { force }));
+    return;
+  }
+  clearTimeout(characterDevice().sceneTimer);
+  if (!rlcd42Profile().enabled || !characterDevice().gateway?.status().connected) return;
+  characterDevice().sceneTimer = setTimeout(() => {
+    characterDevice().sceneTimer = null;
     syncRlcd42Scene({ force }).catch((error) => {
-      rlcd42Gateway.reportError(error);
+      characterDevice().gateway.reportError(error);
       diagnosticLog?.write("warn", "rlcd42-scene-sync-failed", String(error?.message || error));
     });
   }, Math.max(0, Number(delayMs) || 0));
-  rlcd42SceneTimer.unref?.();
+  characterDevice().sceneTimer.unref?.();
 }
 
 async function syncRlcd42Presentation({ includePortrait = true } = {}) {
-  if (!rlcd42Profile().enabled || !rlcd42Gateway?.status().connected) {
+  if (!rlcd42Profile().enabled || !characterDevice().gateway?.status().connected) {
     throw new Error(mainText("RLCD 4.2をUSBまたはWi-Fiで接続してから同期してください。", "Connect RLCD 4.2 over USB or Wi-Fi before syncing."));
   }
-  const generation = ++rlcd42SyncGeneration;
+  const generation = ++characterDevice().syncGeneration;
   const character = activeCharacter();
   let portraitRevision = "";
   let portraitCached = false;
@@ -3170,24 +3316,24 @@ async function syncRlcd42Presentation({ includePortrait = true } = {}) {
   let portraitMetrics = null;
   let animationFrames = [];
   if (includePortrait && stackchanProfile(rlcd42Profile())) {
-    await rlcd42Gateway.activeGateway()?.useNativeFace?.();
+    await characterDevice().gateway.activeGateway()?.useNativeFace?.();
   }
   if (includePortrait && !stackchanProfile(rlcd42Profile())) {
     const pack = rlcd42PortraitPackForCharacter(character, rlcd42Profile().artStyle);
     const portrait = pack.neutral;
-    const result = await rlcd42Gateway.sendPortrait(portrait);
+    const result = await characterDevice().gateway.sendPortrait(portrait);
     portraitRevision = portrait.revision;
     portraitCached = result?.cached === true;
     portraitAlgorithm = portrait.algorithm;
     portraitMetrics = portrait.metrics;
     for (const [key, frameName] of [["blink", "portrait-blink"], ["mouthHalf", "portrait-mouth-half"], ["mouthOpen", "portrait-mouth-open"]]) {
       if (!pack[key]) continue;
-      await rlcd42Gateway.sendPortraitFrame(pack[key], frameName);
+      await characterDevice().gateway.sendPortraitFrame(pack[key], frameName);
       animationFrames.push(frameName);
     }
   }
-  if (generation !== rlcd42SyncGeneration || character.id !== activeCharacter().id) return false;
-  rlcd42LastSceneSignature = "";
+  if (generation !== characterDevice().syncGeneration || character.id !== activeCharacter().id) return false;
+  characterDevice().lastSceneSignature = "";
   await syncRlcd42Scene({ force: true });
   diagnosticLog?.write("info", "rlcd42-presentation-synced", {
     characterId: character.id,
@@ -3203,43 +3349,55 @@ async function syncRlcd42Presentation({ includePortrait = true } = {}) {
 }
 
 function scheduleRlcd42PresentationSync() {
-  if (!rlcd42Profile().enabled || !rlcd42Gateway?.status().connected) return;
-  const generation = ++rlcd42SyncGeneration;
+  if (!characterDeviceScope.getStore()) {
+    void forEachCharacterDevice(scheduleRlcd42PresentationSync);
+    return;
+  }
+  if (!rlcd42Profile().enabled || !characterDevice().gateway?.status().connected) return;
+  const generation = ++characterDevice().syncGeneration;
   setImmediate(() => {
-    if (generation !== rlcd42SyncGeneration) return;
+    if (generation !== characterDevice().syncGeneration) return;
     syncRlcd42Presentation().catch((error) => {
-      rlcd42Gateway.reportError(error);
+      characterDevice().gateway.reportError(error);
       diagnosticLog?.write("warn", "rlcd42-presentation-sync-failed", String(error?.message || error));
     });
   });
 }
 
 function createRlcd42Gateway() {
-  let meetingMuted = false;
-  return new Rlcd42Hub({
+  const { id } = characterDevice();
+  const options = {
+    selectUsbPort: discoverCharacterDeviceUsb,
+    wifiDiscovery: characterDeviceWifiDiscovery,
     ...(stackchanProfile(rlcd42Profile()) ? { GatewayClass: StackchanSerialGateway, expectedBoard: STACKCHAN_BOARD } : {}),
     onInput: async (event) => {
-      diagnosticLog?.write("info", "rlcd42-input", event);
+      diagnosticLog?.write("info", "rlcd42-input", { ...event, profileId: id });
       if (event.event === 7 || event.event === 8) {
         const muted = event.event === 7;
-        if (meetingMuted === muted) return;
-        meetingMuted = muted;
-        if (stackchanProfile(rlcd42Profile())) {
-          stackchanPrivacyMuted = muted;
-          broadcastAppState();
-          if (!muted) {
-            prepareStackchanHandsFreeLive();
-            return;
-          }
+        const device = characterDevice();
+        if (device.privacyMuted === muted) return;
+        device.privacyMuted = muted;
+        broadcastAppState();
+        if (!muted) {
+          if (stackchanProfile(rlcd42Profile())) prepareStackchanHandsFreeLive();
+          return;
         }
-        await esp32Interrupt("rlcd42");
-        if (muted && activeRealtimeTarget === "rlcd42")
-          await stopActiveRealtime().catch(() => {});
+        esp32InputGate("rlcd42").cancel();
+        // A periodic mute report describes this board only, even during another board's playback.
+        if (currentEsp32Admission()?.deviceId === id ||
+            (activeRealtimeTarget === "rlcd42" && liveCharacterDeviceId === id)) {
+          await esp32Interrupt("rlcd42");
+          if (activeRealtimeTarget === "rlcd42" && liveCharacterDeviceId === id)
+            await stopActiveRealtime().catch(() => {});
+        } else if (device.speechActive) {
+          await stopRlcd42Speech().catch(() => {});
+          scheduleRlcd42SceneSync(0, { force: true });
+        }
         return;
       }
       if (event.event === 9 && event.button === 0 && event.durationMs <= 1) {
         const profile = rlcd42Profile();
-        if (stackchanProfile(profile) && profile.cameraEnabled !== false && !stackchanPrivacyMuted)
+        if (stackchanProfile(profile) && profile.cameraEnabled !== false && !characterDevice().privacyMuted)
           await configureRlcd42({ faceTrackingEnabled: event.durationMs === 1 });
         return;
       }
@@ -3250,16 +3408,29 @@ function createRlcd42Gateway() {
     onPttStart: async (options) => esp32InputStart("rlcd42", options),
     onPcmChunk: async (chunk) => esp32InputGate("rlcd42").chunk(chunk),
     onPttEnd: async () => esp32InputGate("rlcd42").end(),
-    onInterrupt: async () => esp32Interrupt("rlcd42"),
+    onInterrupt: async ({ inputOnly } = {}) => {
+      const capture = captureMatchesDevice(atomEchoCapture, "rlcd42") ? atomEchoCapture : null;
+      if (!inputOnly || capture?.mode === "live") return esp32Interrupt("rlcd42");
+      // The device stopped only the microphone. Let its current or staged reply finish.
+      esp32InputGate("rlcd42").cancel();
+      if (!capture) return;
+      atomEchoCapture = null;
+      atomEchoTurnGeneration += 1;
+      streamingSpeechRecognition.cancel(capture.sessionId);
+      releaseEsp32Capture(capture.admission);
+      characterDevice().voiceStage = "";
+      characterDevice().lastSceneSignature = "";
+      scheduleRlcd42SceneSync(0, { force: true });
+    },
     onCaptureStatus: async (status = {}) => {
       const now = Date.now();
-      const previousActive = rlcd42VadStatus?.recording;
-      rlcd42VadStatus = { ...status, active: Boolean(status.recording), receivedAt: now };
+      const previousActive = characterDevice().vadStatus?.recording;
+      characterDevice().vadStatus = { ...status, active: Boolean(status.recording), receivedAt: now };
       const contents = controlWindow && !controlWindow.isDestroyed() ? controlWindow.webContents : null;
-      if (contents && !contents.isDestroyed()) contents.send("rlcd42:captureStatus", rlcd42VadStatus);
-      if (status.speechChunks || status.recording !== previousActive || now - rlcd42VadLastLoggedAt >= 5_000) {
-        rlcd42VadLastLoggedAt = now;
-        diagnosticLog?.write("info", "rlcd42-vad-status", status);
+      if (contents && !contents.isDestroyed()) contents.send("rlcd42:captureStatus", { ...characterDevice().vadStatus, profileId: id });
+      if (status.speechChunks || status.recording !== previousActive || now - characterDevice().vadLastLoggedAt >= 5_000) {
+        characterDevice().vadLastLoggedAt = now;
+        diagnosticLog?.write("info", "rlcd42-vad-status", { ...status, profileId: id });
       }
     },
     onWifiStatus: async (status = {}) => {
@@ -3272,7 +3443,7 @@ function createRlcd42Gateway() {
         preferences.patch({
           deviceProfiles: {
             ...(preferences.data.deviceProfiles || {}),
-            [RLCD42_PROFILE_ID]: { ...profile, deviceId, wifiSsid },
+            [characterDevice().id]: { ...profile, deviceId, wifiSsid },
           },
         });
       }
@@ -3281,78 +3452,66 @@ function createRlcd42Gateway() {
     onReady: async ({ isCurrent, source }) => {
       // A reconnect is a new device session: resend a complete portrait and
       // scene snapshot instead of relying on pre-disconnect incremental state.
-      rlcd42NowPlaying.stop();
+      if (id === "rlcd42-default") rlcd42NowPlaying.stop();
       updateRlcd42NowPlaying();
       scheduleRlcd42PresentationSync();
       const profile = rlcd42Profile();
+      if (!stackchanProfile(profile)) warmCharacterDeviceStandardVoice();
       if (stackchanProfile(profile)) {
-        const gateway = rlcd42Gateway?.activeGateway();
-        stackchanPrivacyMuted = gateway?.status().capabilities?.privacy?.muted === true;
-        meetingMuted = stackchanPrivacyMuted;
+        const gateway = characterDevice().gateway?.activeGateway();
+        characterDevice().privacyMuted = gateway?.status().capabilities?.privacy?.muted === true;
         broadcastAppState();
-        // USB can remain authoritative briefly after its cable disappears.
-        // Retry rejected Wi-Fi setup frames until the device moves ownership.
-        const setupDelays = source === "wifi" ? [0, 250, 500, 1_000, 1_500] : [0, 250, 750];
-        for (const [attempt, delay] of setupDelays.entries()) {
+        // An authenticated Wi-Fi link can still be waiting for the firmware's
+        // USB lease to expire. Keep trying through the lease's 24-second limit.
+        const deadline = Date.now() + (source === "wifi" ? 27_000 : 1_000);
+        for (let delay = 0; ; delay = Math.min(1_500, Math.max(250, delay * 2))) {
           if (delay) await new Promise(resolve => setTimeout(resolve, delay));
           if (!isCurrent()) return;
           try {
+            const current = rlcd42Profile();
+            await gateway.setCameraControls?.(current.cameraEnabled !== false, current.faceTrackingEnabled === true, current.faceHoldMs);
+            if (!isCurrent()) return;
             await gateway.setHomePitch?.(rlcd42Profile().homePitch ?? 8);
             if (!isCurrent()) return;
             const allowed = rlcd42Profile().motionAllowed;
             if (typeof allowed === "boolean") await gateway.setMotionEnabled?.(allowed);
             if (!isCurrent()) return;
-            const current = rlcd42Profile();
-            await gateway.setCameraControls?.(current.cameraEnabled !== false, current.faceTrackingEnabled === true);
             if (isCurrent()) {
               prepareStackchanHandsFreeLive();
-              warmStackchanStandardVoice();
+              warmCharacterDeviceStandardVoice(gateway);
             }
             return;
           } catch (error) {
-            if (attempt === setupDelays.length - 1) throw error;
+            if (Date.now() + delay >= deadline) throw error;
           }
         }
       }
     },
     onStatus: () => {
-      const transport = rlcd42Gateway?.status().transport || "";
-      if (!transport) stackchanPrivacyMuted = false;
+      const transport = characterDevice().gateway?.status().transport || "";
+      if (!transport) characterDevice().privacyMuted = false;
       updateRlcd42NowPlaying();
-      if (transport && transport !== rlcd42LastTransport) {
-        stackchanGestures.reset();
-        rlcd42LastTransport = transport;
+      if (transport && transport !== characterDevice().lastTransport) {
+        if (id === "stackchan-default") stackchanGestures.reset();
+        characterDevice().lastTransport = transport;
         scheduleRlcd42SceneSync(0, { force: true });
       } else if (!transport) {
-        if (rlcd42LastTransport) stackchanGestures.reset();
-        rlcd42LastTransport = "";
+        if (id === "stackchan-default" && characterDevice().lastTransport) stackchanGestures.reset();
+        characterDevice().lastTransport = "";
       }
       if (preferences) broadcastAppState();
     },
-    logger: (level, event, detail) => diagnosticLog?.write(level, event, detail),
-  });
+    logger: (level, event, detail) => diagnosticLog?.write(level, event, { ...detail, profileId: id }),
+  };
+  for (const [key, handler] of Object.entries(options)) {
+    if (/^on[A-Z]/.test(key)) options[key] = (...args) => withCharacterDevice(id, () => handler(...args));
+  }
+  return new Rlcd42Hub(options);
 }
 
 async function configureRlcd42(patch = {}) {
   const previous = rlcd42Profile();
-  const type = patch.boardType === STACKCHAN_BOARD ? STACKCHAN_BOARD
-    : patch.boardType === "waveshare-rlcd-4.2" ? "waveshare-rlcd-4.2" : previous.type;
-  const boardChanged = type !== previous.type;
-  if (boardChanged && (previous.enabled || patch.enabled === true)) throw new Error("機種の変更前にデバイスをOFFにしてください。");
-  if (boardChanged) {
-    await rlcd42Gateway.configure({ enabled: false });
-    RLCD42_PROFILE_ID = type === STACKCHAN_BOARD ? "stackchan-default" : "rlcd42-default";
-    preferences.patch({ characterDeviceType: type });
-    // Keep this device OFF until explicitly enabled; retain its port and key.
-    const selected = rlcd42Profile();
-    preferences.patch({ deviceProfiles: { ...preferences.data.deviceProfiles,
-      [RLCD42_PROFILE_ID]: { ...selected, enabled: false } } });
-    rlcd42Gateway = createRlcd42Gateway();
-    if (rlcd42LiveAudioRoute) rlcd42LiveAudioRoute.gateway = rlcd42Gateway;
-    rlcd42LastSceneSignature = "";
-    rlcd42LastTransport = "";
-    return broadcastAppState();
-  }
+  const type = previous.type;
   const liveIdleTimeoutEnabled = typeof patch.liveIdleTimeoutEnabled === "boolean"
     ? patch.liveIdleTimeoutEnabled
     : preferences.data.atomEchoLiveIdleTimeoutEnabled === true;
@@ -3383,6 +3542,7 @@ async function configureRlcd42(patch = {}) {
       homePitch,
       cameraEnabled: typeof patch.cameraEnabled === "boolean" ? patch.cameraEnabled : previous.cameraEnabled !== false,
       faceTrackingEnabled: typeof patch.faceTrackingEnabled === "boolean" ? patch.faceTrackingEnabled : previous.faceTrackingEnabled === true,
+      faceHoldMs: normalizeStackchanFaceHoldMs(patch.faceHoldMs ?? previous.faceHoldMs),
       ...(typeof patch.motionEnabled === "boolean" ? { motionAllowed: patch.motionEnabled }
         : typeof previous.motionAllowed === "boolean" ? { motionAllowed: previous.motionAllowed } : {}),
     } : {}),
@@ -3391,6 +3551,8 @@ async function configureRlcd42(patch = {}) {
       : previous.microphoneEnabled !== false,
     captureMode,
     vadThreshold,
+    jevAddressMode: patch.jevAddressMode === "inherit" ? ""
+      : ["off", "standard", "strict", "living"].includes(patch.jevAddressMode) ? patch.jevAddressMode : previous.jevAddressMode || "",
     deviceId: characterDeviceIdValid(previous.deviceId, { type })
       ? String(previous.deviceId).toLowerCase()
       : "",
@@ -3400,41 +3562,46 @@ async function configureRlcd42(patch = {}) {
     atomEchoLiveIdleTimeoutEnabled: liveIdleTimeoutEnabled,
     deviceProfiles: {
       ...(preferences.data.deviceProfiles || {}),
-      [RLCD42_PROFILE_ID]: profile,
+      [characterDevice().id]: profile,
     },
   });
-  if ((!profile.enabled || !profile.microphoneEnabled)
-      && (atomEchoCapture?.deviceKind === "rlcd42" || atomEchoRecognizingCapture?.deviceKind === "rlcd42")) {
+  if ((previous.jevAddressMode || "") !== profile.jevAddressMode) jevAddressGate.resetSource(characterDevice().id);
+  const ownsLive = characterDevice().id === liveCharacterDeviceId;
+  if ((!profile.enabled && currentEsp32Admission()?.deviceId === characterDevice().id)
+      || (!profile.microphoneEnabled &&
+        (captureMatchesDevice(atomEchoCapture, "rlcd42") || captureMatchesDevice(atomEchoRecognizingCapture, "rlcd42")))) {
     await esp32Interrupt("rlcd42");
   }
-  if (!profile.enabled && activeRealtimeTarget === "rlcd42") await stopActiveRealtime().catch(() => {});
-  if (!profile.enabled && (activeEsp32VoiceDevice === "rlcd42" || activeRealtimeTarget === "rlcd42")) {
-    rlcd42LiveAudioRoute?.interrupt().catch(() => {});
+  if (!profile.enabled && ownsLive && activeRealtimeTarget === "rlcd42") await stopActiveRealtime().catch(() => {});
+  if (!profile.enabled && ownsLive && (activeEsp32VoiceDevice === "rlcd42" || activeRealtimeTarget === "rlcd42")) {
+    characterDevice().liveAudioRoute?.interrupt().catch(() => {});
     sendAtomEchoLiveCommand({ type: "stop", stopServer: false });
     atomEchoLiveStatus = { state: "idle", error: "", beatrice: false };
     activeEsp32VoiceDevice = "";
+    liveCharacterDeviceId = "";
   }
-  if (previous.speakerEnabled !== false && !profile.speakerEnabled && activeRealtimeTarget === "rlcd42")
-    await rlcd42LiveAudioRoute?.interrupt().catch(() => {});
-  if ((!profile.enabled || !profile.speakerEnabled) && (rlcd42SpeechActive || rlcd42SpeechStream))
+  if (ownsLive && previous.speakerEnabled !== false && !profile.speakerEnabled && activeRealtimeTarget === "rlcd42")
+    await characterDevice().liveAudioRoute?.interrupt().catch(() => {});
+  if ((!profile.enabled || !profile.speakerEnabled) && (characterDevice().speechActive || characterDevice().speechStream))
     await stopRlcd42Speech();
   if (profile.enabled && stackchanProfile(profile) &&
-      (previous.cameraEnabled !== profile.cameraEnabled || previous.faceTrackingEnabled !== profile.faceTrackingEnabled))
-    await rlcd42Gateway.activeGateway()?.setCameraControls?.(profile.cameraEnabled, profile.faceTrackingEnabled);
+      (previous.cameraEnabled !== profile.cameraEnabled || previous.faceTrackingEnabled !== profile.faceTrackingEnabled
+        || previous.faceHoldMs !== profile.faceHoldMs))
+    await characterDevice().gateway.activeGateway()?.setCameraControls?.(profile.cameraEnabled, profile.faceTrackingEnabled, profile.faceHoldMs);
   atomEchoLiveIdleTimer?.setEnabled(liveIdleTimeoutEnabled, {
     arm: liveIdleTimeoutEnabled && isEsp32VoiceTarget(activeRealtimeTarget) && !atomEchoCapture,
   });
   const reconnect = previous.enabled !== profile.enabled
     || previous.port !== profile.port
     || previous.transport !== profile.transport
-    || rlcd42Gateway.status().enabled !== profile.enabled;
+    || characterDevice().gateway.status().enabled !== profile.enabled;
   if (reconnect) {
-    await rlcd42Gateway.configure({
+    await characterDevice().gateway.configure({
       enabled: profile.enabled,
       transport: profile.transport,
       port: profile.port,
       deviceId: profile.deviceId,
-      token: preferences.getDevicePairingToken(RLCD42_PROFILE_ID),
+      token: preferences.getDevicePairingToken(characterDevice().id),
       captureMode: rlcd42CaptureModeForDevice(profile),
       vadThreshold: profile.vadThreshold,
       microphoneEnabled: profile.microphoneEnabled,
@@ -3442,12 +3609,12 @@ async function configureRlcd42(patch = {}) {
   } else if (profile.enabled && (rlcd42CaptureModeForDevice(previous) !== rlcd42CaptureModeForDevice(profile)
     || previous.vadThreshold !== profile.vadThreshold
     || previous.microphoneEnabled !== profile.microphoneEnabled)) {
-    await rlcd42Gateway.setCaptureMode(rlcd42CaptureModeForDevice(profile), profile.vadThreshold, profile.microphoneEnabled);
+    await characterDevice().gateway.setCaptureMode(rlcd42CaptureModeForDevice(profile), profile.vadThreshold, profile.microphoneEnabled);
   }
-  if (profile.enabled && rlcd42Gateway.status().connected
+  if (profile.enabled && characterDevice().gateway.status().connected
     && !reconnect && previous.artStyle !== profile.artStyle) {
     await syncRlcd42Presentation({ includePortrait: true });
-  } else if (profile.enabled && rlcd42Gateway.status().connected
+  } else if (profile.enabled && characterDevice().gateway.status().connected
     && previous.captionMode !== profile.captionMode) {
     await syncRlcd42Scene({ force: true });
   }
@@ -3464,10 +3631,10 @@ async function configureRlcd42(patch = {}) {
     vadThreshold: profile.vadThreshold,
   });
   if (stackchanProfile(profile) && typeof patch.motionEnabled === "boolean") {
-    await rlcd42Gateway.requireGateway().setMotionEnabled(patch.motionEnabled);
+    await characterDevice().gateway.requireGateway().setMotionEnabled(patch.motionEnabled);
   }
   if (stackchanProfile(profile) && typeof patch.homePitch === "number")
-    await rlcd42Gateway.activeGateway()?.setHomePitch?.(homePitch);
+    await characterDevice().gateway.activeGateway()?.setHomePitch?.(homePitch);
   if (previous.captureMode !== profile.captureMode || previous.microphoneEnabled !== profile.microphoneEnabled)
     prepareStackchanHandsFreeLive();
   return broadcastAppState();
@@ -3489,26 +3656,26 @@ async function provisionRlcd42Wifi(patch = {}) {
     "Wi-Fiパスワードは64バイト以内で入力してください。",
     "Enter a Wi-Fi password up to 64 bytes.",
   ));
-  const usb = rlcd42Gateway.status().usb;
+  const usb = characterDevice().gateway.status().usb;
   const deviceId = String(usb?.device?.deviceId || "").toLowerCase();
   if (!usb?.connected || !characterDeviceIdValid(deviceId, profile)) throw new Error(mainText(
     "初回設定のため、CharaDockファームを書き込んだRLCD 4.2をUSBで接続してください。",
     "Connect an RLCD 4.2 with CharaDock firmware over USB for initial setup.",
   ));
-  let token = preferences.getDevicePairingToken(RLCD42_PROFILE_ID);
+  let token = preferences.getDevicePairingToken(characterDevice().id);
   if (!token || profile.deviceId !== deviceId) {
     token = randomBytes(32).toString("hex");
-    preferences.setDevicePairingToken(RLCD42_PROFILE_ID, token);
+    preferences.setDevicePairingToken(characterDevice().id, token);
   }
   const updated = { ...profile, deviceId, wifiSsid: ssid };
   preferences.patch({
     deviceProfiles: {
       ...(preferences.data.deviceProfiles || {}),
-      [RLCD42_PROFILE_ID]: updated,
+      [characterDevice().id]: updated,
     },
   });
-  await rlcd42Gateway.setPairing({ deviceId, token });
-  await rlcd42Gateway.provisionWifi({ ssid, password, token });
+  await characterDevice().gateway.setPairing({ deviceId, token });
+  await characterDevice().gateway.provisionWifi({ ssid, password, token });
   diagnosticLog?.write("info", "rlcd42-wifi-provisioned", { deviceId });
   return broadcastAppState();
 }
@@ -3530,7 +3697,8 @@ function esp32SpeechSuppressed(deviceKind) {
 
 function esp32InputGate(deviceKind) {
   const gates = esp32InputGate.instances ||= new Map();
-  if (!gates.has(deviceKind)) gates.set(deviceKind, new DeviceSpeechGate({
+  const id = esp32InputDeviceId(deviceKind);
+  if (!gates.has(id)) gates.set(id, new DeviceSpeechGate({
     createVad: async () => {
       // Share the verified model download, never the PC microphone detector.
       await embeddedSherpaVad.ensureModel();
@@ -3540,23 +3708,23 @@ function esp32InputGate(deviceKind) {
     },
     suppress: () => esp32SpeechSuppressed(deviceKind),
     onStart: async (options) => {
-      diagnosticLog?.write("info", "esp32-silero-accepted", { deviceKind });
+      diagnosticLog?.write("info", "esp32-silero-accepted", { deviceKind, profileId: id });
       return esp32PttStart(deviceKind, options);
     },
-    onChunk: (bytes) => esp32PcmChunk(bytes),
+    onChunk: (bytes) => esp32PcmChunk(bytes, deviceKind),
     onEnd: () => esp32PttEnd(deviceKind),
     requestEnd: async () => {
       const capture = atomEchoCapture;
       try {
         await esp32VoiceGateway(deviceKind)?.finishCurrentCapture?.();
       } catch (error) {
-        if (capture?.deviceKind === deviceKind && atomEchoCapture === capture)
+        if (captureMatchesDevice(capture, deviceKind) && atomEchoCapture === capture)
           await esp32Interrupt(deviceKind);
         throw error;
       }
     },
     onReject: async (reason, metrics) => {
-      diagnosticLog?.write("info", "esp32-silero-rejected", { deviceKind, reason, ...metrics });
+      diagnosticLog?.write("info", "esp32-silero-rejected", { deviceKind, profileId: id, reason, ...metrics });
       // Rejection is not an input error. Preserve an existing answer owner.
       if (!atomEchoCapture && !atomEchoRecognizingCapture && !esp32SpeechOutput.count
           && !activeCodexInteractionClient() && !activeWorkRunId) {
@@ -3565,24 +3733,70 @@ function esp32InputGate(deviceKind) {
       }
     },
   }));
-  return gates.get(deviceKind);
+  return gates.get(id);
 }
 
-async function esp32InputStart(deviceKind, { manual = false } = {}) {
+async function esp32InputStart(deviceKind, { manual = false, sequence, playbackSequence } = {}) {
+  if (esp32AdmissionBlocked(deviceKind)) {
+    if (deviceKind === "rlcd42") {
+      void characterDevice().gateway?.activeGateway()?.abortCurrentCapture?.()?.catch(() => {});
+    }
+    return false;
+  }
   const profile = deviceKind === "rlcd42" ? rlcd42Profile() : null;
-  if (profile && (profile.microphoneEnabled === false || stackchanPrivacyMuted)) return false;
+  if (profile && (profile.microphoneEnabled === false || characterDevice().privacyMuted)) return false;
   const stackchan = profile && stackchanProfile(profile);
   const mode = profile ? rlcd42CaptureModeForDevice(profile) : preferences.data.atomEchoCaptureMode;
   const handsfree = !manual && ["hands-free", "camera-hands-free"].includes(mode);
-  if (stackchan && handsfree && atomEchoUsesRealtime() && rlcd42LiveAudioRoute?.active()) {
-    await rlcd42Gateway?.activeGateway()?.abortCurrentCapture?.()?.catch(() => {});
+  if (stackchan && handsfree && atomEchoUsesRealtime() && characterDevice().liveAudioRoute?.active()) {
+    await characterDevice().gateway?.activeGateway()?.abortCurrentCapture?.()?.catch(() => {});
     return false;
   }
   const realtime = atomEchoUsesRealtime();
-  if (stackchan && !realtime) warmStackchanStandardVoice();
-  const localEndpoint = Boolean(stackchan && handsfree &&
-    rlcd42Gateway?.status().capabilities?.audio?.captureFinalize);
-  return esp32InputGate(deviceKind).begin({ bypass: realtime && !localEndpoint, handsfree, localEndpoint });
+  if (profile && !realtime) warmCharacterDeviceStandardVoice();
+  const audio = stackchan && handsfree ? characterDevice().gateway?.status().capabilities?.audio : null;
+  const localEndpoint = audio?.captureFinalize === true;
+  const gateway = localEndpoint && !realtime && audio.captureHostEndpoint === true ? characterDevice().gateway.activeGateway() : null;
+  let allowInterruption;
+  if (playbackSequence !== undefined) {
+    if (!gateway || audio.voiceInterruption !== true ||
+        (mode !== "hands-free" && !(mode === "camera-hands-free" && audio.cameraVoiceInterruption === true)) ||
+        !characterDevice().speechActive || codexCompanion.state.enabled) {
+      await characterDevice().gateway?.activeGateway()?.abortCurrentCapture?.()?.catch(() => {});
+      return false;
+    }
+    const generation = characterDevice().speechGeneration;
+    allowInterruption = () => generation === characterDevice().speechGeneration &&
+      gateway === characterDevice().gateway.activeGateway() && gateway.supportsVoiceInterruption(playbackSequence) &&
+      !atomEchoUsesRealtime() && !characterDevice().privacyMuted && rlcd42Profile().microphoneEnabled !== false;
+  }
+  const canNod = gateway && !allowInterruption && audio?.captureNod === true && profile.motionAllowed === true;
+  const clip = gateway && !allowInterruption && audio?.duplexBackchannel === true ? prepareStackchanBackchannel(gateway) : null;
+  return esp32InputGate(deviceKind).begin({
+    bypass: realtime && !localEndpoint, handsfree, localEndpoint,
+    adaptiveEndpoint: Boolean(gateway),
+    allowInterruption,
+    onBackchannel: canNod || clip ? async () => {
+      if (!captureMatchesDevice(atomEchoCapture, deviceKind) || characterDevice().gateway.activeGateway() !== gateway ||
+          esp32SpeechSuppressed(deviceKind)) return;
+      const cues = [];
+      if (canNod && rlcd42Profile().motionAllowed === true)
+        cues.push(["nod", gateway.playCaptureNod?.(sequence)]);
+      if (clip && prepareStackchanBackchannel(gateway) === clip)
+        cues.push(["voice", gateway.playCaptureBackchannel?.(sequence, clip)]);
+      await Promise.all(cues.map(async ([cue, result]) => {
+        try {
+          if (await result) diagnosticLog?.write("info", "stackchan-backchannel-started", { cue });
+        } catch (error) {
+          diagnosticLog?.write("warn", "stackchan-backchannel-skipped", { cue, message: String(error?.message || error) });
+        }
+      }));
+    } : undefined,
+    negotiateEndpoint: async () => {
+      try { return await gateway?.useHostCaptureEndpoint?.(sequence); }
+      catch { return false; } // The device's normal silence watchdog still owns the capture.
+    },
+  });
 }
 
 async function setEsp32VoiceState(deviceKind, gateway, state) {
@@ -3604,9 +3818,9 @@ function pcm16Samples(bytes) {
   return samples;
 }
 
-async function esp32PttStart(deviceKind = "atom-echo", { handsfree = false } = {}) {
-  if (codexCompanion.state.enabled || companionTransitioning
-      || (deviceKind === "rlcd42" && (stackchanPrivacyMuted || rlcd42Profile().microphoneEnabled === false))) return false;
+async function esp32PttStart(deviceKind = "atom-echo", { handsfree = false, voiceInterruption = false } = {}) {
+  if (codexCompanion.state.enabled || companionTransitioning) return false;
+  if (esp32AdmissionBlocked(deviceKind) || (deviceKind === "rlcd42" && (characterDevice().privacyMuted || rlcd42Profile().microphoneEnabled === false))) return false;
   const gateway = esp32VoiceGateway(deviceKind);
   const label = esp32VoiceLabel(deviceKind);
   if (!gateway?.status().connected) throw new Error(`${label}が接続されていません。`);
@@ -3618,26 +3832,30 @@ async function esp32PttStart(deviceKind = "atom-echo", { handsfree = false } = {
   // being misleading, an empty/stale conversation card looks like a solid
   // black rectangle on the reflective 1-bit panel while recognition runs.
   if (deviceKind === "rlcd42") {
-    rlcd42LiveCaption = "";
-    rlcd42LastDisplayText = "";
-    rlcd42VoiceStage = "";
-    rlcd42LastSceneSignature = "";
+    characterDevice().liveCaption = "";
+    characterDevice().lastDisplayText = "";
+    characterDevice().voiceStage = "";
+    characterDevice().lastSceneSignature = "";
     scheduleRlcd42SceneSync(0, { force: true });
   }
   if (atomEchoUsesRealtime()) {
     atomEchoLiveIdleTimer?.cancel();
-    ensureAtomEchoLiveSession(deviceKind);
+    if (ensureAtomEchoLiveSession(deviceKind) === false) return false;
+    const admission = admitEsp32Capture(deviceKind);
+    if (!admission) return false;
+    releaseEsp32Capture(liveVoiceAdmission);
+    liveVoiceAdmission = admission;
     const generation = ++atomEchoTurnGeneration;
-    atomEchoCapture = { generation, mode: "live", samples: 0, deviceKind, gateway };
+    atomEchoCapture = { generation, mode: "live", samples: 0, deviceKind, gateway, admission };
     if (deviceKind === "rlcd42" && stackchanProfile(rlcd42Profile())) {
       cancelStackchanLiveReplyWait();
       stackchanGestures.beginTurn();
       stackchanLiveMotionInput.begin();
     }
-    sendAtomEchoLiveCommand({ type: "input-start" });
+    sendAtomEchoLiveCommand({ type: "input-start", stackchan: deviceKind === "rlcd42" && stackchanProfile(rlcd42Profile()) });
     if (deviceKind === "rlcd42") {
-      rlcd42VoiceStage = "listening";
-      rlcd42LastSceneSignature = "";
+      characterDevice().voiceStage = "listening";
+      characterDevice().lastSceneSignature = "";
       scheduleRlcd42SceneSync(0, { force: true });
     }
     try {
@@ -3645,17 +3863,20 @@ async function esp32PttStart(deviceKind = "atom-echo", { handsfree = false } = {
     } catch (error) {
       if (generation !== atomEchoTurnGeneration) return;
       atomEchoCapture = null;
+      releaseEsp32Capture(admission);
       sendAtomEchoLiveCommand({ type: "interrupt" });
       atomEchoLiveIdleTimer?.touch();
       if (deviceKind === "rlcd42") {
-        rlcd42VoiceStage = "recognition-error";
-        rlcd42LastSceneSignature = "";
+        characterDevice().voiceStage = "recognition-error";
+        characterDevice().lastSceneSignature = "";
         scheduleRlcd42SceneSync(0, { force: true });
       }
       throw error;
     }
     diagnosticLog?.write("info", "esp32-live-ptt-start", {
       deviceKind,
+      profileId: admission.deviceId,
+      handsfree,
       transport: gateway.status().transport,
       beatrice: characterTtsSettings().realtimeVoiceConversion === "beatrice-v2",
     });
@@ -3672,7 +3893,6 @@ async function esp32PttStart(deviceKind = "atom-echo", { handsfree = false } = {
      
       && !activeRealtimeStarting && !activeRealtimeTarget
       && !currentRealtimeClient() && !remoteRealtimeStartReservation) {
-    if (deviceKind === "rlcd42") await stopRlcd42Speech().catch(() => {});
     captureRoute = atomEchoStandardCaptureRoute("new-turn");
     diagnosticLog?.write("warn", "esp32-stale-turn-state-recovered", {
       deviceKind, turnStatus: turnCoordinator.snapshot().status,
@@ -3687,46 +3907,57 @@ async function esp32PttStart(deviceKind = "atom-echo", { handsfree = false } = {
     "音声設定からストリーミング音声認識モデルをダウンロードしてください。",
     "Download a streaming speech recognition model in Voice settings.",
   ));
+  const admission = admitEsp32Capture(deviceKind);
+  if (!admission) return false;
   const generation = ++atomEchoTurnGeneration;
   if (!captureRoute.followUp) {
     atomEchoReplyGeneration += 1;
     if (deviceKind === "rlcd42" && stackchanProfile(rlcd42Profile())) stackchanGestures.beginTurn();
   }
   const sessionId = `${deviceKind}:${Date.now().toString(36)}:${generation.toString(36)}`;
+  const capabilities = gateway.status().capabilities;
+  const faceStarted = handsfree && !voiceInterruption && deviceKind === "rlcd42"
+    && capabilities?.camera?.conversationGate === true && capabilities?.audio?.handsFree === true
+    && stackchanProfile(rlcd42Profile()) && rlcd42CaptureModeForDevice(rlcd42Profile()) === "camera-hands-free";
   const capture = atomEchoCapture = {
-    generation, mode: "standard", sessionId, samples: 0, handsfree,
+    generation, mode: "standard", sessionId, samples: 0, handsfree, faceStarted,
     replyGeneration: atomEchoReplyGeneration,
-    submitRoute: captureRoute.route, interactionMode, deviceKind, gateway,
+    submitRoute: captureRoute.route, interactionMode, deviceKind, gateway, admission,
   };
   try {
     if (deviceKind === "rlcd42" && (!captureRoute.followUp || esp32SpeechOutput.count))
       await stopRlcd42Speech();
     if (capture !== atomEchoCapture || generation !== atomEchoTurnGeneration) return;
+    if (deviceKind === "rlcd42") {
+      characterDevice().voiceStage = "listening";
+      characterDevice().lastSceneSignature = "";
+      scheduleRlcd42SceneSync(0, { force: true });
+    }
     await startStreamingSpeechSession(sessionId, preferences.data.streamingSpeechModelId);
     if (capture !== atomEchoCapture || generation !== atomEchoTurnGeneration) {
       streamingSpeechRecognition.cancel(sessionId);
       return;
     }
-    if (deviceKind === "rlcd42") {
-      rlcd42VoiceStage = "listening";
-      rlcd42LastSceneSignature = "";
-      scheduleRlcd42SceneSync(0, { force: true });
-    }
     await setEsp32VoiceState(deviceKind, gateway, "listening");
     diagnosticLog?.write("info", "esp32-ptt-start", {
       deviceKind,
+      profileId: admission.deviceId,
+      handsfree,
       transport: gateway.status().transport,
       modelId: status.modelId,
       interactionMode,
       submitRoute: captureRoute.route,
+      ...(faceStarted ? { faceStarted: true } : {}),
+      ...(voiceInterruption ? { voiceInterruption: true } : {}),
     });
   } catch (error) {
     streamingSpeechRecognition.cancel(sessionId);
+    releaseEsp32Capture(admission);
     if (generation !== atomEchoTurnGeneration) return;
     if (atomEchoCapture === capture) atomEchoCapture = null;
     if (deviceKind === "rlcd42") {
-      rlcd42VoiceStage = "recognition-error";
-      rlcd42LastSceneSignature = "";
+      characterDevice().voiceStage = "recognition-error";
+      characterDevice().lastSceneSignature = "";
       scheduleRlcd42SceneSync(0, { force: true });
     }
     throw error;
@@ -3735,13 +3966,14 @@ async function esp32PttStart(deviceKind = "atom-echo", { handsfree = false } = {
 
 async function releaseOverlongDeviceCapture(capture) {
   atomEchoCapture = null;
+  releaseEsp32Capture(capture.admission);
   esp32InputGate(capture.deviceKind).cancel();
   if (capture.mode === "live") sendAtomEchoLiveCommand({ type: "interrupt" });
   else streamingSpeechRecognition.cancel(capture.sessionId);
   const gateway = capture.gateway || esp32VoiceGateway(capture.deviceKind);
   if (capture.deviceKind === "rlcd42") {
-    rlcd42VoiceStage = "";
-    rlcd42LastSceneSignature = "";
+    characterDevice().voiceStage = "";
+    characterDevice().lastSceneSignature = "";
     scheduleRlcd42SceneSync(0, { force: true });
     await gateway?.abortCurrentCapture?.()?.catch(() => {});
   }
@@ -3749,9 +3981,9 @@ async function releaseOverlongDeviceCapture(capture) {
     await gateway?.setDeviceState("idle").catch(() => {});
 }
 
-async function esp32PcmChunk(bytes) {
+async function esp32PcmChunk(bytes, deviceKind = atomEchoCapture?.deviceKind) {
   const capture = atomEchoCapture;
-  if (!capture || capture.generation !== atomEchoTurnGeneration) return;
+  if (!capture || capture.generation !== atomEchoTurnGeneration || !captureMatchesDevice(capture, deviceKind)) return;
   if (capture.mode === "live") {
     const pcm = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
     if (!pcm.length || pcm.length % 2) throw new Error("ESP32デバイスの音声チャンクが正しくありません。");
@@ -3773,14 +4005,15 @@ async function esp32PcmChunk(bytes) {
     throw new Error(mainText("1回の発話は30秒以内にしてください。", "Keep one utterance under 30 seconds."));
   }
   try {
-    await appendStreamingSpeechSession(capture.sessionId, { samples, sampleRate: 16_000 });
+    return await appendStreamingSpeechSession(capture.sessionId, { samples, sampleRate: 16_000 });
   } catch (error) {
     streamingSpeechRecognition.cancel(capture.sessionId);
+    releaseEsp32Capture(capture.admission);
     if (capture.generation !== atomEchoTurnGeneration) return;
     if (atomEchoCapture === capture) atomEchoCapture = null;
     if (capture.deviceKind === "rlcd42") {
-      rlcd42VoiceStage = "recognition-error";
-      rlcd42LastSceneSignature = "";
+      characterDevice().voiceStage = "recognition-error";
+      characterDevice().lastSceneSignature = "";
       scheduleRlcd42SceneSync(0, { force: true });
     }
     throw error;
@@ -3789,7 +4022,8 @@ async function esp32PcmChunk(bytes) {
 
 async function waitForEsp32PlaybackSlot(isCurrent, timeoutMs = 45_000) {
   const deadline = Date.now() + timeoutMs;
-  while (atomEchoCapture || atomEchoRecognizingCapture) {
+  while (atomEchoCapture || atomEchoRecognizingCapture ||
+      (typeof esp32InputGate === "function" && esp32InputGate.instances?.get(characterDevice().id)?.interruptionPending())) {
     if (!isCurrent() || Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -3857,18 +4091,20 @@ async function playAtomEchoSpeech(text) {
 }
 
 function scheduleRlcd42CaptionExpiry(delayMs = 15_000) {
-  clearTimeout(scheduleRlcd42CaptionExpiry.timer);
-  scheduleRlcd42CaptionExpiry.timer = null;
+  if (!characterDeviceScope.getStore())
+    return withCharacterDevice(characterDevice().id, () => scheduleRlcd42CaptionExpiry(delayMs));
+  clearTimeout(characterDevice().captionTimer);
+  characterDevice().captionTimer = null;
   if (delayMs < 0) return;
-  scheduleRlcd42CaptionExpiry.timer = setTimeout(() => {
-    scheduleRlcd42CaptionExpiry.timer = null;
-    if (rlcd42SpeechActive || atomEchoCapture || atomEchoRecognizingCapture) return;
-    rlcd42LiveCaption = "";
-    rlcd42LastDisplayText = "";
-    rlcd42LastSceneSignature = "";
+  characterDevice().captionTimer = setTimeout(() => {
+    characterDevice().captionTimer = null;
+    if (characterDevice().speechActive || atomEchoCapture || atomEchoRecognizingCapture) return;
+    characterDevice().liveCaption = "";
+    characterDevice().lastDisplayText = "";
+    characterDevice().lastSceneSignature = "";
     scheduleRlcd42SceneSync(0, { force: true });
   }, delayMs);
-  scheduleRlcd42CaptionExpiry.timer.unref?.();
+  characterDevice().captionTimer.unref?.();
 }
 
 function syncRlcd42LiveCaption(target, message = {}) {
@@ -3877,11 +4113,11 @@ function syncRlcd42LiveCaption(target, message = {}) {
   if (["start", "follow-up", "interrupted", "cancelled", "error"].includes(phase)) {
     if (["interrupted", "cancelled", "error"].includes(phase) && stackchanProfile(rlcd42Profile())) {
       cancelStackchanLiveReplyWait();
-      if (rlcd42VoiceStage === "waiting") rlcd42VoiceStage = "";
+      if (characterDevice().voiceStage === "waiting") characterDevice().voiceStage = "";
       stackchanGestures.reset();
     }
-    rlcd42LiveCaption = "";
-    rlcd42LastDisplayText = "";
+    characterDevice().liveCaption = "";
+    characterDevice().lastDisplayText = "";
     scheduleRlcd42CaptionExpiry(-1);
     scheduleRlcd42SceneSync(0, { force: true });
     return;
@@ -3891,15 +4127,15 @@ function syncRlcd42LiveCaption(target, message = {}) {
     stackchanGestures.observeSpeech(message.text || message.displayText, { final: message.final === true || phase === "done" });
   const caption = liveCaptionWindow(message.displayText || message.text);
   if (caption) {
-    rlcd42LiveCaption = caption;
-    rlcd42LastDisplayText = caption;
+    characterDevice().liveCaption = caption;
+    characterDevice().lastDisplayText = caption;
     if (stackchanLiveReplyWait && !rlcd42SpeakerSelected()) cancelStackchanLiveReplyWait();
-    if (!atomEchoCapture && !atomEchoRecognizingCapture) rlcd42VoiceStage = "";
+    if (!atomEchoCapture && !atomEchoRecognizingCapture) characterDevice().voiceStage = "";
   }
   const final = message.final === true || phase === "done";
   scheduleRlcd42CaptionExpiry(final ? 15_000 : -1);
   // Coalesce deltas without indefinitely postponing the render on every token.
-  if (final || !rlcd42SceneTimer) scheduleRlcd42SceneSync(final ? 0 : 180);
+  if (final || !characterDevice().sceneTimer) scheduleRlcd42SceneSync(final ? 0 : 180);
 }
 
 function publishSpeechCaption(payload = {}, preview = false) {
@@ -3933,23 +4169,24 @@ function publishSpeechCaption(payload = {}, preview = false) {
 
 function rlcd42SpeakerSelected() {
   const profile = rlcd42Profile();
-  return profile.enabled && profile.speakerEnabled !== false && !stackchanPrivacyMuted;
+  return profile.enabled && profile.speakerEnabled !== false && !characterDevice().privacyMuted;
 }
 
 async function stopRlcd42Speech() {
   speechCpp.cancelOwner(RLCD42_TTS_OWNER_ID);
-  rlcd42SpeechGeneration += 1;
-  rlcd42SpeechPhrases?.cancel();
-  rlcd42SpeechPhrases = null;
-  const activeStream = rlcd42SpeechStream;
-  const wasActive = rlcd42SpeechActive || Boolean(activeStream);
-  rlcd42SpeechStream = null;
-  rlcd42SpeechActive = false;
-  rlcd42PlaybackCaption = "";
+  characterDevice().speechGeneration += 1;
+  characterDevice().speechPhrases?.cancel();
+  characterDevice().speechPhrases = null;
+  const activeStream = characterDevice().speechStream;
+  const wasActive = characterDevice().speechActive || Boolean(activeStream);
+  characterDevice().speechStream = null;
+  characterDevice().speechActive = false;
+  characterDevice().playbackCaption = "";
+  if (characterDevice().voiceStage === "playing") characterDevice().voiceStage = "";
   if (wasActive) publishSpeechCaption({ source: "rlcd42", done: true });
   if (activeStream?.id) cancelIrodoriTtsStream(activeStream.id, activeStream.ownerId);
-  if (wasActive && rlcd42Gateway?.status().connected) {
-    await rlcd42Gateway.stopPlayback().catch(() => {});
+  if (wasActive && characterDevice().gateway?.status().connected) {
+    await characterDevice().gateway.stopPlayback().catch(() => {});
   }
   return { interrupted: wasActive };
 }
@@ -3963,7 +4200,7 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
     "RLCD 4.2の音声出力が選択されていません。",
     "RLCD 4.2 speaker output is not selected.",
   ));
-  const status = rlcd42Gateway?.status();
+  const status = characterDevice().gateway?.status();
   if (!status?.connected) throw new Error(mainText(
     "RLCD 4.2をUSBまたはWi-Fiで接続してから音声を再生してください。",
     "Connect RLCD 4.2 over USB or Wi-Fi before playing speech.",
@@ -3978,17 +4215,18 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
   ));
 
   const stopping = stopRlcd42Speech();
-  const stoppedGeneration = rlcd42SpeechGeneration;
+  const stoppedGeneration = characterDevice().speechGeneration;
   await stopping;
-  if (stoppedGeneration !== rlcd42SpeechGeneration || expectedReplyGeneration !== atomEchoReplyGeneration) {
+  if (stoppedGeneration !== characterDevice().speechGeneration || expectedReplyGeneration !== atomEchoReplyGeneration) {
     return { externalPlayback: "rlcd42", spoken: false, interrupted: true };
   }
-  const generation = ++rlcd42SpeechGeneration;
+  const generation = ++characterDevice().speechGeneration;
   let closed = false;
-  const isCurrent = () => !closed && generation === rlcd42SpeechGeneration && expectedReplyGeneration === atomEchoReplyGeneration;
-  rlcd42SpeechActive = true;
-  rlcd42SpeechPhrases = phrases || null;
+  const isCurrent = () => !closed && generation === characterDevice().speechGeneration && expectedReplyGeneration === atomEchoReplyGeneration;
+  characterDevice().speechActive = true;
+  characterDevice().speechPhrases = phrases || null;
   let streamId = "";
+  let streamOwnerId = ownerId;
   let played = false;
   let outputHeld = false;
   let speakerDrained = false;
@@ -3998,7 +4236,7 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
   const stackchan = stackchanProfile(rlcd42Profile());
   const wholeSentence = stackchan || Boolean(phrases);
   const supportsStaging = stageAudio && stackchan &&
-    Number(rlcd42Gateway.status().capabilities?.audio?.stagedPlaybackSamples) > 0;
+    Number(characterDevice().gateway.status().capabilities?.audio?.stagedPlaybackSamples) > 0;
   const startedAt = Date.now();
   let openingCue = true;
   const makeCue = (text) => {
@@ -4022,17 +4260,28 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
       if (stackchan && firstPhrase) requestLiveExpressionCue(splitIrodoriText(phrase)[0] || phrase, "rlcd42");
       if (!filler) textLength += phrase.length;
       const synthesisStartedAt = Date.now();
-      const result = await synthesizeConfiguredTts(phrase, ownerId, {
+      streamOwnerId = filler ? RLCD42_FILLER_TTS_OWNER_ID : ownerId;
+      const synthesize = () => synthesizeConfiguredTts(phrase, streamOwnerId, {
         enabled: true, wholeSentence,
         onEngineReady: stackchan ? (detail) => diagnosticLog?.write("info", "stackchan-tts-engine-ready", detail) : undefined,
       });
+      const result = filler ? await phrases.prepareFiller(synthesize, {
+        onCancel: () => speechCpp.cancelOwner(RLCD42_FILLER_TTS_OWNER_ID),
+        onDiscard: (late) => { if (late?.streamId) cancelIrodoriTtsStream(late.streamId, RLCD42_FILLER_TTS_OWNER_ID); },
+      }) : await synthesize();
       streamId = String(result?.streamId || "");
       if (!isCurrent()) {
-        if (streamId) cancelIrodoriTtsStream(streamId, ownerId);
+        if (streamId) cancelIrodoriTtsStream(streamId, streamOwnerId);
         return;
       }
-      rlcd42SpeechStream = streamId ? { id: streamId, ownerId } : null;
+      characterDevice().speechStream = streamId ? { id: streamId, ownerId: streamOwnerId } : null;
       const sources = Array.isArray(result?.audioDataUrls) ? result.audioDataUrls : [];
+      if (filler && (!sources.length || phrases.hasAnswer)) {
+        if (streamId) cancelIrodoriTtsStream(streamId, streamOwnerId);
+        streamId = "";
+        characterDevice().speechStream = null;
+        continue;
+      }
       if (!sources.length) throw new Error(mainText(
         "選択中の音声からPCM WAVを生成できませんでした。",
         "The selected voice did not produce PCM WAV audio.",
@@ -4040,22 +4289,16 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
       if (stackchan) diagnosticLog?.write("info", "stackchan-tts-generated", {
         synthesisMs: Date.now() - synthesisStartedAt, sinceReplySpeechMs: Date.now() - startedAt, filler,
       });
-      if (filler && phrases.hasAnswer) {
-        if (streamId) cancelIrodoriTtsStream(streamId, ownerId);
-        streamId = "";
-        rlcd42SpeechStream = null;
-        continue;
-      }
       for (const [index, source] of sources.entries()) {
         const caption = result?.audioTexts?.[index] || phrase;
         yield { source, caption, cue: makeCue(caption), filler };
       }
       while (streamId && isCurrent()) {
-        const next = await nextIrodoriTtsChunk(streamId, ownerId);
+        const next = await nextIrodoriTtsChunk(streamId, streamOwnerId);
         if (!isCurrent()) return;
         if (next?.done) {
           streamId = "";
-          rlcd42SpeechStream = null;
+          characterDevice().speechStream = null;
         }
         if (next?.audioDataUrl) {
           const caption = next.audioText || phrase;
@@ -4102,7 +4345,7 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
         stagedNext = prefetched.then(async next => {
           const bytes = next.item?.value?.pcm;
           if (bytes?.length && isCurrent() && !playbackFinished)
-            next.staged = await rlcd42Gateway.stagePcm16(bytes, playback);
+            next.staged = await characterDevice().gateway.stagePcm16(bytes, playback);
           return next;
         }).catch(error => {
           if (isCurrent()) diagnosticLog?.write("warn", "stackchan-tts-stage-fallback", String(error?.message || error));
@@ -4119,8 +4362,8 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
         continue;
       }
       if (pcm?.length) {
-        rlcd42VoiceStage = "playing";
-        rlcd42PlaybackCaption = publishSpeechCaption({ text: caption, source: "rlcd42" }, true) || caption;
+        characterDevice().voiceStage = "playing";
+        characterDevice().playbackCaption = publishSpeechCaption({ text: caption, source: "rlcd42" }, true) || caption;
         // StackChan can announce speaker activity even when a caption ACK
         // is missing. The reflective panel needs its caption before playback.
         if (stackchan) scheduleRlcd42SceneSync(0, { force: true });
@@ -4129,8 +4372,14 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
         // its ACK was in flight. Recheck the microphone/turn gate afterwards.
         if (!await waitForEsp32PlaybackSlot(isCurrent))
           return { externalPlayback: "rlcd42", spoken: false, interrupted: true };
+        if (filler && phrases.hasAnswer) {
+          outcome = await (prefetched || nextAudio());
+          continue;
+        }
         publishSpeechCaption({ text: caption, source: "rlcd42", generation });
-        diagnosticLog?.write("info", "rlcd42-playback-caption", { generation, textLength: caption.length });
+        diagnosticLog?.write("info", "rlcd42-playback-caption", {
+          generation, textLength: caption.length, profileId: characterDevice().id, filler,
+        });
         // Keep hands-free echo admission suppressed across caption transfers
         // and subsequent synthesis, not just while each individual WAV plays.
         // Manual PTT still bypasses suppression in DeviceSpeechGate.
@@ -4139,14 +4388,18 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
         const options = stackchan ? {
           onPlaybackReady: () => onPlaybackReady(caption, cue),
           onPlaybackCommitted: stageFollowingPhrase,
+          voiceInterruption: status.capabilities?.audio?.voiceInterruption === true &&
+            !atomEchoUsesRealtime() && (rlcd42CaptureModeForDevice(rlcd42Profile()) === "hands-free" ||
+              (status.capabilities.audio.cameraVoiceInterruption === true &&
+                rlcd42CaptureModeForDevice(rlcd42Profile()) === "camera-hands-free")),
         } : undefined;
         let playback = outcome.staged
-          ? await rlcd42Gateway.playStagedPcm16(outcome.staged, options)
-          : await rlcd42Gateway.playPcm16(pcm, 16_000, options);
+          ? await characterDevice().gateway.playStagedPcm16(outcome.staged, options)
+          : await characterDevice().gateway.playPcm16(pcm, 16_000, options);
         if (playback?.stagedRejected) {
           if (!await waitForEsp32PlaybackSlot(isCurrent))
             return { externalPlayback: "rlcd42", spoken: false, interrupted: true };
-          playback = await rlcd42Gateway.playPcm16(pcm, 16_000, options);
+          playback = await characterDevice().gateway.playPcm16(pcm, 16_000, options);
         }
         playbackFinished = true;
         if (playback?.interrupted || !isCurrent()) {
@@ -4159,9 +4412,9 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
         if (filler && !phrases.hasAnswer && isCurrent()) {
           releaseOutput();
           outputHeld = false;
-          rlcd42PlaybackCaption = "";
-          rlcd42VoiceStage = "waiting";
-          stackchanGestures.waitForReply();
+          characterDevice().playbackCaption = "";
+          characterDevice().voiceStage = "waiting";
+          if (stackchan) stackchanGestures.waitForReply();
           scheduleRlcd42SceneSync(0, { force: true });
         }
       }
@@ -4178,16 +4431,17 @@ async function playRlcd42Speech(text, ownerId = RLCD42_TTS_OWNER_ID, {
     closed = true;
     phrases?.cancel();
     if (outputHeld) releaseOutput();
-    if (streamId) cancelIrodoriTtsStream(streamId, ownerId);
+    if (streamId) cancelIrodoriTtsStream(streamId, streamOwnerId);
     void audio.return().catch(() => {});
-    if (generation === rlcd42SpeechGeneration) {
+    if (generation === characterDevice().speechGeneration) {
       if (phrases) speechCpp.cancelOwner(ownerId);
       if (stackchanProfile(rlcd42Profile())) stackchanGestures.reset();
-      rlcd42SpeechStream = null;
-      rlcd42SpeechPhrases = null;
-      rlcd42SpeechActive = false;
-      if (rlcd42PlaybackCaption) rlcd42LastDisplayText = rlcd42PlaybackCaption;
-      rlcd42PlaybackCaption = "";
+      characterDevice().speechStream = null;
+      characterDevice().speechPhrases = null;
+      characterDevice().speechActive = false;
+      if (characterDevice().voiceStage === "playing") characterDevice().voiceStage = "";
+      if (characterDevice().playbackCaption) characterDevice().lastDisplayText = characterDevice().playbackCaption;
+      characterDevice().playbackCaption = "";
       publishSpeechCaption({ source: "rlcd42", generation, done: true });
       if (typeof scheduleRlcd42CaptionExpiry === "function") scheduleRlcd42CaptionExpiry();
       scheduleRlcd42SceneSync();
@@ -4208,14 +4462,15 @@ function scheduleStackchanLiveReplyDeadline(turn, waitMs) {
     if (stackchanLiveReplyWait !== turn) return;
     cancelStackchanLiveReplyWait();
     if (turn.capture.generation !== atomEchoTurnGeneration || atomEchoCapture) return;
+    releaseEsp32Capture(turn.capture.admission);
     stackchanLiveMotionInput.cancel();
     stackchanGestures.reset();
-    rlcd42VoiceStage = "";
-    rlcd42LastDisplayText = rlcd42LiveCaption || turn.motionAnswer ||
+    characterDevice().voiceStage = "";
+    characterDevice().lastDisplayText = characterDevice().liveCaption || turn.motionAnswer ||
       mainText("もう一度話しかけてね。", "Please try speaking again.");
-    rlcd42LastSceneSignature = "";
+    characterDevice().lastSceneSignature = "";
     sendAtomEchoLiveCommand({ type: "interrupt" });
-    void rlcd42LiveAudioRoute?.interrupt().catch(() => {});
+    void characterDevice().liveAudioRoute?.interrupt().catch(() => {});
     turn.gateway?.setDeviceState("idle").catch(() => {});
     atomEchoLiveIdleTimer?.touch();
     scheduleRlcd42SceneSync(0, { force: true });
@@ -4230,7 +4485,7 @@ function scheduleStackchanLiveReplyDeadline(turn, waitMs) {
 
 async function esp32PttEnd(deviceKind = "atom-echo") {
   const capture = atomEchoCapture;
-  if (capture?.deviceKind && capture.deviceKind !== deviceKind) return;
+  if (!captureMatchesDevice(capture, deviceKind)) return;
   atomEchoCapture = null;
   if (!capture || capture.generation !== atomEchoTurnGeneration) return;
   const gateway = capture.gateway || esp32VoiceGateway(deviceKind);
@@ -4240,14 +4495,15 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
       const turn = stackchanLiveReplyWait = {
         capture, gateway, endedAt: Date.now(), recognized: Boolean(capture.heardTranscript),
       };
-      rlcd42VoiceStage = "waiting";
-      rlcd42LastSceneSignature = "";
+      characterDevice().voiceStage = "waiting";
+      characterDevice().lastSceneSignature = "";
       scheduleRlcd42SceneSync(0, { force: true });
       scheduleStackchanLiveReplyDeadline(turn, atomEchoLiveStatus.state === "live" ? 12_000 : 27_000);
       stackchanLiveMotionInput.end();
     } else if (deviceKind === "rlcd42") {
-      rlcd42VoiceStage = "";
+      characterDevice().voiceStage = "";
     }
+    waitForEsp32LiveReply(capture.admission);
     await setEsp32VoiceState(deviceKind, gateway, "thinking");
     if (deviceKind === "rlcd42" && stackchanProfile(rlcd42Profile())) stackchanGestures.waitForReply();
     atomEchoLiveIdleTimer?.touch();
@@ -4255,8 +4511,8 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
     return;
   }
   if (deviceKind === "rlcd42") {
-    rlcd42VoiceStage = "recognizing";
-    rlcd42LastSceneSignature = "";
+    characterDevice().voiceStage = "recognizing";
+    characterDevice().lastSceneSignature = "";
     scheduleRlcd42SceneSync(0, { force: true });
   }
   let speechRecognized = false;
@@ -4264,7 +4520,7 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
   let streamedPlayback = null;
   const deviceSpeech = deviceKind === "rlcd42" && rlcd42SpeakerSelected();
   const stackchan = deviceKind === "rlcd42" && stackchanProfile(rlcd42Profile());
-  const phrases = deviceSpeech ? new StreamingReplyPhrases({ openingClause: stackchan }) : null;
+  const phrases = deviceSpeech ? new StreamingReplyPhrases({ openingClause: true }) : null;
   const startPlayback = () => {
     streamedPlayback ??= playRlcd42Speech("", RLCD42_TTS_OWNER_ID, {
       phrases, expectedReplyGeneration: capture.replyGeneration,
@@ -4282,11 +4538,11 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
       startPlayback();
     }
   });
-  const onDeviceFiller = phrases && stackchan ? (text => {
-    if (!currentReply() || atomEchoCapture || atomEchoRecognizingCapture || !phrases.offerFiller(text)) return false;
+  const onDeviceFiller = phrases && ((text, options) => {
+    if (!currentReply() || atomEchoCapture || atomEchoRecognizingCapture || !phrases.offerFiller(text, options)) return false;
     startPlayback();
     return true;
-  }) : null;
+  });
   atomEchoRecognizingCapture = capture;
   try {
     await setEsp32VoiceState(deviceKind, gateway, "thinking");
@@ -4297,13 +4553,22 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
       "声を聞き取れませんでした。ボタンを押したまま、もう一度話してください。",
       "I couldn't hear that. Hold the button and try speaking again.",
     ));
-    const admission = await jevAddressGate.check(message, { handsfree: capture.handsfree, source: deviceKind });
+    const source = capture.admission.deviceId;
+    // The firmware has already checked for a face at the start of this capture.
+    // Only exact local motion commands count as direct address in this context.
+    const faceMotion = stackchan && capture.faceStarted
+      && Boolean(stackchanVoiceMotion(message, { directed: true }));
+    const admission = await jevAddressGate.check(message, { handsfree: capture.handsfree, source, faceMotion });
     if (capture.generation !== atomEchoTurnGeneration) return;
     if (atomEchoRecognizingCapture === capture) atomEchoRecognizingCapture = null;
     if (!admission.accepted) {
+      diagnosticLog?.write("info", "esp32-address-rejected", {
+        profileId: source, reason: admission.reason,
+        ...(stackchan ? { faceStarted: capture.faceStarted, faceMotion: Boolean(faceMotion), length: message.length } : {}),
+      });
       if (deviceKind === "rlcd42") {
-        rlcd42VoiceStage = "";
-        rlcd42LastSceneSignature = "";
+        characterDevice().voiceStage = "";
+        characterDevice().lastSceneSignature = "";
         scheduleRlcd42SceneSync(0, { force: true });
       }
       await gateway?.setDeviceState(capture.submitRoute === "follow-up" ? "thinking" : "idle");
@@ -4313,14 +4578,15 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
     if (deviceKind === "rlcd42" && stackchanProfile(rlcd42Profile())) stackchanGestures.waitForReply();
     diagnosticLog?.write("info", "esp32-transcribed", {
       deviceKind,
+      profileId: capture.admission.deviceId,
       length: message.length,
       samples: capture.samples,
       interactionMode: capture.interactionMode,
       submitRoute: capture.submitRoute,
     });
     if (deviceKind === "rlcd42") {
-      rlcd42VoiceStage = "waiting";
-      rlcd42LastSceneSignature = "";
+      characterDevice().voiceStage = "waiting";
+      characterDevice().lastSceneSignature = "";
       scheduleRlcd42SceneSync(0, { force: true });
     }
     // The original answer may finish while a follow-up is being recorded.
@@ -4340,7 +4606,7 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
     if (result?.followUp) {
       // The active Work/Chat turn remains the only answer owner. Keep the LED in
       // its working state; the original ATOM turn will play the final response.
-      if (deviceKind === "rlcd42") rlcd42VoiceStage = "";
+      if (deviceKind === "rlcd42") characterDevice().voiceStage = "";
       await setEsp32VoiceState(deviceKind, gateway, "thinking");
       scheduleRlcd42SceneSync(0, { force: true });
       diagnosticLog?.write("info", "esp32-follow-up-accepted", { deviceKind, mode: result.mode || "steer" });
@@ -4348,9 +4614,9 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
     }
     const speech = String(result?.displayText || result?.text || "").trim();
     if (deviceKind === "rlcd42") {
-      if (!atomEchoCapture && !atomEchoRecognizingCapture) rlcd42VoiceStage = "";
-      if (speech) rlcd42LastDisplayText = speech;
-      rlcd42LastSceneSignature = "";
+      if (!atomEchoCapture && !atomEchoRecognizingCapture) characterDevice().voiceStage = "";
+      if (speech) characterDevice().lastDisplayText = speech;
+      characterDevice().lastSceneSignature = "";
       scheduleRlcd42SceneSync(0, { force: true });
     }
     if ((speech && (deviceKind !== "rlcd42" || rlcd42SpeakerSelected())) || streamedPlayback) {
@@ -4363,60 +4629,72 @@ async function esp32PttEnd(deviceKind = "atom-echo") {
           await playRlcd42Speech(speech);
         }
         if (capture.replyGeneration === atomEchoReplyGeneration && !atomEchoCapture && !atomEchoRecognizingCapture) {
-          rlcd42VoiceStage = "";
+          characterDevice().voiceStage = "";
           scheduleRlcd42SceneSync(0, { force: true });
         }
       }
       else await playAtomEchoSpeech(speech);
     } else {
-      if (deviceKind === "rlcd42") rlcd42VoiceStage = "";
+      if (deviceKind === "rlcd42") characterDevice().voiceStage = "";
       await gateway?.setDeviceState("idle");
       scheduleRlcd42SceneSync(0, { force: true });
     }
   } catch (error) {
     phrases?.cancel();
-    if (rlcd42SpeechPhrases === phrases && streamedPlayback) await stopRlcd42Speech().catch(() => {});
+    if (characterDevice().speechPhrases === phrases && streamedPlayback) await stopRlcd42Speech().catch(() => {});
     streamingSpeechRecognition.cancel(capture.sessionId);
     // Cancelled or replaced recognition must not overwrite a newer capture's
     // state (nor bubble up through the transport's global error callback).
     if (capture.replyGeneration !== atomEchoReplyGeneration
         || (!speechRecognized && capture.generation !== atomEchoTurnGeneration)) return;
     if (capture.generation !== atomEchoTurnGeneration && (atomEchoCapture || atomEchoRecognizingCapture)) return;
+    if (error?.code === "CODEX_TURN_INTERRUPTED") {
+      if (deviceKind === "rlcd42") {
+        characterDevice().voiceStage = "";
+        scheduleRlcd42SceneSync(0, { force: true });
+      }
+      await gateway?.setDeviceState("idle").catch(() => {});
+      return;
+    }
     if (deviceKind === "rlcd42") {
-      rlcd42VoiceStage = replyReceived ? "playback-error" : speechRecognized ? "send-error" : "recognition-error";
-      diagnosticLog?.write("warn", "esp32-reply-failed", { deviceKind, stage: rlcd42VoiceStage, error: String(error?.message || error) });
-      rlcd42LastSceneSignature = "";
+      characterDevice().voiceStage = replyReceived ? "playback-error" : speechRecognized ? "send-error" : "recognition-error";
+      diagnosticLog?.write("warn", "esp32-reply-failed", { deviceKind, stage: characterDevice().voiceStage, error: String(error?.message || error) });
+      characterDevice().lastSceneSignature = "";
       await gateway?.setDeviceState("error").catch(() => {});
       scheduleRlcd42SceneSync(0, { force: true });
-      scheduleRlcd42VoiceRecovery(capture, gateway, rlcd42VoiceStage);
+      scheduleRlcd42VoiceRecovery(capture, gateway, characterDevice().voiceStage);
     }
     throw error;
   } finally {
     phrases?.cancel();
     if (atomEchoRecognizingCapture === capture) atomEchoRecognizingCapture = null;
+    releaseEsp32Capture(capture.admission);
   }
 }
 
 function scheduleRlcd42VoiceRecovery(capture, gateway, stage) {
-  clearTimeout(scheduleRlcd42VoiceRecovery.timer);
-  scheduleRlcd42VoiceRecovery.timer = setTimeout(() => {
+  if (!characterDeviceScope.getStore())
+    return withCharacterDevice(characterDevice().id, () => scheduleRlcd42VoiceRecovery(capture, gateway, stage));
+  clearTimeout(characterDevice().recoveryTimer);
+  characterDevice().recoveryTimer = setTimeout(() => {
     if (capture.replyGeneration !== atomEchoReplyGeneration
         || capture.generation !== atomEchoTurnGeneration
-        || atomEchoCapture || atomEchoRecognizingCapture || rlcd42SpeechActive
-        || rlcd42VoiceStage !== stage) return;
-    rlcd42VoiceStage = "";
-    rlcd42LastDisplayText = "";
-    rlcd42LastSceneSignature = "";
+        || atomEchoCapture || atomEchoRecognizingCapture || characterDevice().speechActive
+        || characterDevice().voiceStage !== stage) return;
+    characterDevice().voiceStage = "";
+    characterDevice().lastDisplayText = "";
+    characterDevice().lastSceneSignature = "";
     Promise.resolve(gateway?.setDeviceState("idle")).catch(() => {});
     scheduleRlcd42SceneSync(0, { force: true });
   }, 6000);
-  scheduleRlcd42VoiceRecovery.timer.unref?.();
+  characterDevice().recoveryTimer.unref?.();
 }
 
 function invalidateEsp32SpeechInput() {
+  for (const admission of esp32VoiceAdmissions) releaseEsp32Capture(admission);
   if (cancelStackchanLiveReplyWait()) {
     stackchanLiveMotionInput.cancel();
-    if (rlcd42VoiceStage === "waiting") rlcd42VoiceStage = "";
+    if (characterDevice().voiceStage === "waiting") characterDevice().voiceStage = "";
   }
   if (typeof esp32InputGate === "function") {
     for (const gate of esp32InputGate.instances?.values() || []) gate.cancel();
@@ -4431,7 +4709,9 @@ function invalidateEsp32SpeechInput() {
 }
 
 async function esp32Interrupt(deviceKind = "atom-echo") {
-  if (deviceKind === "rlcd42") {
+  if (esp32AdmissionBlocked(deviceKind) ||
+      (activeRealtimeTarget === "rlcd42" && liveCharacterDeviceId !== esp32InputDeviceId(deviceKind))) return;
+  if (deviceKind === "rlcd42" && stackchanProfile(rlcd42Profile())) {
     stackchanLiveMotionInput.cancel();
     cancelStackchanLiveReplyWait();
   }
@@ -4440,7 +4720,7 @@ async function esp32Interrupt(deviceKind = "atom-echo") {
   esp32LiveAudioRoute(activeRealtimeTarget || deviceKind)?.interrupt().catch(() => {});
   sendAtomEchoLiveCommand({ type: "interrupt" });
   if (deviceKind === "rlcd42") await stopRlcd42Speech().catch(() => {});
-  if (deviceKind === "rlcd42") rlcd42VoiceStage = "";
+  if (deviceKind === "rlcd42") characterDevice().voiceStage = "";
   await esp32VoiceGateway(deviceKind)?.stopPlayback().catch(() => {});
   await interruptActiveInteraction().catch(() => false);
   if (isEsp32VoiceTarget(activeRealtimeTarget)) atomEchoLiveIdleTimer?.touch();
@@ -4819,7 +5099,8 @@ function publicAppState() {
     companionEnabled: codexCompanion.state.enabled,
     remote: remoteServerStatus(),
     atomEcho: publicAtomEchoState(),
-    rlcd42: publicRlcd42State(),
+    rlcd42: withCharacterDevice(selectedCharacterDeviceId, publicRlcd42State),
+    characterDevices: [...characterDevices.keys()].map(id => withCharacterDevice(id, publicRlcd42State)),
     appUpdate: publicAppUpdateStatus(),
     ttsProvider: characterTts.provider,
     styleBertVits2ModelId: characterTts.styleBertVits2ModelId,
@@ -6165,9 +6446,13 @@ async function steerActiveInteraction(message, {
 function broadcastAppState() {
   warmCharacterFillers();
   const state = publicAppState();
+  if (haruDialogue && (state.speechInputProvider !== "haru" || state.interactionMode !== "chat" || codexCompanion.state.enabled)) {
+    stopHaruDialogue();
+  }
   controlWindow?.webContents.send("app:stateChanged", state);
   mascotWindow?.webContents.send("mascot:mode", {
     language: state.language,
+    avatarAppearance: { keshin: state.avatarAppearance?.keshin || null },
     backend: state.backend,
     interactionMode: state.interactionMode,
     hasWorkDirectory: state.hasWorkDirectory,
@@ -6551,14 +6836,16 @@ function artifactPreviewBoundsNearMascot() {
   return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
 }
 
-async function showHaruWindow(useBeatrice) {
-  if (haruWindow && !haruWindow.isDestroyed()) {
-    if (Boolean(haruVoiceProxy) !== useBeatrice) {
-      throw new Error(mainText("声を切り替えるにはHaruの会話画面を閉じてください。", "Close the Haru window to switch voices."));
-    }
-    haruWindow.show();
-    return;
-  }
+function stopHaruDialogue(current = haruDialogue, reason = "") {
+  if (!current || current !== haruDialogue) return;
+  haruDialogue = null;
+  current.connection?.close();
+  current.proxy?.stop();
+  haruServer.stop();
+  if (reason) diagnosticLog?.write("info", "haru-dialogue-ended", { reason });
+  if (!current.sender.isDestroyed()) current.sender.send("haru:ended", current.generation, reason);
+}
+async function startHaruDialogue(current, useBeatrice) {
   const character = activeCharacter();
   const beatrice = useBeatrice ? activeBeatriceStatus(character.id) : null;
   if (beatrice && !beatrice.ready) {
@@ -6569,82 +6856,32 @@ async function showHaruWindow(useBeatrice) {
     name: character.name,
     persona: character.personality,
   });
+  if (haruDialogue !== current) return null;
   if (beatrice) {
     const { startHaruVoiceProxy } = require("./lib/haru-beatrice.cjs");
     const options = beatriceHostOptions(beatrice, characterTtsSettings(character.id));
-    haruVoiceProxy = await startHaruVoiceProxy(speechOrigin,
+    const proxy = await startHaruVoiceProxy(speechOrigin,
       callbacks => new BeatriceHostClient({ ...options, ...callbacks }),
       mainText(
         "Beatrice 2で声を変換できませんでした。モデルの設定を確認するか、Haruの元の声を選んでください。",
         "Beatrice 2 could not convert the voice. Check the model settings or choose Haru's original voice.",
       ));
+    if (haruDialogue !== current) {
+      proxy.stop();
+      return null;
+    }
+    current.proxy = proxy;
   }
-  const origin = haruVoiceProxy?.origin || speechOrigin;
-  const partition = session.fromPartition("haru-local");
-  let microphoneAllowed = false;
-  const matchesOrigin = url => url === origin || url?.startsWith(origin + "/");
-  const matchesAudio = (contents, requestingOrigin, media) =>
-    Boolean(haruWindow && !haruWindow.isDestroyed() && contents === haruWindow.webContents
-      && matchesOrigin(contents.getURL()) && matchesOrigin(requestingOrigin) && media === "audio");
-  partition.setPermissionCheckHandler((contents, permission, origin, details) =>
-    microphoneAllowed && permission === "media" && matchesAudio(contents, origin, details.mediaType));
-  partition.setPermissionRequestHandler((contents, permission, callback, details) => {
-    if (permission !== "media" || !details.isMainFrame || details.mediaTypes?.length !== 1
-      || !matchesAudio(contents, details.requestingUrl, details.mediaTypes[0])) return callback(false);
-    if (microphoneAllowed) return callback(true);
-    const window = haruWindow;
-    void dialog.showMessageBox(window, {
-      type: "question",
-      message: mainText("Haru 4Bの会話でマイクを使いますか？", "Allow Haru 4B to use the microphone?"),
-      detail: mainText("音声はこのPC上で処理されます。", "Audio is processed on this PC."),
-      buttons: [mainText("許可", "Allow"), mainText("キャンセル", "Cancel")],
-      defaultId: 0,
-      cancelId: 1,
-    }).then(({ response }) => {
-      microphoneAllowed = response === 0 && haruWindow === window;
-      callback(microphoneAllowed);
-    }, () => callback(false));
+  const { HARU_SAMPLE_RATE, openHaruDialogue } = require("./lib/haru-dialogue.cjs");
+  current.connection = openHaruDialogue(current.proxy?.origin || speechOrigin, {
+    onAudio(pcm, caption) {
+      if (haruDialogue !== current || current.sender.isDestroyed()) return;
+      current.sender.send("haru:audio", current.generation, pcm, caption);
+    },
+    onEnd(reason) { stopHaruDialogue(current, reason); },
   });
-  const socketOrigin = origin.replace("http:", "ws:");
-  partition.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = matchesOrigin(details.url) || details.url.startsWith(socketOrigin + "/")
-      || details.url.startsWith("blob:" + origin + "/");
-    callback({ cancel: !allowed });
-  });
-  const window = new BrowserWindow({
-    width: 980, height: 800, show: false,
-    title: useBeatrice ? "Haru 4B · Beatrice 2 · CharaDock" : "Haru 4B · CharaDock",
-    parent: controlWindow,
-    webPreferences: { session: partition, nodeIntegration: false, contextIsolation: true, sandbox: true },
-  });
-  haruWindow = window;
-  window.setMenuBarVisibility(false);
-  window.on("page-title-updated", event => event.preventDefault());
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, url) => { if (!matchesOrigin(url)) event.preventDefault(); });
-  window.webContents.on("will-redirect", (event, url) => { if (!matchesOrigin(url)) event.preventDefault(); });
-  window.once("closed", () => {
-    haruWindow = null;
-    haruVoiceProxy?.stop();
-    haruVoiceProxy = null;
-    partition.webRequest.onBeforeRequest(null);
-    partition.setPermissionCheckHandler(null);
-    partition.setPermissionRequestHandler(null);
-    haruServer.stop();
-  });
-  window.webContents.on("render-process-gone", () => window.destroy());
-  try {
-    await window.loadURL(origin);
-    const tabOpened = await window.webContents.executeJavaScript(
-      "Boolean(document.querySelector('#tab-talk') && (document.querySelector('#tab-talk').click(), true))",
-    );
-    if (!tabOpened) throw new Error("The speech.cpp Talk page is unavailable.");
-    window.show();
-  } catch (error) {
-    if (!window.isDestroyed()) window.destroy();
-    haruServer.stop();
-    throw error;
-  }
+  await current.connection.ready;
+  return haruDialogue === current ? HARU_SAMPLE_RATE : null;
 }
 
 function secureWindow(window, allowedPrefix) {
@@ -6807,6 +7044,12 @@ function createMascotWindow() {
   const persist = () => scheduleBoundsSave("mascotBounds", mascotWindow);
   mascotWindow.on("move", () => { persist(); scheduleEdgeSnap(); });
   mascotWindow.on("resize", persist);
+  mascotWindow.on("hide", () => stopHaruDialogue());
+  mascotWindow.on("closed", () => stopHaruDialogue());
+  mascotWindow.webContents.on("render-process-gone", () => stopHaruDialogue());
+  mascotWindow.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) stopHaruDialogue();
+  });
   mascotWindow.on("close", (event) => {
     if (!quitting) {
       event.preventDefault();
@@ -6851,10 +7094,7 @@ function createControlWindow() {
     syncMascotAlwaysOnTop();
     stopCursorFollow();
   });
-  controlWindow.on("hide", () => {
-    syncMascotAlwaysOnTop();
-  });
-  controlWindow.on("close", (event) => {
+  controlWindow.on("hide", syncMascotAlwaysOnTop);  controlWindow.on("close", (event) => {
     if (!quitting) {
       event.preventDefault();
       controlWindow.hide();
@@ -6898,17 +7138,21 @@ function createAtomEchoLiveWindow() {
 }
 
 async function resetAtomEchoLiveBridge({ reason, from, to }) {
-  if (from === to || (!preferences?.data?.atomEchoEnabled && !rlcd42Profile().enabled)) return;
+  if (from === to || (!preferences?.data?.atomEchoEnabled &&
+      ![...characterDevices.keys()].some(id => withCharacterDevice(id, () => rlcd42Profile().enabled)))) return;
   invalidateEsp32SpeechInput();
   atomEchoLiveIdleTimer?.cancel();
   sendAtomEchoLiveCommand({ type: "stop", stopServer: false });
   await atomEchoLiveAudioRoute?.interrupt().catch(() => {});
-  await rlcd42LiveAudioRoute?.interrupt().catch(() => {});
   await atomEchoGateway?.stopPlayback().catch(() => {});
-  await stopRlcd42Speech().catch(() => {});
-  await rlcd42Gateway?.stopPlayback().catch(() => {});
+  await forEachCharacterDevice(async () => {
+    await characterDevice().liveAudioRoute?.interrupt().catch(() => {});
+    await stopRlcd42Speech().catch(() => {});
+    await characterDevice().gateway?.stopPlayback().catch(() => {});
+  });
   atomEchoLiveStatus = { state: "idle", error: "", beatrice: false };
   activeEsp32VoiceDevice = "";
+  liveCharacterDeviceId = "";
 
   // Recreate the hidden WebRTC renderer when changing between standard TTS
   // and Live. Reusing its old AudioContext can leave the outbound ATOM track
@@ -6926,7 +7170,7 @@ async function resetAtomEchoLiveBridge({ reason, from, to }) {
   }
   createAtomEchoLiveWindow();
   await atomEchoGateway?.setDeviceState("idle").catch(() => {});
-  await rlcd42Gateway?.setDeviceState("idle").catch(() => {});
+  await forEachCharacterDevice(() => characterDevice().gateway?.setDeviceState("idle").catch(() => {}));
   diagnosticLog?.write("info", reason, { from, to });
 }
 
@@ -9204,19 +9448,79 @@ async function synthesizeSbv2Tts(text) {
   return { audioDataUrls, audioTexts, device: actualDevice };
 }
 
-function warmStackchanStandardVoice() {
+function warmCharacterDeviceStandardVoice(gateway) {
   if (quitting || atomEchoUsesRealtime() || !rlcd42SpeakerSelected()) return;
+  const stackchan = stackchanProfile(rlcd42Profile());
+  if (stackchan && gateway) prepareStackchanBackchannel(gateway);
+  warmStandardVoice(stackchan ? "stackchan" : "rlcd42");
+}
+
+function warmStandardVoice(source = "desktop") {
   const provider = characterTtsSettings().provider;
   if (provider === "sbv2-jp-extra") {
     const model = activeSbv2Model();
     if (model && sbv2ModelLibrary.isReady(model)) {
       void sbv2Worker.prewarm({ modelPath: sbv2ModelLibrary.modelPath(model), device: preferences.data.sbv2Device })
-        .catch(error => diagnosticLog?.write("warn", "stackchan-voice-prewarm-failed", String(error?.message || error)));
+        .catch(error => diagnosticLog?.write("warn", source + "-voice-prewarm-failed", String(error?.message || error)));
     }
   } else if (provider === "speech-cpp") {
     const options = activeSpeechCppOptions();
     if (speechCppStatus(options).ready) void speechCpp.ensureWorker(options).catch(() => {});
   }
+}
+
+function prepareStackchanBackchannel(gateway) {
+  if (!gateway || gateway.status().capabilities?.audio?.duplexBackchannel !== true ||
+      !rlcd42SpeakerSelected() || atomEchoUsesRealtime() || interfaceLanguage() !== "ja") return null;
+  return prepareListeningBackchannel().pcm;
+}
+
+function prepareListeningBackchannel() {
+  const voice = characterTtsSettings();
+  if (!remoteTtsProviderSupported(voice.provider)) return {};
+  const options = voice.provider === "speech-cpp" ? activeSpeechCppOptions()
+    : voice.provider === "piper-plus" ? activePiperPlusOptions()
+    : [preferences.data.irodoriSpeed, preferences.data.styleBertVits2Url,
+      preferences.data.supertonicModelDirectory, preferences.data.supertonicSpeed,
+      preferences.data.supertonicSteps, preferences.data.sbv2Device];
+  const language = interfaceLanguage();
+  const key = JSON.stringify([preferences.data.characterId, language, voice, options]);
+  const previous = prepareListeningBackchannel.current;
+  if (previous?.key === key && (previous.pcm || previous.pending || Date.now() < previous.retryAt)) return previous;
+  const entry = prepareListeningBackchannel.current = { key, pcm: null, pending: true, retryAt: 0 };
+  const owner = LISTENING_BACKCHANNEL_TTS_OWNER_ID;
+  // Keep preparation off the capture path. This turn plays only ready audio.
+  void Promise.resolve().then(async () => {
+    const result = await synthesizeConfiguredTts(language === "ja" ? "うん。" : "Mm-hmm.", owner,
+      { enabled: true, wholeSentence: true });
+    try {
+      if (prepareListeningBackchannel.current !== entry || !result?.audioDataUrls?.[0]) return;
+      const wav = decodePcmWaveDataUrl(result.audioDataUrls[0]);
+      const pcm = resamplePcm16(wav.samples, wav.sampleRate * (result.playbackRate || 1));
+      let first = 0, last = pcm.length;
+      while (first < last && Math.abs(pcm.readInt16LE(first)) < 240) first += 2;
+      while (last > first && Math.abs(pcm.readInt16LE(last - 2)) < 240) last -= 2;
+      if (last - first < 1_600 || last - first > 16_000) return;
+      const start = Math.max(0, first - 320);
+      entry.pcm = pcm.subarray(start, Math.min(pcm.length, last + 320, start + 16_000));
+      diagnosticLog?.write("info", "listening-backchannel-ready", { durationMs: entry.pcm.length / 32 });
+    } finally {
+      if (result?.streamId && voice.provider === "speech-cpp") speechCpp.cancel(result.streamId, owner);
+      if (result?.streamId && voice.provider === "irodori-webgpu") cancelIrodoriTtsStream(result.streamId, owner);
+    }
+  }).catch(error => {
+    diagnosticLog?.write("info", "listening-backchannel-unavailable", String(error?.message || error));
+  }).finally(() => {
+    entry.pending = false;
+    entry.retryAt = Date.now() + 15_000;
+  });
+  return entry;
+}
+
+function pcListeningVoiceEnabled() {
+  return preferences.data.ttsEnabled && !rlcd42SpeakerSelected() && !activeRealtimeStarting &&
+    !activeRealtimeTarget && !haruDialogue && !codexCompanion.state.enabled &&
+    remoteTtsProviderSupported(characterTtsSettings().provider);
 }
 
 function synthesizeConfiguredTts(text, ownerId = 0, { enabled = preferences.data.ttsEnabled, wholeSentence = false, onEngineReady } = {}) {
@@ -9292,7 +9596,8 @@ async function synthesizeConfiguredTtsForRenderer(text, ownerId = 0) {
 }
 
 function rememberConversationTurn(userText, assistantText) {
-  jevAddressGate.remember(assistantText, { userText });
+  const source = characterDeviceScope.getStore()?.id || currentEsp32Admission()?.deviceId || "desktop";
+  jevAddressGate.remember(assistantText, { userText, source });
   conversationHistory = boundedConversationHistory(conversationHistory, userText, assistantText);
   const histories = { ...(preferences.data.conversationHistories || {}) };
   histories[activeCharacter().id] = conversationHistory;
@@ -9326,10 +9631,10 @@ function publishChatStream(payload = {}) {
     scheduleRlcd42CaptionExpiry();
   }
   if (["start", "follow-up", "error", "cancelled"].includes(coordinated.phase)) publishSpeechCaption.last = null;
-  if (rlcd42VoiceStage && !atomEchoCapture && !atomEchoRecognizingCapture && rlcd42VoiceStage !== "playing"
+  if (characterDevice().voiceStage && !atomEchoCapture && !atomEchoRecognizingCapture && characterDevice().voiceStage !== "playing"
       && ["announcement", "activity", "delta", "realtime-caption", "done", "error"].includes(coordinated.phase)) {
-    rlcd42VoiceStage = "";
-    rlcd42LastSceneSignature = "";
+    characterDevice().voiceStage = "";
+    characterDevice().lastSceneSignature = "";
   }
   const sendIfAlive = (window, channel) => {
     try {
@@ -9347,13 +9652,15 @@ function publishChatStream(payload = {}) {
   // until actual dialogue or an actionable error replaces it.
   if (visible && ["announcement", "delta", "realtime-caption", "done", "error"].includes(coordinated.phase)) {
     remoteLastDisplayText = visible;
-    rlcd42LastDisplayText = visible;
+    characterDevice().lastDisplayText = visible;
   }
   if (coordinated.phase === "start") remoteBusy = true;
-  if (coordinated.phase === "error" || (coordinated.phase === "done" && !coordinated.realtimeSpeechPending)) remoteBusy = false;
+  if (["error", "interrupted", "cancelled"].includes(coordinated.phase) ||
+      (coordinated.phase === "done" && !coordinated.realtimeSpeechPending)) remoteBusy = false;
   remoteServer?.publish("stream", {
     phase: String(coordinated.phase || ""),
     mode: coordinated.mode === "work" ? "work" : "chat",
+    kind: coordinated.phase === "announcement" ? String(coordinated.kind || "") : "",
     statusText: remotePublicText(coordinated.statusText, 1000),
     text: remotePublicText(coordinated.text),
     displayText: remotePublicText(coordinated.displayText),
@@ -9784,6 +10091,7 @@ async function startCodexRealtimeVoice(payload, target = "control") {
   if (preferences.data.backend !== "codex") throw new Error("GPT-Live / Codex VoiceはCodex app-server接続時のみ利用できます。");
   const sdp = String(payload?.sdp || "");
   if (!sdp.startsWith("v=0") || sdp.length > 300_000) throw new Error("音声接続情報が正しくありません。");
+  stopHaruDialogue();
   const workMode = preferences.data.interactionMode === "work";
   const initialTurnSkillIds = workMode ? normalizeTurnSkillIds(payload?.selectedSkillIds) : [];
   const initialTurnMcpServerIds = normalizeTurnMcpServerIds(payload?.selectedMcpServerIds);
@@ -9904,11 +10212,11 @@ async function startCodexRealtimeVoice(payload, target = "control") {
       void executeStackchanVoiceMotion(motion).then(answer => {
         if (activeRealtimeClient !== realtimeClient || generation !== atomEchoTurnGeneration) return;
         const turn = stackchanLiveReplyWait;
-        if (turn && rlcd42VoiceStage === "waiting") {
+        if (turn && characterDevice().voiceStage === "waiting") {
           turn.motionAnswer = answer;
-          rlcd42VoiceStage = "";
-          rlcd42LastDisplayText = answer;
-          rlcd42LastSceneSignature = "";
+          characterDevice().voiceStage = "";
+          characterDevice().lastDisplayText = answer;
+          characterDevice().lastSceneSignature = "";
           scheduleRlcd42SceneSync(0, { force: true });
           scheduleRlcd42CaptionExpiry();
         }
@@ -10782,6 +11090,7 @@ async function setCharacter(characterId) {
   resetConversationClient();
   localServer.setSnapshot(buildAvatarSnapshot(character.id));
   codexClient?.setPersona(personaInstructions(configured));
+  if (haruDialogue) stopHaruDialogue();
   mascotWindow?.webContents.send("mascot:character", configured);
   mascotWindow?.webContents.send("mascot:conversationHistory", conversationHistory);
   mascotWindow?.webContents.send("mascot:tts", {
@@ -11441,9 +11750,9 @@ function registerIpc() {
     assertTrustedSender(event, "mascot");
     return chooseWorkDirectory();
   });
-  ipcMain.handle("mascotInline:voice", (event, raw) => {
+  ipcMain.handle("mascotInline:voice", (event, raw, vowel) => {
     assertTrustedSender(event, "mascot");
-    pushVoiceLevel(raw);
+    pushVoiceLevel(raw, vowel);
     return true;
   });
   ipcMain.handle("mascotInline:speechCaption", (event, payload = {}) => {
@@ -11522,6 +11831,21 @@ function registerIpc() {
   ipcMain.handle("mascotInline:vadAccept", (event, samples) => {
     assertTrustedSender(event, "mascot");
     return embeddedSherpaVad.accept(samples);
+  });
+  ipcMain.handle("mascotInline:vadReset", (event) => {
+    assertTrustedSender(event, "mascot");
+    return embeddedSherpaVad.reset();
+  });
+  ipcMain.handle("mascotInline:prepareListeningCue", (event) => {
+    assertTrustedSender(event, "mascot");
+    if (pcListeningVoiceEnabled()) prepareListeningBackchannel();
+  });
+  ipcMain.handle("mascotInline:listeningCue", (event, { audio = false } = {}) => {
+    assertTrustedSender(event, "mascot");
+    if (codexCompanion.state.enabled || activeRealtimeStarting || activeRealtimeTarget || haruDialogue) return null;
+    localServer.pushInput({ ...currentCursorInput(), listeningNod: true });
+    const pcm = audio === true && pcListeningVoiceEnabled() ? prepareListeningBackchannel().pcm : null;
+    return pcm ? { pcm: pcm.toString("base64") } : null;
   });
   ipcMain.handle("mascotInline:vadStop", (event) => {
     assertTrustedSender(event, "mascot");
@@ -11678,31 +12002,39 @@ function registerIpc() {
   });
   ipcMain.handle("rlcd42:listPorts", async (event) => {
     assertTrustedSender(event);
-    return rlcd42Gateway.listPorts();
+    return withCharacterDevice(selectedCharacterDeviceId, () => characterDevice().gateway.listPorts());
   });
   ipcMain.handle("rlcd42:setConfig", async (event, patch) => {
     assertTrustedSender(event);
-    return configureRlcd42(patch);
+    const { boardType, selectDevice, ...settings } = patch || {};
+    const id = [STACKCHAN_BOARD, "waveshare-rlcd-4.2"].includes(boardType)
+      ? characterDeviceIdForBoard(boardType) : selectedCharacterDeviceId;
+    if (selectDevice === true) {
+      selectedCharacterDeviceId = id;
+      preferences.patch({ characterDeviceType: withCharacterDevice(id, () => rlcd42Profile().type) });
+      return broadcastAppState();
+    }
+    return withCharacterDevice(id, () => configureRlcd42(settings));
   });
   ipcMain.handle("rlcd42:provisionWifi", async (event, patch) => {
     assertTrustedSender(event);
-    return provisionRlcd42Wifi(patch);
+    return withCharacterDevice(selectedCharacterDeviceId, () => provisionRlcd42Wifi(patch));
   });
   ipcMain.handle("rlcd42:syncDisplay", async (event) => {
     assertTrustedSender(event);
-    await syncRlcd42Presentation({ includePortrait: true });
+    await withCharacterDevice(selectedCharacterDeviceId, () => syncRlcd42Presentation({ includePortrait: true }));
     return broadcastAppState();
   });
-  ipcMain.handle("stackchan:cameraPreview", async (event) => {
+  ipcMain.handle("stackchan:cameraPreview", async (event) => withCharacterDevice("stackchan-default", async () => {
     assertTrustedSender(event);
-    const gateway = rlcd42Gateway?.activeGateway();
+    const gateway = characterDevice().gateway?.activeGateway();
     const profile = rlcd42Profile();
-    if (profile.cameraEnabled === false || stackchanPrivacyMuted)
+    if (profile.cameraEnabled === false || characterDevice().privacyMuted)
       throw new Error(mainText("カメラはオフです。", "The camera is off."));
     if (!stackchanProfile(profile) || !gateway?.status().capabilities?.camera?.localPreview)
       throw new Error(mainText("カメラプレビュー対応のStackChanを接続してください。", "Connect a StackChan with camera preview support."));
     await gateway.startCameraPreview();
-  });
+  }));
   ipcMain.handle("rlcd42:testSpeaker", async (event) => {
     assertTrustedSender(event);
     await playRlcd42Speech(mainText("接続できたよ。これからよろしくね。", "We're connected. Nice to meet you."));
@@ -11752,7 +12084,10 @@ function registerIpc() {
     }
     const gateway = esp32VoiceGateway(activeRealtimeTarget || activeEsp32VoiceDevice);
     if (state === "idle") gateway?.setDeviceState("idle").catch(() => {});
-    if (["idle", "error"].includes(state)) atomEchoLiveIdleTimer?.cancel();
+    if (["idle", "error"].includes(state)) {
+      atomEchoLiveIdleTimer?.cancel();
+      if (atomEchoCapture?.mode !== "live") releaseEsp32Capture(liveVoiceAdmission);
+    }
     if (state === "live" && isEsp32VoiceTarget(activeRealtimeTarget) && !atomEchoCapture)
       atomEchoLiveIdleTimer?.touch();
     if (state === "error") gateway?.setDeviceState("error").catch(() => {});
@@ -11761,14 +12096,14 @@ function registerIpc() {
   ipcMain.on("atomEcho:liveOutputStart", (event) => {
     assertTrustedSender(event, "atom-echo-live");
     if (event.sender !== atomEchoLiveWindow?.webContents || !isEsp32VoiceTarget(activeRealtimeTarget)) return;
-    if (activeRealtimeTarget === "rlcd42" && (stackchanPrivacyMuted || rlcd42Profile().speakerEnabled === false)) return;
+    if (activeRealtimeTarget === "rlcd42" && (characterDevice().privacyMuted || rlcd42Profile().speakerEnabled === false)) return;
     atomEchoLiveIdleTimer?.cancel();
     esp32LiveAudioRoute()?.start();
   });
   ipcMain.on("atomEcho:liveOutputChunk", (event, payload = {}) => {
     assertTrustedSender(event, "atom-echo-live");
     if (event.sender !== atomEchoLiveWindow?.webContents || !isEsp32VoiceTarget(activeRealtimeTarget)) return;
-    if (activeRealtimeTarget === "rlcd42" && (stackchanPrivacyMuted || rlcd42Profile().speakerEnabled === false)) return;
+    if (activeRealtimeTarget === "rlcd42" && (characterDevice().privacyMuted || rlcd42Profile().speakerEnabled === false)) return;
     const data = payload.audio instanceof ArrayBuffer
       ? payload.audio
       : ArrayBuffer.isView(payload.audio)
@@ -11787,8 +12122,8 @@ function registerIpc() {
         diagnosticLog?.write("info", "stackchan-live-first-source-audio", {
           sinceInputEndMs: Date.now() - turn.endedAt,
         });
-        if (rlcd42VoiceStage === "waiting") {
-          rlcd42VoiceStage = "";
+        if (characterDevice().voiceStage === "waiting") {
+          characterDevice().voiceStage = "";
           scheduleRlcd42SceneSync(0, { force: true });
         }
       }
@@ -11798,9 +12133,11 @@ function registerIpc() {
     assertTrustedSender(event, "atom-echo-live");
     if (event.sender !== atomEchoLiveWindow?.webContents) return;
     const route = esp32LiveAudioRoute();
+    const admission = liveVoiceAdmission;
     const gestureGeneration = stackchanGestures.generation;
     route?.end().then((result) => {
       if (result?.interrupted) return;
+      if (admission && atomEchoCapture?.admission !== admission) releaseEsp32Capture(admission);
       if (activeRealtimeTarget === "rlcd42" && gestureGeneration === stackchanGestures.generation)
         stackchanGestures.reset();
       if (isEsp32VoiceTarget(activeRealtimeTarget)) atomEchoLiveIdleTimer?.touch();
@@ -11881,7 +12218,7 @@ function registerIpc() {
     const ttsProvider = ["system", "style-bert-vits2", "piper-plus", "supertonic-3", "irodori-webgpu", "speech-cpp", "kokoro", "sbv2-jp-extra"].includes(patch?.ttsProvider) ? patch.ttsProvider : "system";
     const styleBertVits2Url = String(patch?.styleBertVits2Url || preferences.data.styleBertVits2Url || "http://localhost:5000").trim().slice(0, 300);
     if (ttsProvider === "style-bert-vits2") styleBertVoiceEndpoint(styleBertVits2Url);
-    const speechInputProvider = ["realtime", "streaming-local", "sherpa-onnx", "browser"].includes(patch?.speechInputProvider)
+    const speechInputProvider = ["realtime", "haru", "streaming-local", "sherpa-onnx", "browser"].includes(patch?.speechInputProvider)
       ? patch.speechInputProvider : "browser";
     const sherpaModelId = embeddedSherpaOnnx.hasModel(patch?.sherpaModelId)
       ? String(patch.sherpaModelId) : preferences.data.sherpaModelId;
@@ -12049,6 +12386,7 @@ function registerIpc() {
     }
     if (allowed.codexAuthMode !== previousAuthMode) assertAuthenticationMutable();
     preferences.patch(allowed);
+    if (allowed.speechInputProvider !== "haru" || allowed.language !== previousLanguage) stopHaruDialogue();
     if (allowed.codexAuthMode !== previousAuthMode) refreshAuthenticatedClients();
     await resetAtomEchoLiveBridgeForProviderChange(previousSpeechInputProvider, allowed.speechInputProvider);
     if (allowed.updateChannel !== previousUpdateChannel) appUpdateStatus = null;
@@ -12062,6 +12400,7 @@ function registerIpc() {
     ];
     if (realtimeSettingKeys.some((key) => previousRealtimeSettings[key] !== nextRealtimeSettings[key])) {
       await stopRealtimeForBeatriceSettingsChange();
+      if (preferences.data.haruOutputVoice === "beatrice-v2") stopHaruDialogue();
     }
     scheduleIrodoriPrewarm();
     embeddedSherpaOnnx.selectModel(allowed.sherpaModelId);
@@ -12631,6 +12970,16 @@ function registerIpc() {
     const imported = meshAvatarStore.import(result.filePaths[0], characterId);
     return selectCharacterAppearance(characterId, imported.id);
   });
+  ipcMain.handle("character:importKeshin", async event => {
+    assertTrustedSender(event);
+    const characterId = preferences.data.characterId;
+    const result = await dialog.showOpenDialog(controlWindow, {
+      title: mainText("Keshin2Dのmodel.json または ZIP を選択", "Select a Keshin2D model.json or ZIP"),
+      properties: ["openFile"], filters: [{name: "Keshin2D", extensions: ["json", "zip"]}],
+    });
+    if (result.canceled || !result.filePaths[0]) return publicAppState();
+    return importKeshinModel(result.filePaths[0], characterId);
+  });
   ipcMain.handle("character:importLivliv",async(event)=>{
     assertTrustedSender(event);const characterId=preferences.data.characterId;
     const result=await dialog.showOpenDialog(controlWindow,{title:mainText('VRM・LivLivモデルを選択','Choose a VRM or LivLiv model'),properties:['openFile'],filters:[{name:'VRM / LivLiv',extensions:['vrm','livliv','zip','json']}]});
@@ -12880,6 +13229,7 @@ function registerIpc() {
     }
     if (payload.reset || updatesIdentity) return setCharacter(character.id);
     localServer.setSnapshot(buildAvatarSnapshot(character.id));
+    stopHaruDialogue();
     mascotWindow?.webContents.send("mascot:character", configured);
     return broadcastAppState();
   });
@@ -12929,9 +13279,9 @@ function registerIpc() {
     localServer.setSnapshot(buildAvatarSnapshot(character.id, payload?.motion));
     return true;
   });
-  ipcMain.handle("mascot:voice", (event, raw) => {
+  ipcMain.handle("mascot:voice", (event, raw, vowel) => {
     assertTrustedSender(event);
-    pushVoiceLevel(raw);
+    pushVoiceLevel(raw, vowel);
     return true;
   });
   ipcMain.handle("mascot:expression", (event, expression) => {
@@ -12939,8 +13289,12 @@ function registerIpc() {
     pushMascotExpression(expression);
     return true;
   });
-  ipcMain.handle("mascot:window", (event, action, value) => {
+  ipcMain.handle("mascot:window", async (event, action, value) => {
     assertTrustedSender(event);
+    if (action === "openChat") {
+      if (preferences.data.interactionMode === "work") await setInteractionMode("chat");
+      openMascotChat();
+    }
     if (action === "show") mascotWindow?.showInactive();
     if (action === "hide") mascotWindow?.hide();
     if (action === "resetPosition") resetMascotPosition();
@@ -13191,25 +13545,39 @@ function registerIpc() {
   });
   ipcMain.handle("haru:outputVoice", (event, mode) => {
     assertTrustedSender(event);
+    if (mode !== preferences.data.haruOutputVoice) stopHaruDialogue();
     return preferences.patch({ haruOutputVoice: mode }).haruOutputVoice;
   });
-  ipcMain.handle("haru:open", async (event) => {
-    assertTrustedSender(event);
-    if (haruWindowOpening) return haruWindowOpening;
-    const alreadyOpen = Boolean(haruWindow && !haruWindow.isDestroyed());
-    haruWindowOpening = showHaruWindow(preferences.data.haruOutputVoice === "beatrice-v2").catch(error => {
-      if (!alreadyOpen) {
-        haruVoiceProxy?.stop();
-        haruVoiceProxy = null;
-        haruServer.stop();
-      }
-      throw error;
-    }).finally(() => { haruWindowOpening = null; });
-    return haruWindowOpening;
+  ipcMain.handle("haru:start", async (event, generation) => {
+    assertTrustedSender(event, "mascot");
+    assertConversationRole();
+    if (event.sender !== mascotWindow?.webContents || !Number.isSafeInteger(generation) || generation < 1 ||
+      preferences.data.speechInputProvider !== "haru" || preferences.data.interactionMode === "work") return null;
+    if (haruDialogue || activeRealtimeStarting || activeRealtimeTarget || remoteRealtimeStartReservation ||
+      currentRealtimeClient() || activeWorkRunId || ["connecting", "live"].includes(atomEchoLiveStatus.state)) {
+      throw new Error(mainText("進行中の音声会話を終了してください。", "End the active voice conversation first."));
+    }
+    if (!haruServer.status().installed) {
+      throw new Error(mainText("設定のHaru 4Bからモデルをダウンロードしてください。", "Download the model in Haru 4B settings."));
+    }
+    const current = haruDialogue = { sender: event.sender, generation };
+    try {
+      return await startHaruDialogue(current, preferences.data.haruOutputVoice === "beatrice-v2");
+    } catch (error) {
+      if (haruDialogue === current) stopHaruDialogue(current, error.message);
+      return null;
+    }
   });
-  ipcMain.handle("haru:remove", (event) => {
+  ipcMain.on("haru:pcm", (event, generation, pcm) => {
+    if (!isTrustedSender(event, "mascot") || event.sender !== haruDialogue?.sender || haruDialogue.generation !== generation) return;
+    haruDialogue.connection?.append(pcm);
+  });
+  ipcMain.handle("haru:stop", (event, generation) => {
+    assertTrustedSender(event, "mascot");
+    if (event.sender === haruDialogue?.sender && haruDialogue.generation === generation) stopHaruDialogue();
+  });  ipcMain.handle("haru:remove", (event) => {
     assertTrustedSender(event);
-    if (haruWindow || haruWindowOpening) throw new Error(mainText("Haruの会話画面を閉じてから削除してください。", "Close Haru before removing the model."));
+    if (haruDialogue) throw new Error(mainText("Haruの会話を終了してから削除してください。", "End Haru voice chat before removing the model."));
     return haruServer.remove();
   });
   ipcMain.handle("speechEnhancement:modelDownload", async (event) => {
@@ -13274,10 +13642,10 @@ function registerIpc() {
   });
 }
 
-function pushVoiceLevel(raw) {
+function pushVoiceLevel(raw, vowel) {
   latestInput.voiceRaw = Math.max(0, Math.min(2, Number(raw) || 0));
   lastVoiceInputAt = Date.now();
-  localServer.pushInput({ ...currentCursorInput(), voiceRaw: latestInput.voiceRaw });
+  localServer.pushInput({ ...currentCursorInput(), voiceRaw: latestInput.voiceRaw, vowel: latestInput.voiceRaw > 0 && ["a","i","u","e","o"].includes(vowel) ? vowel : "" });
 }
 
 function pushMascotExpression(expression) {
@@ -14108,9 +14476,9 @@ async function resolveRemoteApproval(payload = {}) {
 }
 
 async function executeStackchanVoiceMotion(motion) {
-  if (!stackchanProfile(rlcd42Profile()) || !rlcd42Gateway?.status().connected)
+  if (!stackchanProfile(rlcd42Profile()) || !characterDevice().gateway?.status().connected)
     return mainText("StackChanがつながっていないよ。", "StackChan isn't connected.");
-  const gateway = rlcd42Gateway.activeGateway();
+  const gateway = characterDevice().gateway.activeGateway();
   if (!gateway?.supportsVoiceMotion?.(motion.id))
     return mainText("首の音声操作に対応したファームウェアに更新してね。", "Update the StackChan firmware to use voice motion.");
   if (rlcd42Profile().motionAllowed === false)
@@ -14251,6 +14619,7 @@ async function sendChatMessage(message, {
   const text = String(message || "").trim().slice(0, 12_000);
   assertConversationRole();
   if (!text && !localAttachments.length) throw new Error("メッセージを入力してください。");
+  if (haruDialogue) stopHaruDialogue();
   const requestText = text || mainText("添付したファイルを確認してください。", "Please review the attached files.");
   const requestedInteractionMode = forceWork ? "work" : forceChat ? "chat"
     : preferences.data.interactionMode === "work" ? "work" : "chat";
@@ -14390,10 +14759,33 @@ async function sendChatMessage(message, {
     speechLanguage: preferences.data.speechLanguage || "ja-JP",
     workRunId: workRun?.id || "",
   });
+  const waitingTurnId = turnCoordinator.snapshot().id;
+  const waitingCharacterId = activeCharacter().id;
+  // The on-screen cue stays available when decision assist abstains.
+  // StackChan retains its hardware-owned waiting and listening gestures.
+  const scheduleWaitingMotion = (delayMs) => {
+    if (realtimeOutput || fastSocialTurn) return null;
+    return new PendingFiller({
+      delayMs,
+      decision: { text: "waiting" },
+      isCurrent: () => {
+        const turn = turnCoordinator.snapshot();
+        return turn.id === waitingTurnId && !["complete", "error", "interrupted"].includes(turn.status)
+          && activeCharacter().id === waitingCharacterId && !currentRealtimeClient();
+      },
+      emit: () => {
+        localServer.pushInput({ ...currentCursorInput(), listeningNod: true });
+        remoteServer?.publish("waiting-cue", { turnId: waitingTurnId });
+      },
+    });
+  };
+  let waitingMotion = scheduleWaitingMotion(1200);
   let workAnnouncementsOpen = true;
   const publishWorkAnnouncement = ({ kind, text: announcement }) => {
     if (!workAnnouncementsOpen || !announcement) return;
-    if (kind === "ack") onDeviceFiller?.(announcement);
+    waitingMotion?.stop();
+    if (kind === "ack") waitingMotion = scheduleWaitingMotion(7500);
+    if (kind === "ack" || kind === "progress") onDeviceFiller?.(announcement, { progress: kind === "progress" });
     sendStream({
       phase: "announcement",
       mode: "work",
@@ -14434,31 +14826,53 @@ async function sendChatMessage(message, {
   }
   let thinkingFiller = null;
   const fillerObservedActions = new Set();
-  if (!workMode && !realtimeOutput && preferences.data.thinkingFillerEnabled === true
-    && (streamTtsEnabled || remoteTtsEnabled || onDeviceFiller) && jevEnabled("thinkingFillerEnabled")
-    && Date.now() - lastThinkingFillerAt > (onDeviceFiller ? 12_000 : 30_000)) {
+  let waitActivity = "";
+  if (!workMode && !realtimeOutput && !fastSocialTurn && preferences.data.thinkingFillerEnabled === true
+    && (streamTtsEnabled || remoteTtsEnabled || onDeviceFiller)) {
     const character = activeCharacter();
     const characterId = character.id;
     const language = interfaceLanguage();
     const turnId = turnCoordinator.snapshot().id;
     warmCharacterFillers(character);
+    const vocabulary = getCharacterFillerLibrary().getVocabulary(characterFillerProfile(character, language));
     const candidates = fillerCandidates(character, { language,
-      generated: getCharacterFillerLibrary().get(characterFillerProfile(character, language)),
+      generated: Object.values(vocabulary || {}).flat(),
     });
+    const started = Date.now();
+    let lastCue = null;
+    let cueCount = 0;
+    let wantsSilence = false;
     thinkingFiller = new PendingFiller({
-      ...(onDeviceFiller ? { retryAtMs: [3500, 6500, 9500] } : {}),
-      decide: ({ waitingMs, attempt }) => decideFiller(jevClient, requestText, { previousReply, character, language, candidates,
-        waitingMs, attempt, audioOnly: Boolean(onDeviceFiller), observedActions: [...fillerObservedActions],
-        recentFillers: recentThinkingFillers.get(characterId) || [],
-      }),
+      retryAtMs: [3500, 8500, 9600, 10_500, 12_500, 15_600, 17_500, 19_500],
+      maxEmissions: 3,
+      decide: async ({ waitingMs, attempt }) => {
+        if (wantsSilence) return { reason: "turn_silent" };
+        const progress = waitingProgressCue({ waitingMs, activity: waitActivity, lastCue, language, cueCount,
+          waitingPhrases: vocabulary?.waiting, recentFillers: recentThinkingFillers.get(characterId) || [] });
+        if (progress || lastCue) return progress;
+        const mayUseDecision = jevEnabled("thinkingFillerEnabled")
+          && Date.now() - lastThinkingFillerAt > (onDeviceFiller ? 12_000 : 30_000);
+        if (mayUseDecision) {
+          const decision = await decideFiller(jevClient, requestText, { previousReply, character, language, candidates,
+            waitingPhrases: vocabulary?.waiting,
+            waitingMs, attempt, audioOnly: Boolean(onDeviceFiller), observedActions: [...fillerObservedActions],
+            recentFillers: recentThinkingFillers.get(characterId) || [],
+          }).catch(() => ({ reason: "decision_failed" }));
+          wantsSilence = decision.reason === "turn_silent";
+          return decision;
+        }
+        return null;
+      },
       observe: detail => diagnosticLog?.write("info", "chat-filler-decision", { turnId, ...detail }),
       isCurrent: () => turnCoordinator.snapshot().id === turnId && activeCharacter().id === characterId
         && interfaceLanguage() === language && preferences.data.thinkingFillerEnabled === true
-        && jevEnabled("thinkingFillerEnabled") && !currentRealtimeClient(),
-      emit: (text) => {
-        const deviceAccepted = onDeviceFiller?.(text);
-        if (!deviceAccepted && !streamTtsEnabled && !remoteTtsEnabled) return;
+        && !currentRealtimeClient(),
+      emit: (text, cue) => {
+        const deviceAccepted = onDeviceFiller?.(text, { progress: Boolean(lastCue) });
+        if (!deviceAccepted && !streamTtsEnabled && !remoteTtsEnabled) return false;
         lastThinkingFillerAt = Date.now();
+        lastCue = { activity: cue.activity, waitingMs: lastThinkingFillerAt - started };
+        cueCount += 1;
         recentThinkingFillers.set(characterId, [text, ...(recentThinkingFillers.get(characterId) || [])].slice(0, 3));
         sendStream({ phase: "announcement", kind: "filler", mode: "chat", text, displayText: text,
           speechSegments: expressiveWorkAnnouncementSegment(text), remoteTtsEnabled });
@@ -14466,11 +14880,12 @@ async function sendChatMessage(message, {
     });
   } else if (!workMode && !realtimeOutput) {
     diagnosticLog?.write("info", "chat-filler-skipped", { reason:
-      preferences.data.thinkingFillerEnabled !== true ? "disabled"
-        : !(streamTtsEnabled || remoteTtsEnabled || onDeviceFiller) ? "no_audio_route"
-          : !jevEnabled("thinkingFillerEnabled") ? "decision_unavailable" : "cooldown" });
+      fastSocialTurn ? "standalone_social" : preferences.data.thinkingFillerEnabled !== true ? "disabled" : "no_audio_route" });
   }
-  const stopThinkingFiller = () => thinkingFiller?.stop();
+  const stopThinkingFiller = () => {
+    thinkingFiller?.stop();
+    waitingMotion?.stop();
+  };
   const voiceReplyStartedAt = onReplyText ? Date.now() : null;
   let hasVisibleReply = false;
   const onDelta = (delta, fullText) => {
@@ -14675,7 +15090,7 @@ async function sendChatMessage(message, {
     } else {
       const conversationClient = ensureConversationCodexClient(selectedMcpServerIds);
       conversationClient.setTurnStartSkillItems([builtInSkillCreatorItem()]);
-      let searchingWeb = false;
+      const activeSearches = new Set();
       activeMessageClient = conversationClient;
       result = await conversationClient.sendMessage(codexText, {
         reasoningEffort: fastSocialTurn ? fastReasoningEffort(conversationClient.model, conversationClient.modelCatalog?.find(model => model.model === conversationClient.model)?.supportedReasoningEfforts) : undefined,
@@ -14684,15 +15099,33 @@ async function sendChatMessage(message, {
         localImagePath,
         localImagePaths: localAttachments.filter((item) => item.image).map((item) => item.path),
         requireMcpReady,
-        waitForOptionalMcp: !onDeviceFiller,
+        // Spoken device replies and standalone greetings can start while optional integrations connect.
+        // A turn that explicitly needs MCP still waits in sendMessage.
+        waitForOptionalMcp: !onReplyText && !fastSocialTurn,
         onEvent: (event) => {
           observeMcpAppEvent(conversationClient, event, { mode: "chat", surface: "conversation" });
-          if (String(event.params?.item?.type || "") !== "webSearch") return;
-          if (event.method === "item/started") fillerObservedActions.add("web_search_started");
-          if (event.method === "item/completed") fillerObservedActions.add("web_search_completed");
-          if (searchingWeb) return;
-          searchingWeb = true;
-          sendStream({ phase: "activity", text: mainText("Webを検索中…", "Searching the web…"), mode: "chat" });
+          if (hasVisibleReply) return;
+          const item = event.params?.item;
+          if ((item?.type === "reasoning" && event.method === "item/started") ||
+              event.method === "item/reasoning/summaryTextDelta") {
+            fillerObservedActions.add("reasoning_started");
+            if (!waitActivity) waitActivity = "reasoning";
+          }
+          if (item?.type !== "webSearch") return;
+          const wasSearching = activeSearches.size > 0;
+          if (event.method === "item/started") {
+            fillerObservedActions.add("web_search_started");
+            activeSearches.add(item.id || "");
+          } else if (event.method === "item/completed") {
+            fillerObservedActions.add("web_search_completed");
+            activeSearches.delete(item.id || "");
+          }
+          const searching = activeSearches.size > 0;
+          if (searching) waitActivity = "searching";
+          else if (event.method === "item/completed") waitActivity = "search-reviewed";
+          if (searching !== wasSearching) sendStream({ phase: "activity", mode: "chat", text: searching
+            ? mainText("Webを検索中…", "Searching the web…")
+            : mainText("考えています…", "Thinking…") });
         },
       });
     }
@@ -14796,7 +15229,9 @@ async function sendChatMessage(message, {
       message: String(error?.message || error),
       workRunId: workRun?.id || "",
     });
-    sendStream({ phase: "error", message: error.message, realtimeOutput, workRunId: workRun?.id || "" });
+    const interrupted = error?.code === "CODEX_TURN_INTERRUPTED";
+    sendStream({ phase: interrupted ? "interrupted" : "error", message: interrupted ? "" : error.message,
+      realtimeOutput, workRunId: workRun?.id || "" });
     throw error;
   } finally {
     stopThinkingFiller();
@@ -15027,13 +15462,13 @@ async function runRlcd42AudioVerification() {
   // Auto mode can reject USB capture configuration while Wi-Fi still owns
   // the device. Allow discovery/reconnect to settle before testing playback.
   const deadline = Date.now() + 30000;
-  while (!rlcd42Gateway?.status().connected && Date.now() < deadline)
+  while (!characterDevice().gateway?.status().connected && Date.now() < deadline)
     await new Promise((resolve) => setTimeout(resolve, 250));
-  const status = rlcd42Gateway?.status();
+  const status = characterDevice().gateway?.status();
   if (!status?.connected) throw new Error(status?.error || "RLCD 4.2 did not connect.");
   const profile = rlcd42Profile();
   const stackchan = stackchanProfile(profile);
-  const gateway = rlcd42Gateway.requireGateway();
+  const gateway = characterDevice().gateway.requireGateway();
   const transport = gateway.inner || gateway;
   const simulateTransferLoss = process.argv.includes("--verify-stackchan-tts-recovery");
   const verifyStaging = process.argv.includes("--verify-stackchan-tts-staging");
@@ -15073,7 +15508,7 @@ async function runRlcd42AudioVerification() {
   }
   let result;
   try {
-    await rlcd42Gateway.requireGateway().setCaptureMode(profile.captureMode, profile.vadThreshold, false);
+    await characterDevice().gateway.requireGateway().setCaptureMode(profile.captureMode, profile.vadThreshold, false);
     if (stackchan) {
       stackchanGestures.beginTurn();
       stackchanGestures.waitForReply();
@@ -15091,7 +15526,7 @@ async function runRlcd42AudioVerification() {
   } finally {
     if (simulateTransferLoss || verifyStaging) transport.writeFramesWithAck = writeFrames;
     if (simulateTransferLoss) transport.handleFrame = handleFrame;
-    await rlcd42Gateway.requireGateway().setCaptureMode(profile.captureMode, profile.vadThreshold, profile.microphoneEnabled);
+    await characterDevice().gateway.requireGateway().setCaptureMode(profile.captureMode, profile.vadThreshold, profile.microphoneEnabled);
   }
   const packetRetry = status.capabilities?.audio?.stagedPlaybackSamples > 0;
   if (simulateTransferLoss && (lostAckSequence === null || commits !== 2 || audibleStarts !== 2 ||
@@ -15113,7 +15548,7 @@ async function runRlcd42AudioVerification() {
   };
   diagnosticLog?.write("info", "rlcd42-audio-verification-completed", verified);
   console.log(`CHARADOCK_RLCD42_AUDIO_VERIFICATION_OK ${JSON.stringify(verified)}`);
-  await rlcd42Gateway.disconnect();
+  await characterDevice().gateway.disconnect();
 }
 
 async function readStackchanVerificationSpeaker(status, gateway) {
@@ -15142,9 +15577,9 @@ async function runStackchanLiveVerification(wavPath) {
   const pcm = resamplePcm16(wav.samples, wav.sampleRate, 16_000);
   if (pcm.length < 16_000 || pcm.length > 16_000 * 2 * 25)
     throw new Error("Supply a speech WAV between 0.5 and 25 seconds.");
-  await waitFor(() => rlcd42Gateway.status().connected, 30_000, "StackChan did not connect.");
-  const gateway = rlcd42Gateway.requireGateway();
-  const status = rlcd42Gateway.status();
+  await waitFor(() => characterDevice().gateway.status().connected, 30_000, "StackChan did not connect.");
+  const gateway = characterDevice().gateway.requireGateway();
+  const status = characterDevice().gateway.status();
   const transport = gateway.inner || gateway;
   let playbackPortEpoch = null;
   if (gateway.status().capabilities?.audio?.playbackStatus !== true)
@@ -15160,7 +15595,7 @@ async function runStackchanLiveVerification(wavPath) {
   let firstSourceAt = 0;
   let maxAckGapMs = 0;
   let maxBatchSize = 0;
-  const route = rlcd42LiveAudioRoute;
+  const route = characterDevice().liveAudioRoute;
   const push = route.push;
   route.push = function(...args) {
     firstSourceAt ||= Date.now();
@@ -15203,9 +15638,9 @@ async function runStackchanLiveVerification(wavPath) {
     await esp32InputGate("rlcd42").end();
     const releasedAt = Date.now();
     await waitFor(() => lastDrainAt && acknowledgedBytes >= 16_000 &&
-      !rlcd42LiveAudioRoute.active() && Date.now() - lastDrainAt > 900,
+      !characterDevice().liveAudioRoute.active() && Date.now() - lastDrainAt > 900,
     45_000, "GPT-Live produced no completed StackChan playback.");
-    if (gateway !== rlcd42Gateway.activeGateway() || playbackPortEpoch !== transport.portEpoch)
+    if (gateway !== characterDevice().gateway.activeGateway() || playbackPortEpoch !== transport.portEpoch)
       throw new Error("The StackChan link changed before final playback diagnostics were read.");
     const result = {
       firmware: status.device?.firmware || "",
@@ -15238,10 +15673,11 @@ async function boot() {
   const projectRootIsArchive = projectRoot.toLowerCase().includes(".asar");
   codexWorkingDirectory = app.isPackaged || projectRootIsArchive ? app.getPath("documents") : projectRoot;
   preferences = new Preferences(path.join(app.getPath("userData"), "preferences.json"), safeStorage);
+  keshinAvatarStore = new KeshinAvatarStore(path.join(app.getPath('userData'), 'keshin-avatars'));
   livlivAvatarStore = new LivlivAvatarStore(path.join(app.getPath("userData"), "livliv-avatars"));
   livlivControlStore = new LivlivControlStore(path.join(app.getPath("userData"), "livliv-controls.json"));
   meshAvatarStore = new MeshAvatarStore(path.join(app.getPath("userData"), "mesh-avatars"));
-  RLCD42_PROFILE_ID = preferences.data.characterDeviceType === STACKCHAN_BOARD ? "stackchan-default" : "rlcd42-default";
+  selectedCharacterDeviceId = characterDeviceIdForBoard(preferences.data.characterDeviceType);
   ensureBuiltInSkillCreator();
   await removeRetiredWorkSlmData();
   characterHomeManager = new CharacterHomeManager(
@@ -15369,9 +15805,15 @@ async function boot() {
       controlWindow?.webContents.send("tts:sbv2Progress", progress);
     },
   });
+  if (!process.argv.includes("--smoke-test")) {
+    if (rlcd42SpeakerSelected() && !atomEchoUsesRealtime()) warmCharacterDeviceStandardVoice();
+    else if (preferences.data.ttsEnabled || (preferences.data.remoteAccessEnabled && preferences.data.remoteTtsEnabled)) {
+      warmStandardVoice();
+    }
+  }
   cleanupStaleTemporaryInputs();
   if (process.argv.includes("--smoke-test")) preferences.patch({ onboardingComplete: false });
-  localServer = new MascotStaticServer(projectRoot, { getMeshAsset: readSelectedMeshAsset, getLivlivAsset: readSelectedLivlivAsset, onInput: input => {
+  localServer = new MascotStaticServer(projectRoot, { getKeshinAsset: readSelectedKeshinAsset, getMeshAsset: readSelectedMeshAsset, getLivlivAsset: readSelectedLivlivAsset, onInput: input => {
     const expression = remoteExpression(input, activeCharacter().id);
     if (expression) remoteServer?.publish("expression", expression);
   } });
@@ -15406,7 +15848,6 @@ async function boot() {
   wslCodexCommand = await resolveInstalledWslCodexCommand({ cacheDirectory: path.join(app.getPath("userData"), "codex-bin") });
   codexClient = createConversationCodexClient();
   atomEchoGateway = createAtomEchoGateway();
-  rlcd42Gateway = createRlcd42Gateway();
   atomEchoLiveAudioRoute = new AtomEchoLiveAudioRoute({
     gateway: atomEchoGateway,
     processorOptions: atomEchoOutputProfile,
@@ -15416,31 +15857,35 @@ async function boot() {
       broadcastAppState();
     },
   });
-  rlcd42LiveAudioRoute = new AtomEchoLiveAudioRoute({
-    gateway: rlcd42Gateway,
-    processorOptions: rlcd42OutputProfile,
-    playbackOptions: () => stackchanProfile(rlcd42Profile()) ? STACKCHAN_LIVE_PLAYBACK_OPTIONS : {},
-    onPlaybackReady: () => { if (stackchanProfile(rlcd42Profile())) stackchanGestures.playbackReady(); },
-    onError: (error) => {
-      if (activeRealtimeTarget !== "rlcd42" && activeEsp32VoiceDevice !== "rlcd42") return;
-      const message = String(error?.message || error);
-      diagnosticLog?.write("warn", "rlcd42-live-output-failed", message);
-      if (!stackchanProfile(rlcd42Profile())) {
-        atomEchoLiveStatus = { ...atomEchoLiveStatus, state: "error", error: message };
-        broadcastAppState();
-        return;
-      }
-      cancelStackchanLiveReplyWait();
-      void rlcd42LiveAudioRoute.interrupt().catch(() => {});
-      if (atomEchoCapture) return;
-      stackchanGestures.reset();
-      rlcd42VoiceStage = "playback-error";
-      rlcd42LastSceneSignature = "";
-      const capture = { generation: atomEchoTurnGeneration, replyGeneration: atomEchoReplyGeneration };
-      scheduleRlcd42VoiceRecovery(capture, rlcd42Gateway, rlcd42VoiceStage);
-      scheduleRlcd42SceneSync(0, { force: true });
-      atomEchoLiveIdleTimer?.touch();
-    },
+  await forEachCharacterDevice(() => {
+    const { id } = characterDevice();
+    characterDevice().gateway = createRlcd42Gateway();
+    characterDevice().liveAudioRoute = new AtomEchoLiveAudioRoute({
+      gateway: characterDevice().gateway,
+      processorOptions: () => withCharacterDevice(id, rlcd42OutputProfile),
+      playbackOptions: () => id === "stackchan-default" ? STACKCHAN_LIVE_PLAYBACK_OPTIONS : {},
+      onPlaybackReady: () => { if (id === "stackchan-default") stackchanGestures.playbackReady(); },
+      onError: (error) => withCharacterDevice(id, () => {
+        if (id !== liveCharacterDeviceId) return;
+        const message = String(error?.message || error);
+        diagnosticLog?.write("warn", "rlcd42-live-output-failed", message);
+        if (!stackchanProfile(rlcd42Profile())) {
+          atomEchoLiveStatus = { ...atomEchoLiveStatus, state: "error", error: message };
+          broadcastAppState();
+          return;
+        }
+        cancelStackchanLiveReplyWait();
+        void characterDevice().liveAudioRoute.interrupt().catch(() => {});
+        if (atomEchoCapture) return;
+        stackchanGestures.reset();
+        characterDevice().voiceStage = "playback-error";
+        characterDevice().lastSceneSignature = "";
+        const capture = { generation: atomEchoTurnGeneration, replyGeneration: atomEchoReplyGeneration };
+        scheduleRlcd42VoiceRecovery(capture, characterDevice().gateway, characterDevice().voiceStage);
+        scheduleRlcd42SceneSync(0, { force: true });
+        atomEchoLiveIdleTimer?.touch();
+      }),
+    });
   });
   atomEchoLiveIdleTimer = new LiveIdleTimer({
     onTimeout: closeAtomEchoLiveAfterIdle,
@@ -15479,23 +15924,26 @@ async function boot() {
       diagnosticLog?.write("warn", "atom-echo-startup-failed", String(error?.message || error));
     });
   }
-  const startupRlcd42Profile = rlcd42Profile();
-  if (startupRlcd42Profile.enabled && !process.argv.includes("--smoke-test")) {
-    const startupConnection = rlcd42Gateway.configure({
-      enabled: true,
-      transport: startupRlcd42Profile.transport,
-      port: startupRlcd42Profile.port,
-      deviceId: startupRlcd42Profile.deviceId,
-      token: preferences.getDevicePairingToken(RLCD42_PROFILE_ID),
-      captureMode: rlcd42CaptureModeForDevice(startupRlcd42Profile),
-      vadThreshold: startupRlcd42Profile.vadThreshold,
-      microphoneEnabled: startupRlcd42Profile.microphoneEnabled,
-    });
-    if (process.argv.includes("--verify-rlcd42-audio")) await startupConnection;
-    else startupConnection.catch((error) => {
-        diagnosticLog?.write("warn", "rlcd42-startup-failed", String(error?.message || error));
+  const startupDevices = forEachCharacterDevice(async () => {
+    const startupRlcd42Profile = rlcd42Profile();
+    if (startupRlcd42Profile.enabled && !process.argv.includes("--smoke-test")) {
+      const startupConnection = characterDevice().gateway.configure({
+        enabled: true,
+        transport: startupRlcd42Profile.transport,
+        port: startupRlcd42Profile.port,
+        deviceId: startupRlcd42Profile.deviceId,
+        token: preferences.getDevicePairingToken(characterDevice().id),
+        captureMode: rlcd42CaptureModeForDevice(startupRlcd42Profile),
+        vadThreshold: startupRlcd42Profile.vadThreshold,
+        microphoneEnabled: startupRlcd42Profile.microphoneEnabled,
       });
-  }
+      if (process.argv.includes("--verify-rlcd42-audio")) await startupConnection;
+      else startupConnection.catch((error) => {
+          diagnosticLog?.write("warn", "rlcd42-startup-failed", String(error?.message || error));
+        });
+    }
+  });
+  if (process.argv.includes("--verify-rlcd42-audio")) await startupDevices;
   startCursorLoop();
   scheduleIrodoriPrewarm();
   scheduleMcpPrewarm();
@@ -15544,9 +15992,7 @@ else {
 app.on("window-all-closed", () => {});
 app.on("activate", showControlWindow);
 app.on("before-quit", () => {
-  haruVoiceProxy?.stop();
-  haruVoiceProxy = null;
-  haruServer?.stop();
+  stopHaruDialogue();
   characterFillerLibrary?.close();
   fillerGenerationClient?.stop();
   codexCompanion.stop(false);
@@ -15570,7 +16016,6 @@ app.on("before-quit", () => {
   macComputerSkillClient?.stop();
   stopBeatriceHost();
   atomEchoLiveAudioRoute?.interrupt().catch(() => {});
-  rlcd42LiveAudioRoute?.interrupt().catch(() => {});
   atomEchoLiveIdleTimer?.cancel();
   if (atomEchoLiveWindow && !atomEchoLiveWindow.isDestroyed()) atomEchoLiveWindow.destroy();
   if (browserWindow && !browserWindow.isDestroyed()) browserWindow.destroy();
@@ -15583,9 +16028,14 @@ app.on("before-quit", () => {
   sbv2Worker?.stop();
   remoteServer?.stop().catch(() => {});
   atomEchoGateway?.disconnect().catch(() => {});
-  clearTimeout(rlcd42SceneTimer);
-  stopRlcd42Speech().catch(() => {});
-  rlcd42Gateway?.disconnect().catch(() => {});
+  for (const { id, sceneTimer, captionTimer, recoveryTimer, liveAudioRoute, gateway } of characterDevices.values()) {
+    for (const timer of [sceneTimer, captionTimer, recoveryTimer]) clearTimeout(timer);
+    void withCharacterDevice(id, async () => {
+      await liveAudioRoute?.interrupt().catch(() => {});
+      await stopRlcd42Speech().catch(() => {});
+      await gateway?.disconnect().catch(() => {});
+    });
+  }
   localServer?.stop();
 });
 

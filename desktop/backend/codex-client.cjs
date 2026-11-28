@@ -10,7 +10,7 @@ const { mcpAppServerConfigArgs } = require("../lib/mcp-servers.cjs");
 // app-server's current default model is rejected by the service, while the
 // server-supported top-level model below succeeds. Keep this out of `session`.
 // Tracking: https://github.com/openai/codex/issues/40140
-const CODEX_REALTIME_MODEL = "gpt-live-1-codex";
+const CODEX_REALTIME_MODEL = "gpt-live-1.1-codex";
 
 const CODEX_INSTALL_REQUIRED_MESSAGE = [
   "Codexが見つかりません。Codex DesktopまたはCodex CLIをインストールし、CharaDockを再起動してください。",
@@ -587,7 +587,9 @@ class CodexAppServerClient {
         if (text) collector.resolve({ text, transcriptText: collector.text.trim(), provider: "codex", threadId: collector.threadId });
         else collector.reject(new Error("Codexからテキスト応答を取得できませんでした。"));
       } else {
-        collector.reject(new Error(turn.error?.message || `Codex turn ${turn.status || "failed"}`));
+        const error = new Error(turn.error?.message || `Codex turn ${turn.status || "failed"}`);
+        if (turn.status === "interrupted") error.code = "CODEX_TURN_INTERRUPTED";
+        collector.reject(error);
       }
     }
     observe(eventCollector?.onEvent, message);

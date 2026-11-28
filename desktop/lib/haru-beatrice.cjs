@@ -134,29 +134,11 @@ function connectHaruVoice(browser, speechOrigin, createConverter, errorMessage) 
 }
 
 async function startHaruVoiceProxy(speechOrigin, createConverter, errorMessage) {
-  const target = new URL(speechOrigin);
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   let origin;
-  const accepts = (request) => request.headers.host === new URL(origin).host
-    && (!request.headers.origin || request.headers.origin === origin)
-    && request.url?.startsWith("/") && !request.url.startsWith("//");
-  const server = http.createServer((request, response) => {
-    if (!accepts(request)) return response.writeHead(403).end();
-    const headers = { ...request.headers, host: target.host };
-    if (headers.origin) headers.origin = target.origin;
-    const upstream = http.request(target, { path: request.url, method: request.method, headers }, (result) => {
-      response.writeHead(result.statusCode, result.headers);
-      result.pipe(response);
-    });
-    upstream.on("error", () => {
-      if (response.headersSent) response.destroy();
-      else response.writeHead(502).end();
-    });
-    response.on("close", () => upstream.destroy());
-    request.pipe(upstream);
-  });
+  const server = http.createServer((_request, response) => response.writeHead(404).end());
   server.on("upgrade", (request, socket, head) => {
-    if (!accepts(request) || request.headers.origin !== origin || request.url !== "/v1/dialogue"
+    if (request.headers.host !== new URL(origin).host || request.headers.origin !== origin || request.url !== "/v1/dialogue"
       || sockets.clients.size) return socket.destroy();
     sockets.handleUpgrade(request, socket, head, (browser) => {
       connectHaruVoice(browser, speechOrigin, createConverter, errorMessage);

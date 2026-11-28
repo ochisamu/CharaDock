@@ -11,8 +11,19 @@ function handleCaptureFrame(gateway, frame, types) {
   if (![types.PTT_START, types.PCM_CHUNK, types.PTT_END].includes(type)) return false;
   let session = gateway.captureSession;
   if (type === types.PTT_START) {
-    if (session?.valid && !session.endReceived) return true;
-    session = { epoch: gateway.captureEpoch || 0, valid: true, endReceived: false };
+    if (session?.valid && !session.endReceived) {
+      // A lost PTT_END from a drained reply cannot own the next capture.
+      if (session.playbackSequence === undefined || gateway.supportsVoiceInterruption?.(session.playbackSequence))
+        return true;
+      session.valid = false;
+    }
+    const payload = frame.payload;
+    const bargeIn = payload?.[0] === 2;
+    const playbackSequence = bargeIn && payload.length === 3 ? payload.readUInt16LE(1) : undefined;
+    if (bargeIn && (playbackSequence === undefined || !gateway.supportsVoiceInterruption?.(playbackSequence)))
+      return true;
+    session = { epoch: gateway.captureEpoch || 0, valid: true, endReceived: false,
+      startSequence: frame.sequence, playbackSequence };
     gateway.captureSession = session;
   } else if (!session || session.endReceived) return true;
   if (type === types.PTT_END) session.endReceived = true;
@@ -28,7 +39,9 @@ function handleCaptureFrame(gateway, frame, types) {
     if (!current()) return;
     if (type === types.PTT_START) {
       // A host-declined capture may be stopped without a device PTT_END.
-      if (await gateway.callbacks.onPttStart({ manual }) === false) session.valid = false;
+      const options = typeof gateway.useHostCaptureEndpoint === "function" ? { manual, sequence: frame.sequence } : { manual };
+      if (session.playbackSequence !== undefined) options.playbackSequence = session.playbackSequence;
+      if (await gateway.callbacks.onPttStart(options) === false) session.valid = false;
     }
     else if (type === types.PCM_CHUNK) await gateway.callbacks.onPcmChunk(payload);
     else {

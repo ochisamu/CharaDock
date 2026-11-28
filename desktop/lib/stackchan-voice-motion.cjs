@@ -17,20 +17,20 @@ const commands = {
 };
 
 const directions = [
-  ["right", "右(?:の方)?", "turn right"],
-  ["left", "左(?:の方)?", "turn left"],
+  ["right", "(?:右|みぎ)(?:の(?:方|ほう))?", "turn right"],
+  ["left", "(?:左|ひだり)(?:の(?:方|ほう))?", "turn left"],
   ["up", "上(?:の方)?", "look up"],
   ["down", "下(?:の方)?", "look down"],
   ["upRight", "右上", "look up(?: and)? right"],
   ["upLeft", "左上", "look up(?: and)? left"],
   ["downRight", "右下", "look down(?: and)? right"],
   ["downLeft", "左下", "look down(?: and)? left"],
-].map(([action, ja, en]) => [action, new RegExp(`^(?:${ja}(?:を|に)?(?:向け|向いて|見て)|${en})$`, "iu")]);
+].map(([action, ja, en]) => [action, new RegExp(`^(?:${ja}(?:を|に)?(?:向け|むけ|向いて|むいて|見て|みて)|${en})$`, "iu")]);
 
 const gestures = [
   ...directions,
   ["center", /^(?:(?:正面|前|こっち|こちら)(?:を|に)?(?:向いて|向け|戻って)|首(?:の動き)?を止めて|face forward|look at me)$/iu],
-  ["sweep", /^(?:(?:[一1]回|一度|くるっと|クル[ッっ]と)?(?:回って|回転して)|[一1]回転して|首を(?:左右に)?振って|(?:首を)?横に振って|turn around|shake your head)$/iu],
+  ["sweep", /^(?:(?:[一1]回|一度|くるっと|クル[ッっ]と)?(?:回って|まわって|回転して|かいてんして)|[一1]回転して|首を(?:左右に)?振って|(?:首を)?横に振って|turn around|shake your head)$/iu],
   ["nod", /^(?:(?:うなず|頷)いて|nod)$/iu],
   ["up", /^(?:見上げて|顔を上げて)$/u],
   ["down", /^(?:見下ろして|(?:顔|目線)を下げて)$/u],

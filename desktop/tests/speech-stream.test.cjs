@@ -116,3 +116,42 @@ test("a waiting filler shares the device queue and a ready answer supersedes it"
   assert.equal((await waiting.next()).value, "こちらが回答です。");
   assert.equal((await waiting.next()).done, true);
 });
+
+test("device answer starts without waiting for the filler synthesis to settle", async () => {
+  const reply = new StreamingReplyPhrases();
+  let completeSynthesis;
+  let cancelled = 0;
+  const discarded = [];
+  reply.offerFiller("少し考えてみるね。");
+  await reply.next();
+  const filler = reply.prepareFiller(() => new Promise(resolve => { completeSynthesis = resolve; }), {
+    onCancel: () => cancelled++,
+    onDiscard: result => discarded.push(result.streamId),
+  });
+  await Promise.resolve();
+  reply.push("これが返事です。");
+  assert.equal(await filler, null);
+  assert.equal(cancelled, 1);
+  assert.equal((await reply.next()).value, "これが返事です。");
+  completeSynthesis({ streamId: "optional-stream" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(discarded, ["optional-stream"]);
+
+  const failed = new StreamingReplyPhrases();
+  failed.offerFiller("少し待ってね。");
+  assert.equal(await failed.prepareFiller(async () => { throw new Error("optional synthesis failed"); }), null);
+  failed.finish("こちらが回答です。");
+  assert.equal((await failed.next()).value, "こちらが回答です。");
+});
+
+test("a Work milestone can follow device acknowledgement while the answer keeps priority", async () => {
+  const reply = new StreamingReplyPhrases();
+  assert.equal(reply.offerFiller("確認するね。"), true);
+  assert.equal(reply.offerFiller("検索結果を確認中。", { progress: true }), false);
+  assert.deepEqual((await reply.next()).value, { value: "確認するね。", filler: true });
+  assert.equal(await reply.prepareFiller(async () => "audio"), "audio");
+  assert.equal(reply.offerFiller("検索結果を確認中。", { progress: true }), true);
+  assert.equal(reply.finish("調べた結果です。"), true);
+  assert.equal((await reply.next()).value, "調べた結果です。");
+  assert.equal((await reply.next()).done, true);
+});
