@@ -88,3 +88,14 @@ test("RLCD UTF-8 truncation never splits a Japanese code point", () => {
   assert.equal(truncateUtf8("あいう", 7), "あい");
   assert.equal(Buffer.from(truncateUtf8("あいう", 7), "utf8").toString("utf8"), "あい");
 });
+
+test("voice-resumable handoffs keep the hardware microphone eligible and the question visible", () => {
+  const options = { manualStep:true, listenForManualReply:true, turn:{ status:"approval", mode:"work" }, caption:"コードを入力できたら続けて", activityOverride:"本人操作を待っています" };
+  const scene=buildRlcd42Scene(options);
+  assert.equal(scene.state,"listening"); assert.equal(scene.approval,true);
+  assert.equal(scene.caption,options.caption); assert.equal(scene.activity,options.activityOverride);
+  assert.equal(buildRlcd42Scene({...options, listenForManualReply:false}).state,"approval");
+  assert.equal(buildRlcd42Scene({...options, manualStep:false}).state,"approval");
+  const muted = buildRlcd42Scene({...options, listenForManualReply:false, manualVoiceAvailable:false});
+  assert.match(muted.nextAction,/PC・Link/); assert.doesNotMatch(muted.nextAction,/続けて/);
+});

@@ -59,9 +59,10 @@
       <ul>
         <li><strong>マイク:</strong> 音声入力またはGPT-Liveを開始したときに利用します。sherpa-onnx等のローカル方式では端末内で処理し、GPT-Liveまたは外部文字起こしを選んだ場合だけ該当サービスへ送信します。</li>
         <li><strong>カメラ:</strong> 顔トラッキングを利用者が開始した場合に使います。映像フレームは端末内のMediaPipeで解析し、CharaDockは保存または外部送信しません。</li>
-        <li><strong>画面・ブラウザー・コンピューター操作:</strong> 会話内で許可を確認してから開始します。処理に必要なスクリーンショットはAIサービスへ送られる場合があり、一時ファイルは回答後に削除します。</li>
+        <li><strong>画面・ブラウザー・コンピューター操作:</strong> アプリ設定で操作を許可すると、画面の読み取り・クリック・入力の依頼を再確認なしで実行します。初期設定はオフです。単発の画面共有は個別にも許可できます。処理に必要なスクリーンショットはAIサービスへ送られる場合があり、一時ファイルは回答後に削除します。</li>
         <li><strong>ファイル:</strong> Workは利用者が選択したキャラクターホームまたは作業フォルダーを対象とします。添付またはタスクに必要な内容は選択中のAIサービスへ送られる場合があります。</li>
         <li><strong>リモート接続:</strong> 初期状態では無効です。有効にすると、信頼できるローカルLANまたは利用者が設定したTailscale Serve経由で、ペアリングした端末と会話、音声、アバター状態、操作要求を送受信します。通常LANはHTTPのため、信頼できるネットワークでのみ利用してください。</li>
+        <li>Linkでバックグラウンド通知を有効にすると、PCはその端末のPush購読情報を保存し、ブラウザーの通知サービス経由で確認待ち・完了などの状態を暗号化して送ります。通知はLinkの設定で解除できます。</li>
       </ul>
 
       <h2>5. 第三者サービス</h2>
@@ -107,9 +108,10 @@
       <ul>
         <li><strong>Microphone:</strong> used only after voice input or GPT-Live is started. Local engines process audio on-device; GPT-Live and external transcription send audio to the selected provider.</li>
         <li><strong>Camera:</strong> used only after you start face tracking. Frames are analyzed locally with MediaPipe and are not saved or transmitted by CharaDock.</li>
-        <li><strong>Screen, browser, and computer control:</strong> begin after an in-conversation approval. Required screenshots may be sent to the AI provider and temporary files are deleted after the response.</li>
+        <li><strong>Screen, browser, and computer control:</strong> enabling control in App settings authorizes screen reading, clicks and typing for requested tasks. Control defaults to off. One-off screen sharing can also be approved individually. Required screenshots may be sent to the AI provider and temporary files are deleted after the response.</li>
         <li><strong>Files:</strong> Work is scoped to the selected Character Home or workspace. Attached or task-relevant content may be sent to the selected AI provider.</li>
         <li><strong>Remote access:</strong> off by default. When enabled, paired devices exchange conversations, audio, avatar state, and operation requests over a trusted local network or optional Tailscale Serve route. Plain LAN access uses HTTP and should only be used on trusted networks.</li>
+        <li>Enabling background notifications in Link stores the device’s push subscription on the PC. The browser’s push service delivers encrypted status notifications for attention requests and task completion. You can disable them in Link settings.</li>
       </ul>
 
       <h3>5. Third-party services</h3>

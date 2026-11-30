@@ -182,7 +182,7 @@
     "すべての端末を解除": "Disconnect all devices",
     "プライベートネットワーク専用の実験機能です": "Experimental private-network feature",
     "通常LANまたは任意のTailscale接続に対応する実験機能です": "Experimental feature for regular LAN or optional Tailscale access",
-    "通常LANは信頼できる自宅・社内Wi-Fiでのみ使用してください。マイクと画面撮影・ブラウザ・PC操作への承認はTailscale HTTPSだけで利用できます。外出先から利用する場合もルーターのポートは開放しないでください。": "Use regular LAN access only on trusted home or workplace Wi-Fi. Microphone input and approvals for screen capture, browser control, or PC control are available only over Tailscale HTTPS. Never open the router port for remote access.",
+    "通常LANは信頼できる自宅・社内Wi-Fiでのみ使用してください。マイク、画面共有の承認、許可済みのPC・ブラウザー操作にはTailscale HTTPS接続が必要です。外出先から利用する場合もルーターのポートは開放しないでください。": "Use regular LAN access only on trusted home or workplace Wi-Fi. Microphone input, screen-sharing approvals and authorized computer and browser control require Tailscale HTTPS. Never open the router port for remote access.",
     "セットアップと診断": "Setup and diagnostics",
     "初期設定を見直したり、不具合調査に必要な端末情報を安全にまとめたりできます。": "Review initial setup or safely collect device information for troubleshooting.",
     "アプリのアップデート": "App updates",
@@ -971,6 +971,24 @@
     ,"閉じる": "Close"
     ,"画面を1枚だけ取得しています…": "Capturing one screenshot…"
     ,"Windows操作を準備しています…": "Preparing Windows control…"
+    ,"専用ブラウザーのログインを保持": "Keep sign-ins in the dedicated browser"
+    ,"次の依頼でも専用ブラウザーのログイン状態を使います。": "Reuse this dedicated browser’s sign-ins in future requests."
+    ,"既存Chromeタブを使う": "Use existing Chrome tabs"
+    ,"Chrome拡張フォルダーを開く": "Open Chrome extension folder"
+    ,"サイト欄は任意です。初回は「Chrome拡張フォルダーを開く」を押し、Chromeの拡張機能画面でそのフォルダーを読み込みます。サイトの範囲を変更したら、フォルダーを再度開いて拡張を再読み込みしてください。": "Sites are optional. Open the Chrome extension folder and load it from Chrome’s extensions page. After changing the site scope, open the folder again and reload the extension."
+    ,"許可するアプリを選ぶ": "Choose allowed apps"
+    ,"Windows画面操作を許可するアプリ（空欄ですべて）": "Allowed Windows apps (leave blank for all)"
+    ,"操作を許可するサイト（空欄ですべて）": "Allowed browser sites (leave blank for all)"
+    ,"操作するウィンドウ・タブを選ぶ": "Choose a window or browser tab"
+    ,"PC・ブラウザー操作": "PC and browser control"
+    ,"PC・ブラウザー操作を許可": "Allow computer and browser control"
+    ,"コマンドライン操作を許可": "Allow command-line control"
+    ,"作業フォルダーでコマンドを実行し、ファイルを作成・更新できます。実行ごとの確認はありません。": "Run commands and create or update files in the workspace without confirmation for each command."
+    ,"agent-desktop を使う": "Use agent-desktop"
+    ,"アプリのボタンや入力欄を名前で操作します。": "Operate native buttons and fields by name."
+    ,"agent-browser を使う": "Use agent-browser"
+    ,"初回は専用のChromeをダウンロードします。オフでは内蔵ブラウザーを使います。": "Downloads a dedicated Chrome on first use. When off, use the built-in browser."
+    ,"オンにすると、画面の読み取り・クリック・文字入力を許可します。依頼時の再確認はありません。": "Allow screen reading, clicks and typing. Requested tasks run without another confirmation."
     ,"コンピューター操作を準備しています…": "Preparing computer control…"
     ,"専用ブラウザを準備しています…": "Preparing the dedicated browser…"
     ,"画面を確認しました": "Screen checked"

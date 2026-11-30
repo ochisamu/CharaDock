@@ -54,6 +54,14 @@ const DEFAULTS = Object.freeze({
   codexWorkModel: "gpt-6-astra",
   codexWorkReasoningEffort: "",
   workNetworkAccess: false,
+  computerBrowserControlEnabled: false,
+  controlBrowserHosts: "",
+  controlWindowsApps: "",
+  personalTabsEnabled: false,
+  rememberControlBrowser: false,
+  agentBrowserEnabled: false,
+  agentDesktopEnabled: true,
+  controlShellEnabled: false,
   alwaysOnTop: true,
   clickThrough: false,
   mascotPointerMode: "interactive",
@@ -250,7 +258,7 @@ function normalizeWorkHistory(value) {
     const id = String(entry.id || "").slice(0, 120);
     const request = String(entry.request || "").trim().slice(0, 12_000);
     if (!id || !request) return [];
-    const wasActive = ["running", "stopping"].includes(entry.status);
+    const wasActive = ["running", "stopping", "needs-input"].includes(entry.status);
     const status = wasActive ? "interrupted" : ["completed", "interrupted", "failed"].includes(entry.status) ? entry.status : "failed";
     return [{
       id,
@@ -416,7 +424,7 @@ class Preferences {
       this.data.codexAuthMode = ["chatgpt", "codex"].includes(parsed.codexAuthMode) ? parsed.codexAuthMode
         : parsed.backend === "openai" ? "chatgpt" : "codex";
       // Migrate the former single Codex model setting without discarding it.
-      for (const key of ["speechEnhancementEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"]) {
+      for (const key of ["personalTabsEnabled", "rememberControlBrowser", "controlShellEnabled", "agentDesktopEnabled", "agentBrowserEnabled", "computerBrowserControlEnabled", "speechEnhancementEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"]) {
         if (typeof this.data[key] !== "boolean") this.data[key] = DEFAULTS[key];
       }
       if (typeof parsed.codexModel === "string") {
@@ -465,6 +473,7 @@ class Preferences {
         if (!tokenHash || !csrf || !id || expiresAt <= Date.now()) return [];
         return [{
           id, tokenHash, csrf,
+          ...(device.push ? { push: require("./link-push.cjs").subscription(device.push) } : {}),
           name: String(device?.name || "Web browser").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80),
           address: String(device?.address || "").slice(0, 64),
           pairedAt: Number(device?.pairedAt) || Date.now(),
@@ -741,6 +750,19 @@ class Preferences {
 
   patch(values = {}) {
     for (const key of PUBLIC_KEYS) {
+      if ((key === "controlWindowsApps" || key === "controlBrowserHosts") && !Object.hasOwn(values, key)) continue;
+      if (key === "controlWindowsApps") {
+        const names = String(values[key] ?? "").split(/[,\n]+/).map(name => name.trim().toLowerCase()).filter(Boolean);
+        if (names.length > 64 || names.some(name => !/^[\p{L}\p{N} _().-]{1,120}\.exe$/iu.test(name))) throw Error("Specify executable names such as excel.exe, separated by commas.");
+        this.data[key] = [...new Set(names)].join(", ");
+        continue;
+      }
+      if (key === "controlBrowserHosts") {
+        const hosts = String(values[key] || "").toLowerCase().split(/[,\s]+/).filter(Boolean);
+        if (hosts.length > 32 || hosts.some(host => !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host))) throw Error("Specify exact hostnames separated by commas.");
+        this.data[key] = [...new Set(hosts)].join(", ");
+        continue;
+      }
       if (key === "mcpServers" || key === "mcpAssignments") continue;
       if (Object.prototype.hasOwnProperty.call(values, key)) {
         if (key === "backend") { this.data.backend = "codex"; continue; }
@@ -749,7 +771,7 @@ class Preferences {
         if (key === "haruOutputVoice" && !["original", "beatrice-v2"].includes(values[key])) continue;
         if (key === "decisionProvider" && !["jev", "decisions"].includes(values[key])) continue;
         if (key === "jevAddressMode" && !["off", "standard", "strict", "living"].includes(values[key])) continue;
-        if (["speechEnhancementEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"].includes(key) && typeof values[key] !== "boolean") continue;
+        if (["personalTabsEnabled", "rememberControlBrowser", "controlShellEnabled", "agentDesktopEnabled", "agentBrowserEnabled", "computerBrowserControlEnabled", "speechEnhancementEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"].includes(key) && typeof values[key] !== "boolean") continue;
         if (key === "speechCppModelVariant") { this.data[key] = speechCppVariant(values[key]); continue; }
         if (["speechCppMfSteps", "speechCppSmallSteps"].includes(key)) { this.data[key] = speechCppSteps(values[key], key === "speechCppMfSteps" ? 6 : 16); continue; }
         this.data[key] = key === "deviceProfiles" ? normalizeDeviceProfiles(values[key]) : values[key];

@@ -2190,20 +2190,18 @@ return {vowel};
     const action = event.target.closest("button")?.dataset?.permissionAction;
     const requestId = permissionActions.dataset.requestId;
     const permissionType = permissionActions.dataset.permissionType;
-    if (!action || !requestId || !["screen", "browser", "computer"].includes(permissionType) || sending) return;
-    const isScreen = permissionType === "screen";
-    const isComputer = permissionType === "computer";
+    if (!action || !requestId || permissionType !== "screen" || sending) return;
     sending = true;
     sendButton.disabled = true;
     modeButton.disabled = true;
     workTarget.disabled = true;
     setStatus(action === "approve"
-      ? isScreen ? "画面を1枚だけ取得しています…" : isComputer ? "コンピューター操作を準備しています…" : "専用ブラウザを準備しています…"
+      ? "画面を1枚だけ取得しています…"
       : "許可を取り消しています…", 30_000);
     try {
       const channel = action === "approve"
-        ? isScreen ? "mascotInline:approveScreenShare" : isComputer ? "mascotInline:approveComputerUse" : "mascotInline:approveBrowserUse"
-        : isScreen ? "mascotInline:declineScreenShare" : isComputer ? "mascotInline:declineComputerUse" : "mascotInline:declineBrowserUse";
+        ? "mascotInline:approveScreenShare"
+        : "mascotInline:declineScreenShare";
       const result = await ipcRenderer.invoke(
         channel,
         requestId,
@@ -2217,11 +2215,11 @@ return {vowel};
         speechLanguage: appState?.speechLanguage || "ja-JP",
       });
       setStatus(action === "approve"
-        ? isScreen ? uiText("画面を確認しました", "Screen reviewed") : isComputer ? uiText("コンピューター操作が完了しました", "Computer task finished") : uiText("ブラウザ確認が完了しました", "Browser task finished")
-        : isScreen ? uiText("画面は共有されませんでした", "Screen was not shared") : isComputer ? uiText("コンピューターは操作されませんでした", "Computer was not controlled") : uiText("ブラウザは開かれませんでした", "Browser was not opened"));
+        ? uiText("画面を確認しました", "Screen reviewed")
+        : uiText("画面は共有されませんでした", "Screen was not shared"));
     } catch (error) {
       clearPermission();
-      const actionLabel = isScreen ? uiText("画面を共有できませんでした", "Could not share the screen") : isComputer ? uiText("コンピューターを操作できませんでした", "Could not control the computer") : uiText("ブラウザを利用できませんでした", "Could not use the browser");
+      const actionLabel = uiText("画面を共有できませんでした", "Could not share the screen");
       setStatus(`${actionLabel} · ${friendlyInteractionErrorMessage(error)}`, 9000);
     } finally {
       sendButton.disabled = false;

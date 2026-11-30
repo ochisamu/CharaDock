@@ -25,6 +25,9 @@ function buildRlcd42Scene({
   beatrice = false,
   captionMode = "auto",
   caption = "",
+  manualStep = false,
+  listenForManualReply = false,
+  manualVoiceAvailable = true,
   liveCaption = false,
   activityOverride = "",
   voiceInputStage = "",
@@ -45,10 +48,10 @@ function buildRlcd42Scene({
     "approval-required": "approval",
   }[String(turn.status || "idle")] || "idle";
   const workMode = status === "idle" ? interactionMode === "work" : turn.mode === "work";
-  const visibleCaption = captionMode === "auto" ? truncateUtf8(caption, 960).trim() : "";
+  const visibleCaption = manualStep || captionMode === "auto" ? truncateUtf8(caption, 960).trim() : "";
   const voiceInput = (status === "listening" && voiceInputStage === "listening")
     || (status === "thinking" && voiceInputStage === "recognizing");
-  const scene = status === "error" ? "recovery"
+  const scene = manualStep ? "conversation" : status === "error" ? "recovery"
     : voiceInput ? "conversation"
     : liveCaption && visibleCaption ? "conversation"
     : status === "speaking" && visibleCaption ? "conversation" : workMode ? "work"
@@ -71,7 +74,9 @@ function buildRlcd42Scene({
   const currentTime = Number(now) || Date.now();
   return {
     scene,
-    state: status,
+    // RLCD firmware starts hands-free monitoring only in Idle or Listening.
+    // Its independent approval flag and the conversation text keep the prompt visible.
+    state: manualStep && status === "approval" && listenForManualReply ? "listening" : status,
     characterName: truncateUtf8(characterName || "CharaDock", 48),
     modeLabel: workMode ? "WORK" : live ? "LIVE" : "CHAT",
     connected: true,
@@ -85,7 +90,7 @@ function buildRlcd42Scene({
         ? text("聞いています…", "Listening…") : text("音声を認識しています…", "Recognizing speech…")), 384)
       : scene === "conversation" ? visibleCaption : "",
     activity: truncateUtf8(activityOverride || activity, 384),
-    nextAction: status === "approval" ? text("許可または却下を選択", "Approve or decline") : "",
+    nextAction: manualStep && !manualVoiceAvailable ? text("PC・Linkで再開または中止", "Resume or stop on PC or Link") : manualStep ? text("「続けて」で再開・「中止」で終了", "Say continue or stop") : status === "approval" ? text("許可または却下を選択", "Approve or decline") : "",
     // Reuse the existing bounded footer text channel. Never overwrite speech,
     // approval, or work status, and never open the conversation panel for music.
     footer: scene === "home" && ["idle", "completed"].includes(status)

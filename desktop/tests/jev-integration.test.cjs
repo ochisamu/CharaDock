@@ -7,6 +7,7 @@ const source = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8");
 function conversation({ enabled = true, action = "next", ok = true } = {}) {
   const calls = [];
   const context = {
+    retainedControlSession: null,
     stackchanVoiceMotion: require("../lib/stackchan-voice-motion.cjs").stackchanVoiceMotion,
     process: { platform: "win32" }, preferences: { data: { backend: "openai" } },
     jevEnabled: () => enabled, classifyJevMedia: async text => { calls.push(["classify", text]); return action; },
@@ -14,7 +15,7 @@ function conversation({ enabled = true, action = "next", ok = true } = {}) {
     randomBytes: () => ({ toString: () => "unique-test-id" }), mainText: ja => ja,
     rememberConversationTurn: (a, b) => calls.push(["history", a, b]), remoteLastDisplayText: "",
     publishRemoteState() {}, requestJevExpression() {}, speechExpression: () => ({}), activeCharacter: () => ({ id: "test" }),
-    revokeBrowserAuthorization() {}, revokeComputerAuthorization() {},
+    revokeControlAuthorization() {},
     sendChatMessage: async () => { calls.push(["fallback"]); return { text: "normal" }; },
   };
   const start = source.indexOf("async function handleMascotConversation(");

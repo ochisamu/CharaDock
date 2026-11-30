@@ -1743,8 +1743,8 @@
 
   function workStatusLabel(status) {
     const labels = state?.language === "en"
-      ? { running: "Running", stopping: "Stopping", completed: "Completed", interrupted: "Stopped", failed: "Error" }
-      : { running: "作業中", stopping: "中断中", completed: "完了", interrupted: "中断", failed: "エラー" };
+      ? { "needs-input": "Waiting for you", running: "Running", stopping: "Stopping", completed: "Completed", interrupted: "Stopped", failed: "Error" }
+      : { "needs-input": "操作待ち", running: "作業中", stopping: "中断中", completed: "完了", interrupted: "中断", failed: "エラー" };
     return labels[status] || status;
   }
 
@@ -2125,6 +2125,25 @@
       actions.appendChild(group);
     }
     container.appendChild(actions);
+  }
+
+  let commandClock;
+  function renderControlCommands(jobs = []) {
+    const job = jobs.findLast(j => !j.endedAt) || jobs.at(-1);
+    const box = $("#controlCommand");
+    clearInterval(commandClock);
+    box.hidden = !job;
+    box.querySelector("pre").textContent = job?.output || "";
+    if (!job) return;
+    const update = () => {
+      const seconds = Math.max(0, Math.floor(((job.endedAt || Date.now()) - job.startedAt) / 1000));
+      const label = !job.endedAt ? localized("コマンド実行中", "Command running")
+        : job.status === "interrupted" ? localized("コマンド中断", "Command interrupted")
+        : job.status === "failed" || job.exitCode ? localized("コマンド失敗", "Command failed") : localized("コマンド終了", "Command finished");
+      box.querySelector("summary").textContent = label + " · " + seconds + localized("秒", "s") + (job.exitCode == null ? "" : " · exit " + job.exitCode);
+    };
+    update();
+    if (!job.endedAt) commandClock = setInterval(update, 1000);
   }
 
   function renderWorkHistory(payload = workHistoryState) {
@@ -4026,8 +4045,8 @@
     $("#stackchanQuickCameraLabel").textContent = localized("カメラ", "Camera");
     const privacyMuted = rlcd.privacyMuted === true;
     const privacyStatus = $("#stackchanPrivacyStatus");
-    privacyStatus.hidden = !stackchan;
-    privacyStatus.textContent = privacyMuted
+    privacyStatus.hidden = !stackchan && !privacyMuted;
+    privacyStatus.textContent = !stackchan ? localized("本体は会議ミュート中です。解除するにはBOOTを1回短押ししてください。", "The device is meeting-muted. Briefly press BOOT on the device to unmute.") : privacyMuted
       ? localized("一括オフ中。画面右上の鍵を長押しすると解除します。", "All off. Hold the lock on the device screen to restore access.")
       : localized("本体の画面右上の鍵を長押しすると、3つをまとめてオフにできます。", "Hold the lock on the device screen to switch all three off.");
     $("#rlcd42MicrophoneToggle").disabled = privacyMuted;
@@ -4374,6 +4393,7 @@
       renderedConversationCharacterId = state.characterId;
       renderConversationHistory(state.conversationHistory);
     }
+    renderControlCommands(state.commandJobs);
     workHistoryState = state.workHistory && Array.isArray(state.workHistory.runs) ? state.workHistory : workHistoryState;
     $("#interactionModeBadge").textContent = state.companionEnabled ? "Companion" : state.interactionMode === "work" ? "Work" : "Chat";
     renderCharacterWorkspace();
@@ -4404,6 +4424,20 @@
     $("#codexWorkNetworkAccessToggle").checked = state.workNetworkAccess === true;
     $("#codexWorkNetworkAccessToggle").disabled = Boolean(chatBusy || workHistoryState.activeWorkRunId || realtimePeerConnection || realtimeStarting);
     $("#languageSelect").value = state.language || "ja";
+    $("#controlShellEnabledToggle").checked = state.controlShellEnabled === true;
+    $("#controlShellEnabledToggle").disabled = !state.computerBrowserControlEnabled;
+    $("#agentDesktopEnabledToggle").checked = state.agentDesktopEnabled !== false;
+    $("#agentDesktopEnabledToggle").disabled = !state.computerBrowserControlEnabled;
+    $("#chatChooseControlWindow").hidden = !state.computerBrowserControlEnabled || state.agentDesktopEnabled === false;
+    $("#personalTabsToggle").checked = state.personalTabsEnabled === true;
+    $("#personalTabSetup").disabled = !state.personalTabsEnabled || !state.computerBrowserControlEnabled;
+    if (document.activeElement !== $("#controlWindowsApps")) $("#controlWindowsApps").value = state.controlWindowsApps || "";
+    if (document.activeElement !== $("#controlBrowserHosts")) $("#controlBrowserHosts").value = state.controlBrowserHosts || "";
+    $("#rememberControlBrowserToggle").checked = state.rememberControlBrowser === true;
+    $("#rememberControlBrowserToggle").disabled = !state.computerBrowserControlEnabled;
+    $("#agentBrowserEnabledToggle").checked = state.agentBrowserEnabled === true;
+    $("#agentBrowserEnabledToggle").disabled = preparingAgentBrowser || !state.computerBrowserControlEnabled;
+    $("#computerBrowserControlEnabledToggle").checked = state.computerBrowserControlEnabled === true;
     $("#alwaysOnTopToggle").checked = Boolean(state.alwaysOnTop);
     const pointerMode = state.mascotPointerMode || (state.clickThrough ? "click-through" : "interactive");
     const pointerModeInput = $(`input[name="mascotPointerMode"][value="${pointerMode}"]`);
@@ -4553,6 +4587,8 @@
     setStatus($("#connectionStatus"), localized("ログインを再開してください。", "Start sign-in again."), true);
   }
 
+  let preparingAgentBrowser = false;
+
   async function saveSettings() {
     state = await api.saveSettings({
       language: $("#languageSelect").value,
@@ -4563,6 +4599,14 @@
       codexWorkModel: $("#codexWorkModelInput").value.trim(),
       codexWorkReasoningEffort: $("#codexWorkReasoningEffortSelect").value,
       workNetworkAccess: $("#codexWorkNetworkAccessToggle").checked,
+      controlShellEnabled: $("#controlShellEnabledToggle").checked,
+      agentDesktopEnabled: $("#agentDesktopEnabledToggle").checked,
+      personalTabsEnabled: $("#personalTabsToggle").checked,
+      controlWindowsApps: $("#controlWindowsApps").value,
+      controlBrowserHosts: $("#controlBrowserHosts").value,
+      rememberControlBrowser: $("#rememberControlBrowserToggle").checked,
+      agentBrowserEnabled: $("#agentBrowserEnabledToggle").checked,
+      computerBrowserControlEnabled: $("#computerBrowserControlEnabledToggle").checked,
       alwaysOnTop: $("#alwaysOnTopToggle").checked,
       mascotPointerMode: $('input[name="mascotPointerMode"]:checked')?.value || "interactive",
       mouseFollow: $("#mouseFollowToggle").checked,
@@ -5417,6 +5461,14 @@
     });
   }
 
+  let selectedControlWindow = null;
+  function setControlWindow(item) {
+    selectedControlWindow = item;
+    const button = $("#chatWindowSelection");
+    button.hidden = !item;
+    button.textContent = item ? item.label + " ×" : "";
+    button.title = localized("対象を外す", "Remove target");
+  }
   function sendChat() {
     // DOM event arguments never represent a saved follow-up payload.
     return sendChatPayload();
@@ -5434,7 +5486,7 @@
       if (queuedFollowUp) restoreChatFollowUp(queuedFollowUp);
       return;
     }
-    const shouldAutoStartLive = !realtimePeerConnection
+    const shouldAutoStartLive = !selectedControlWindow && !realtimePeerConnection
       && state?.backend === "codex"
       && state?.speechInputProvider === "realtime"
       && state?.realtimeAutoStartOnText !== false;
@@ -5586,7 +5638,10 @@
     setStatus($("#chatStatus"), "応答を待っています…");
     let autoFollowUpAccepted = false;
     try {
+      const windowToken = selectedControlWindow?.token;
+      if (windowToken) setControlWindow(null);
       const result = await api.sendChat({
+        windowToken,
         message,
         attachmentPaths: attachments.map((item) => item.path),
         selectedSkillIds,
@@ -5597,6 +5652,15 @@
         setStatus($("#chatStatus"), result.mode === "work"
           ? localized("追加の指示を同じ作業へ反映しています…", "Applying the follow-up to the current Work…")
           : localized("追加の指示を同じ会話へ反映しています…", "Applying the follow-up to the current conversation…"));
+        return;
+      }
+      if (result?.permissionRequest) {
+        if (result.permissionRequest.type === "handoff") {
+          setStatus($("#chatStatus"), result.permissionRequest.title + " · " + result.permissionRequest.question, true);
+          return;
+        }
+        appendMessage("assistant", result.text);
+        setStatus($("#chatStatus"), localized("確認待ち · 許可するか、やめるかを入力してください。", "Awaiting approval · Reply to allow or cancel."));
         return;
       }
       const resultMode = result?.mode === "work" ? "work" : "chat";
@@ -5795,6 +5859,7 @@
         realtimeAssistantMessage = [...$("#chatLog").querySelectorAll(".message.is-assistant")].at(-1) || null;
       }
     });
+    api.onControlCommands?.(jobs => { if (state) state.commandJobs = jobs; renderControlCommands(jobs); });
     api.onWorkHistory?.((payload) => {
       workHistoryState = payload && Array.isArray(payload.runs) ? payload : { activeWorkRunId: null, runs: [] };
       if (state) state.workHistory = workHistoryState;
@@ -6259,6 +6324,13 @@
       if (!event.target.closest(".settings-search")) closeSettingsSearch();
       if (!event.target.closest("#chatAddPopover, #chatAddButton")) closeChatAddPopover();
     });
+    $("#chatChooseControlWindow").onclick = async () => {
+      try {
+        const item = await api.chooseControlWindow();
+        if (item) { setControlWindow(item); closeChatAddPopover(); $("#chatInput").focus(); }
+      } catch (error) { setStatus($("#chatStatus"), error.message, true); }
+    };
+    $("#chatWindowSelection").onclick = () => setControlWindow(null);
     $("#chatForm").addEventListener("submit", (event) => { event.preventDefault(); sendChat(); });
     $("#addMcpServerButton").addEventListener("click", () => openMcpServerDialog());
     $("#closeMcpServerDialogButton").addEventListener("click", () => closeMcpServerDialog());
@@ -6584,7 +6656,47 @@
         await refreshLiveAccount();
       } catch (error) { syncUi(); setStatus($("#connectionStatus"), error.message, true); }
     }));
-    ["#languageSelect", "#alwaysOnTopToggle", "#launchAtLoginToggle", "#ttsToggle", "#englishPronunciationToggle", "#positionLockedToggle", "#edgeSnapToggle"]
+    $("#agentBrowserEnabledToggle").addEventListener("change", async (event) => {
+      const checkbox = event.currentTarget;
+      const status = $("#agentBrowserSetupStatus");
+      try {
+        if (checkbox.checked) {
+          preparingAgentBrowser = true;
+          checkbox.checked = false;
+          checkbox.disabled = true;
+          setStatus(status, localized("専用ブラウザーを準備しています…", "Preparing the dedicated browser…"));
+          await api.prepareAgentBrowser();
+          checkbox.checked = $("#computerBrowserControlEnabledToggle").checked;
+        }
+        await saveSettings();
+        setStatus(status, "");
+      } catch (error) {
+        checkbox.checked = Boolean(state.agentBrowserEnabled);
+        setStatus(status, error.message, true);
+      } finally {
+        preparingAgentBrowser = false;
+        checkbox.disabled = !state.computerBrowserControlEnabled;
+      }
+    });
+    $("#chooseAllowedWindowsApps").addEventListener("click", async () => {
+      try {
+        const selected = await api.chooseAllowedWindowsApps();
+        if (!selected.length) return;
+        const field = $("#controlWindowsApps");
+        const names = field.value.split(",").map(name => name.trim().toLowerCase()).filter(Boolean);
+        field.value = [...new Set([...names, ...selected])].join(", ");
+        await saveSettings();
+      } catch (error) { setStatus($("#agentBrowserSetupStatus"), error.message, true); }
+    });
+    $("#personalTabSetup").addEventListener("click", async () => {
+      const status = $("#agentBrowserSetupStatus");
+      try {
+        if ($("#controlBrowserHosts").value !== (state.controlBrowserHosts || "")) await saveSettings();
+        await api.personalTabExtension();
+        setStatus(status, localized("Chromeでこのフォルダーを読み込んでください。読み込み済みの場合は拡張を再読み込みしてください。", "Load this folder in Chrome, or reload the extension if it is already installed."));
+      } catch (error) { setStatus(status, error.message, true); }
+    });
+    ["#languageSelect", "#personalTabsToggle", "#controlWindowsApps", "#controlBrowserHosts", "#rememberControlBrowserToggle", "#controlShellEnabledToggle", "#agentDesktopEnabledToggle", "#computerBrowserControlEnabledToggle", "#alwaysOnTopToggle", "#launchAtLoginToggle", "#ttsToggle", "#englishPronunciationToggle", "#positionLockedToggle", "#edgeSnapToggle"]
       .forEach((selector) => $(selector).addEventListener("change", saveSettings));
     ["#updateChecksToggle", "#updateChannelSelect"].forEach((selector) => $(selector).addEventListener("change", () => {
       saveSettings().catch((error) => {

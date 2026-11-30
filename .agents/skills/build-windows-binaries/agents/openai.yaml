@@ -1,4 +1,4 @@
 interface:
   display_name: "Build Windows Binaries"
-  short_description: "Build Electron installer and portable binaries from WSL"
-  default_prompt: "Use $build-windows-binaries to build and verify the Windows installer and portable executable."
+  short_description: "Build Windows packages and update CharaDock on Microsoft Store"
+  default_prompt: "Use $build-windows-binaries to prepare the CharaDock Windows release and follow the Microsoft Store submission workflow."

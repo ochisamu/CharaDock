@@ -75,6 +75,7 @@ test("remote server requires pairing, same-origin CSRF, and strips token from th
       sendMessage: (payload) => { messages.push(payload); return { ok: true }; },
       pet: (payload) => { pets.push(payload); return { text: "Hello!", emotion: "happy" }; },
       setSettings: (payload) => { settings.push(payload); return { character: { name: "Towa" } }; },
+      manualBrowser: (body, owner) => ({ frame: "unit", action: body.action, paired: Boolean(owner) }),
       resolveApproval: (payload) => { approvals.push(payload); return { ok: true }; },
       secureHandoff: () => { secureHandoffs += 1; return { url: "https://charadock.example.ts.net/#token=secure" }; },
       startLive: (payload) => { liveStarts.push(payload); return { accepted: true }; },
@@ -122,6 +123,13 @@ test("remote server requires pairing, same-origin CSRF, and strips token from th
     method: "POST", headers: { "Content-Type": "application/json", Origin: origin, Cookie: cookie }, body: JSON.stringify({ message: "hello" }),
   });
   assert.equal(missingCsrf.status, 403);
+
+  const manualHeaders = { "Content-Type": "application/json", Origin: origin, Cookie: cookie, "X-CharaDock-CSRF": payload.csrfToken };
+  const view = headers => fetch(origin + "/api/manual-browser", { method: "POST", headers, body: JSON.stringify({ id: "paused", action: "view" }) });
+  assert.equal((await view({ ...manualHeaders, Cookie: "" })).status, 401);
+  assert.equal((await view({ ...manualHeaders, "X-CharaDock-CSRF": "old" })).status, 403);
+  assert.equal((await view({ ...manualHeaders, Origin: "https://other.test" })).status, 403);
+  assert.deepEqual(await (await view(manualHeaders)).json(), { frame: "unit", action: "view", paired: true });
 
   const sent = await fetch(`${origin}/api/message`, {
     method: "POST",
@@ -346,8 +354,8 @@ test("the packaged phone surface keeps camera disabled and permits microphone on
   assert.match(script, /ttsModel: \{ key: field\.key, value:/);
   assert.match(script, /setSettingsStatus\(text\("保存中…", "Saving…"\), "saving"\)/);
   assert.match(script, /setSettingsStatus\(text\("保存しました", "Saved"\), "success"\)/);
-  assert.match(script, /request\("\/api\/approval"/);
-  assert.match(script, /pendingRemoteFollowUp/);
+  assert.match(script, /"\/api\/control-handoff" : "\/api\/approval"/);
+  assert.match(script, /turnId: appState\?\.followUpTarget\?\.id/);
   assert.match(script, /showRemoteNotification/);
   assert.match(script, /navigator\.wakeLock\.request\("screen"\)/);
   assert.match(script, /request\("\/api\/secure-handoff"/);

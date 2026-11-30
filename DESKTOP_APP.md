@@ -126,16 +126,16 @@ LiveではCodexの音声接続を維持したまま、聞き取り途中の意�
   autonomous gaze changes form the idle loop.
 - Cursor following is active only while the pointer is over the mascot; follow
   speed, breathing, body lean/bounce, and hair motion are saved per character.
-- Screen-share and browser permission prompts are read aloud when speech is
+- One-off screen-share permission prompts are read aloud when speech is
   enabled; while VAD is active, saying `いいよ` or `やめて` approves or declines.
 - Screen and computer snapshots temporarily exclude the mascot through native
   capture protection without hiding its window, avoiding visible flicker.
 - Approved browser turns disable built-in web search and require the visible
   dedicated browser. In addition to reading and navigation, it exposes bounded
   referenced clicks, safe text entry, option selection, keys, and scrolling.
-- A separately consented Windows-computer turn can inspect the active display
+- A Windows control turn enabled in App settings can inspect the active display
   and perform bounded foreground clicks, Unicode typing, hotkeys, and scrolling.
-  It is limited to 30 operations, remains interruptible, and must hand sensitive,
+  Tasks continue while new results are observed and pause after 40 calls without a new observation or 600 total calls. Users can also take over from the desktop indicator or Link. The agent must hand sensitive,
   destructive, representational, financial, installation, and security actions
   back to the user.
 - The hooded character clips its hair layer to the hood opening; other custom

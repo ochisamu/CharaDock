@@ -54,7 +54,7 @@ function routingHarness(overrides = {}) {
     macComputerSkillClient: null, computerCodexClient: null,
     browserCodexClient: null, workCodexClient: null, codexClient: null,
     openAIClient: null,
-    activeWorkRunId: null, activeRealtimeStarting: false,
+    retainedControlSession: null, activeControlSession: null, activeWorkRunId: null, activeRealtimeStarting: false,
     activeRealtimeTarget: "", remoteRealtimeStartReservation: "",
     currentRealtimeClient: () => null,
     turnCoordinator: { snapshot: () => ({ status: "complete" }) },
@@ -113,6 +113,7 @@ function speechHarness(overrides = {}) {
     startStreamingSpeechSession: async () => ({}),
     stopRlcd42Speech: async () => {},
     finishStreamingSpeechSession: async () => ({ text: "こんにちは" }),
+    retainedControlSession: null, handoffReply: require("../lib/control-handoff.cjs").handoffReply,
     jevAddressGate: { check: async () => ({ accepted: true, reason: "bypass" }) },
     handleMascotConversation: async () => ({ text: "返事です" }),
     diagnosticLog: null, setTimeout, clearTimeout, rlcd42SpeechActive: false,
@@ -120,7 +121,7 @@ function speechHarness(overrides = {}) {
     ...overrides,
   });
   wireCharacterDevices(ctx, main);
-  vm.runInContext(main.slice(main.indexOf("async function setEsp32VoiceState("), main.indexOf("async function esp32PcmChunk("))
+  vm.runInContext(main.slice(main.indexOf("function sendEsp32Transcript("), main.indexOf("async function esp32PcmChunk("))
     + main.slice(main.indexOf("function cancelStackchanLiveReplyWait("), main.indexOf("async function esp32Interrupt(")), ctx);
   return { ctx, gateway, states, cancelled, spoken };
 }
@@ -161,6 +162,24 @@ test("StackChan and RLCD take turns without stealing the microphone or reply", a
   await start(rlcd);
   await end(rlcd);
   assert.deepEqual(outputs, [stackchan, rlcd]);
+});
+
+test("an explicit voice reply to a pending handoff survives the ambient address filter", async () => {
+  const requests = [];
+  let classifierCalls = 0;
+  const { ctx } = speechHarness({
+    retainedControlSession: { handoffReady: true },
+    finishStreamingSpeechSession: async () => ({ text: "続けて。" }),
+    jevAddressGate: { check: async () => { classifierCalls++; return { accepted:false }; } },
+    handleMascotConversation: async message => { requests.push(message); return { text: "再開しました" }; },
+  });
+  for (const pending of [true, false]) {
+    ctx.retainedControlSession.handoffReady = pending;
+    await ctx.esp32PttStart("rlcd42", { handsfree:true });
+    await ctx.esp32PttEnd("rlcd42");
+  }
+  assert.deepEqual(requests, ["続けて。"]);
+  assert.equal(classifierCalls, 1);
 });
 
 test("hands-free address detection receives the individual display profile", async () => {

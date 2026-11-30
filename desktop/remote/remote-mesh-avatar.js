@@ -28,10 +28,16 @@
       await loading;resume();
     }
     return {sync,expression:controller.expression,command:input=>controller.command?.(input),snapshot:()=>controller.snapshot?.(),visibility:resume,
-      audio(stage, rms, shape = '') {
+      audio(stage, rms, shape = '', envelope = .5) {
         vowel = shape;
         level = Math.max(0, Math.min(1, Number(rms) || 0));
-        mouth = descriptorKey === 'keshinAvatar' ? Math.min(1, Math.max(0, (level-.005)*11)) : ({closed:0, half:.5, open:1})[stage] ?? 0;
+        if (descriptorKey === 'keshinAvatar') {
+          // Limit adaptive gain on quiet recordings using the original PCM level.
+          level = Math.min(envelope, Math.max(0, level - .005) * 7.6);
+          mouth = 0;
+        } else {
+          mouth = ({closed:0, half:.5, open:1})[stage] ?? 0;
+        }
       },
       blink(value){blink=Boolean(value);},dispose(){stop();controller.dispose();expose(false);},status:controller.status};
   }

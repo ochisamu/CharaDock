@@ -135,6 +135,9 @@ function appServerArgs(webSearchMode = "", sandbox = "", networkAccess = false, 
 function childProcessEnvironment(command, environment = {}, baseEnvironment = process.env) {
   const extra = environment && typeof environment === "object" && !Array.isArray(environment) ? environment : {};
   const merged = { ...baseEnvironment, ...extra };
+  // CharaDock launches its own app-server. A parent Codex Desktop registration
+  // points the Windows shell runner at the parent app's packaged identity.
+  delete merged.CODEX_WINDOWS_REGISTERED_CORE;
   if (!/(?:^|[\\/])wsl(?:\.exe)?$/i.test(String(command || ""))) return merged;
   const forwarded = String(merged.WSLENV || "").split(":").filter(Boolean);
   const forwardedNames = new Set(forwarded.map((entry) => entry.split("/")[0].toUpperCase()));
@@ -199,6 +202,7 @@ class CodexAppServerClient {
     workspaceRoots = [],
     networkAccess = false,
     rejectInteractiveRequests = false,
+    persistThread = false,
     environment = {},
     mcpServers = [],
     mcpSignature = "",
@@ -210,6 +214,7 @@ class CodexAppServerClient {
     this.configOverrides = Array.isArray(configOverrides) ? [...configOverrides] : [];
     this.accessTokenProvider = accessTokenProvider;
     this.authMode = authMode;
+    this.persistThread = persistThread;
     this.authPreparation = null;
     this.resumeThreadId = null;
     this.pathMapper = typeof pathMapper === "function" ? pathMapper : (value) => value;
@@ -592,6 +597,14 @@ class CodexAppServerClient {
         collector.reject(error);
       }
     }
+    if (eventCollector?.commands && message.params?.item?.type === "commandExecution") {
+      const id = message.params.item.id;
+      if (id && message.method === "item/started") eventCollector.commands.add(id);
+      if (id && message.method === "item/completed") {
+        eventCollector.commands.delete(id);
+        eventCollector.timer.refresh();
+      }
+    }
     observe(eventCollector?.onEvent, message);
   }
 
@@ -662,7 +675,7 @@ class CodexAppServerClient {
       cwd: this.cwd,
       approvalPolicy: this.approvalPolicy,
       personality: this.personality,
-      ephemeral: !this.accessTokenProvider,
+      ephemeral: !this.persistThread && !this.accessTokenProvider,
       serviceName: this.serviceName,
       developerInstructions: [this.developerInstructions, this.persona].filter(Boolean).join("\n\n"),
     };
@@ -676,19 +689,27 @@ class CodexAppServerClient {
     if (this.resumeThreadId) {
       const resumeId = this.resumeThreadId;
       const { ephemeral: _ephemeral, serviceName: _serviceName, ...resumeParams } = params;
-      result = await withSignal(this.request("thread/resume", { ...resumeParams, threadId: resumeId }, 60_000), signal);
-      if (result?.thread?.id !== resumeId) throw new Error("ChatGPT conversation could not be resumed");
+      try {
+        result = await withSignal(this.request("thread/resume", { ...resumeParams, threadId: resumeId }, 60_000), signal);
+        if (result?.thread?.id !== resumeId) throw new Error("ChatGPT conversation could not be resumed");
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!this.persistThread || version !== this.threadVersion || !/no rollout found|thread (?:not found|does not exist)|unknown thread/i.test(error.message)) throw error;
+        // Only a missing task thread falls back. The caller supplies its verified
+        // receipts and original goal before allowing any further actions.
+      }
       this.resumeThreadId = null;
-    } else {
-    try {
-      result = await withSignal(this.request("thread/start", params, 60_000), signal);
-    } catch (error) {
-      signal.throwIfAborted();
-      if (!permissionProfile || version !== this.threadVersion) throw error;
-      delete params.permissions;
-      params.sandbox = this.sandbox;
-      result = await withSignal(this.request("thread/start", params, 60_000), signal);
     }
+    if (!result) {
+      try {
+        result = await withSignal(this.request("thread/start", params, 60_000), signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!permissionProfile || version !== this.threadVersion) throw error;
+        delete params.permissions;
+        params.sandbox = this.sandbox;
+        result = await withSignal(this.request("thread/start", params, 60_000), signal);
+      }
     }
     signal.throwIfAborted();
     if (version !== this.threadVersion) throw new Error("Codex thread configuration changed during startup");
@@ -1053,7 +1074,7 @@ class CodexAppServerClient {
     return true;
   }
 
-  sendMessage(message, { onDelta, onEvent, localImagePath = "", localImagePaths = [], localAudioPath = "", skillItems = null, outputSchema = null, timeoutMs = 180_000, requireMcpReady = false, waitForOptionalMcp = true, reasoningEffort = undefined } = {}) {
+  sendMessage(message, { onDelta, onEvent, onTurnStarted, localImagePath = "", localImagePaths = [], localAudioPath = "", skillItems = null, outputSchema = null, timeoutMs = 180_000, requireMcpReady = false, waitForOptionalMcp = true, reasoningEffort = undefined, waitForCommands = false } = {}) {
     const signal = this.conversationController.signal;
     const run = async () => {
       signal.throwIfAborted();
@@ -1119,8 +1140,11 @@ class CodexAppServerClient {
         this.activeTurnId = turnId;
         this.activeTurnSource = "message";
         this.activeTurnThreadId = threadId;
+        observe(onTurnStarted, turnId);
         const completion = new Promise((resolve, reject) => {
+          const commands = waitForCommands ? new Set() : null;
           const timer = setTimeout(() => {
+            if (commands?.size) { timer.refresh(); return; }
             this.failTurn(turnId, new Error("Codexの応答がタイムアウトしました。"));
           }, Math.max(30_000, Number(timeoutMs) || 180_000));
           this.turnCollectors.set(turnId, {
@@ -1130,7 +1154,7 @@ class CodexAppServerClient {
             activeAgentMessagePhase: "",
             resolve,
             reject,
-            timer,
+            timer, commands,
             onDelta,
             onEvent,
             threadId,

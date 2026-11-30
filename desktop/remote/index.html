@@ -30,14 +30,26 @@
           <div><input id="pairingCodeInput" type="text" inputmode="text" autocomplete="one-time-code" maxlength="12" placeholder="8桁のコード" /><button type="submit">接続</button></div>
         </form>
         <button id="retryPairButton" class="primary-button" type="button" hidden>もう一度接続</button>
-        <small>信頼できる自宅・社内Wi-Fiでのみ使用してください。マイクと画面撮影・ブラウザ・PC操作への承認は、Tailscale HTTPS接続時だけ利用できます。</small>
+        <small>信頼できる自宅・社内Wi-Fiでのみ使用してください。マイク、画面共有の承認、許可済みのPC・ブラウザー操作にはTailscale HTTPS接続が必要です。</small>
       </div>
     </section>
 
     <section id="companionView" class="companion-view" hidden>
-      <section id="approvalCard" class="approval-card" aria-labelledby="approvalTitle" hidden>
+      <button id="takeoverButton" class="secondary-button" type="button" hidden>自分で操作</button>
+      <details id="commandProgress" hidden><summary id="commandSummary"></summary><select id="commandChoice" aria-label="コマンド履歴" hidden></select><pre id="commandOutput"></pre></details>
+      <section id="approvalCard" class="approval-card" aria-live="polite" aria-labelledby="approvalTitle" hidden>
         <div class="approval-card-heading"><span id="approvalTypeIcon" aria-hidden="true">!</span><div><small id="approvalScope"></small><h2 id="approvalTitle">操作の確認</h2></div><time id="approvalCountdown"></time></div>
         <p id="approvalQuestion" class="approval-question"></p>
+        <div id="manualBrowser" hidden>
+          <button id="manualRefresh" type="button">操作画面を表示</button>
+          <div id="manualControls" hidden>
+            <div class="manual-toolbar"><strong id="manualHost"></strong><button id="manualZoom" type="button" aria-pressed="false">拡大</button></div>
+            <div id="manualViewport"><img id="manualImage" alt="引き継ぎ中の操作画面" /></div>
+            <div><input id="manualText" type="password" autocomplete="off" placeholder="選択した欄に入力" /><button id="manualInsert" type="button">入力</button></div>
+            <div id="manualKeys"><button type="button" data-key="Tab">次の欄</button><button type="button" data-key="Enter">確定</button><button type="button" data-key="Escape">閉じる</button><button type="button" data-key="Backspace">1字削除</button><button type="button" data-key="PageUp">上へ</button><button type="button" data-key="PageDown">下へ</button></div>
+          </div>
+          <small id="manualStatus" role="status"></small>
+        </div>
         <p id="approvalDetail" class="approval-detail"></p>
         <p id="approvalSecurityHint" class="approval-security-hint"></p>
         <div class="approval-actions"><button id="denyApprovalButton" type="button">拒否</button><button id="approveApprovalButton" type="button">今回だけ許可</button></div>
@@ -81,10 +93,13 @@
           <button id="settingsButton" class="round-button" type="button" aria-label="リモート設定" title="リモート設定"><span class="remote-icon remote-icon-settings" aria-hidden="true"></span></button>
         </div>
         <form id="messageForm" class="composer">
+          <button id="attachButton" type="button" class="round-button" aria-label="ファイルを添付">＋</button>
+          <input id="messageFiles" type="file" accept=".pdf,.csv,.tsv,.txt,.json,.xlsx,.docx,.pptx,.png,.jpg,.jpeg,.webp" multiple hidden>
           <textarea id="messageInput" rows="1" maxlength="12000" placeholder="メッセージを入力" enterkeyhint="send"></textarea>
           <button id="sendButton" class="send-button" type="submit" aria-label="送信"><span class="remote-icon remote-icon-send" aria-hidden="true"></span></button>
           <button id="interruptButton" class="interrupt-button" type="button" aria-label="中断" hidden><span class="remote-icon remote-icon-stop" aria-hidden="true"></span></button>
         </form>
+        <button id="clearFiles" type="button" hidden></button>
         <p id="composerHint" class="composer-hint">ローカルLAN内だけで接続</p>
       </section>
       <audio id="remoteLiveAudio" autoplay playsinline></audio>
@@ -135,7 +150,7 @@
         <div class="remote-model-heading"><span id="remoteAppSettingsTitle">この端末のアプリ設定</span><small>端末内に保存</small></div>
         <button id="installAppButton" class="install-app-button" type="button" hidden>ホーム画面に追加</button>
         <p id="installAppHint" class="settings-hint"></p>
-        <label class="settings-toggle"><span><strong>完了・承認待ちを通知</strong><small>CharaDock Linkを開いている間、画面外でも通知します</small></span><input id="notificationToggle" type="checkbox" /></label>
+        <label class="settings-toggle"><span><strong>完了・確認待ちを通知</strong><small id="notificationHint">対応端末ではLinkを閉じた後も通知します</small></span><input id="notificationToggle" type="checkbox" /></label>
         <label class="settings-toggle"><span><strong>Work・Live中は画面を点灯</strong><small>HTTPS接続かつ画面表示中にスリープを防ぎます</small></span><input id="wakeLockToggle" type="checkbox" /></label>
       </section>
       <p id="voiceRouteHint" class="settings-hint"></p>

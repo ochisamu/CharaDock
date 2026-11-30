@@ -14,6 +14,26 @@
 // Adapted for CharaDock from the MIT-licensed Keshin2D renderer (see LICENSE).
 import { setupKeyShapes } from './keyshape.js';
 
+// Desktop and Link supply the same adaptive playback envelope (0 to 0.5).
+export function createSpeechMouth() {
+  let vowel = '', candidate = '', since = 0;
+  return function sample(level, detected, now) {
+    const opening = Math.min(.62, Math.max(0, level - .018) * 1.28);
+    const next = ['a', 'i', 'u', 'e', 'o'].includes(detected) ? detected : '';
+    if (opening === 0) {
+      vowel = candidate = '';
+    } else {
+      if (candidate !== next) {
+        candidate = next;
+        since = now;
+      }
+      // Keep the last articulation across brief unvoiced consonants.
+      if (!vowel || now - since >= (next ? 55 : 80)) vowel = next;
+    }
+    return {opening, vowel};
+  };
+}
+
 export async function createPlayer(view, modelDirectory, signal) {
 const q = new URLSearchParams();
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -2256,7 +2276,8 @@ function render(time, dt) {
 
 const P_OF = Object.fromEntries(PARAMS.map(p => [p.key, p]));
 let last = performance.now();
-let speechVowel = '', candidateVowel = '', candidateSince = 0, speechOwnsMouth = false;
+const sampleMouth = createSpeechMouth();
+let speechVowel = '', speechOwnsMouth = false;
 let spokenExpression = null, lastSpeech = -Infinity;
 let nextLook = 0, idleX = 0, idleY = 0, headX = 0, headY = 0;
 const vowels = ['a','i','u','e','o'];
@@ -2296,19 +2317,18 @@ function draw(input, expression, intensity = 1) {
   if (idle) {
     if (expression === '思案' || expression === '困り') target.roll += 5 * intensity;
     if (expression === '驚き') target.pitch += 5 * intensity;
-    if (expression === '笑顔') target.pitch += (input.mouth || 0) * 2.5 * intensity;
   }
   target.eyeR = target.eyeL = input.blink ? 0 : 1;
-  const opening = clamp(input.mouth || 0, 0, 1);
+  const speech = sampleMouth(input.level || 0, input.vowel, time);
   if (spokenExpression !== expression) spokenExpression = null;
-  if ((input.level || 0) > .009 || (input.vowel && opening > .02)) {
+  if (speech.opening > 0) {
     lastSpeech = time;
     spokenExpression = expression;
   }
   speechOwnsMouth = time - lastSpeech < 180 || spokenExpression === expression;
-  const detected = opening > .035 && vowels.includes(input.vowel) ? input.vowel : '';
-  if (detected !== candidateVowel) { candidateVowel = detected; candidateSince = time; }
-  if (!detected || !speechVowel || time-candidateSince >= 35) speechVowel = detected;
+  const opening = time - lastSpeech < 180 ? speech.opening : clamp(input.mouth || 0, 0, 1);
+  speechVowel = speech.vowel;
+  if (idle && expression === '笑顔') target.pitch += opening * 2.5 * intensity;
   const shape = shapes[speechVowel];
   target.mouthOpen = opening * (shape?.open ?? 1);
   const blend = clamp(opening * 3, 0, 1);

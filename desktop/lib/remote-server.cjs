@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const { subscription, noticeTransitions } = require("./link-push.cjs");
 
 const SESSION_COOKIE = "charadock_remote";
 const MAX_BODY_BYTES = 64 * 1024;
@@ -113,6 +114,7 @@ class RemoteCompanionServer {
     sessionMinutes = 60,
     callbacks = {},
     trustedDevices = [],
+    push,
     allowLoopbackForTests = false,
     now = () => Date.now(),
   } = {}) {
@@ -122,6 +124,8 @@ class RemoteCompanionServer {
     this.port = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : DEFAULT_PORT;
     this.sessionMinutes = Math.max(15, Math.min(480, Number(sessionMinutes) || 60));
     this.callbacks = callbacks;
+    this.push = push;
+    this.notificationState = {};
     this.allowLoopbackForTests = Boolean(allowLoopbackForTests);
     this.now = now;
     this.server = null;
@@ -135,6 +139,7 @@ class RemoteCompanionServer {
         id,
         tokenHash,
         csrf,
+        push: subscription(device.push),
         name: sanitizedDeviceName(device.name),
         address: normalizeAddress(device.address),
         pairedAt: Number(device.pairedAt) || this.now(),
@@ -254,7 +259,10 @@ class RemoteCompanionServer {
     this.sessions.clear();
     const server = this.server;
     this.server = null;
-    if (server) await new Promise((resolve) => server.close(resolve));
+    if (server) await new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
     this.callbacks.onStatus?.(this.status());
   }
 
@@ -296,7 +304,25 @@ class RemoteCompanionServer {
     this.callbacks.onTrustedDevices?.([...this.trustedDevices.values()].map((device) => ({ ...device })));
   }
 
+  notify(notice, owner) {
+    if (!this.push) return;
+    for (const device of this.trustedDevices.values()) {
+      if (owner && device.tokenHash !== owner) continue;
+      const sub = device.push;
+      if (!sub || device.expiresAt <= this.now()) continue;
+      this.push.send(sub, notice).catch(error => {
+        if ([404, 410].includes(error.statusCode) && device.push === sub) {
+          delete device.push;
+          this.persistTrustedDevices(true);
+        }
+      });
+    }
+  }
+
   publish(type, payload) {
+    if (this.push && payload && ["state", "history"].includes(type)) {
+      for (const notice of noticeTransitions(this.notificationState, type, payload)) this.notify(notice);
+    }
     const data = JSON.stringify(payload ?? null).replace(/[\u2028\u2029]/g, "");
     for (const client of this.eventClients) {
       this.writeEvent(client, `event: ${String(type || "message").replace(/[^a-z0-9:_-]/gi, "")}\ndata: ${data}\n\n`);
@@ -574,7 +600,7 @@ class RemoteCompanionServer {
       response.writeHead(200, {
         ...securityHeaders("text/javascript; charset=utf-8"),
         "Service-Worker-Allowed": "/",
-        "Content-Security-Policy": "default-src 'none'",
+        "Content-Security-Policy": "default-src 'none'; connect-src 'self'",
       });
       response.end(body);
       return;
@@ -704,20 +730,40 @@ class RemoteCompanionServer {
       if (keshin) return this.sendJson(response,200,{state:await this.callbacks.importKeshin(Buffer.concat(chunks),characterId,url.searchParams.get('name'))});
       return this.sendJson(response,200,{state:await this.callbacks.importLivliv?.(Buffer.concat(chunks),characterId)});
     }
-    if (request.method === "POST" && ["/api/livliv/settings", "/api/livliv/command", "/api/livliv/remove", "/api/appearance", "/api/message", "/api/pet", "/api/interrupt", "/api/settings", "/api/approval", "/api/secure-handoff", "/api/live/start", "/api/live/stop", "/api/live/beatrice/audio", "/api/live/beatrice/stop", "/api/streaming-speech/start", "/api/streaming-speech/append", "/api/streaming-speech/finish", "/api/streaming-speech/cancel", "/api/tts", "/api/tts/next", "/api/tts/cancel", "/api/mcp-app/bridge", "/api/disconnect"].includes(url.pathname)) {
+    if (request.method === "POST" && ["/api/livliv/settings", "/api/livliv/command", "/api/livliv/remove", "/api/appearance", "/api/message", "/api/pet", "/api/interrupt", "/api/settings", "/api/approval", "/api/takeover", "/api/push", "/api/control-handoff", "/api/manual-browser", "/api/command-output", "/api/secure-handoff", "/api/live/start", "/api/live/stop", "/api/live/beatrice/audio", "/api/live/beatrice/stop", "/api/streaming-speech/start", "/api/streaming-speech/append", "/api/streaming-speech/finish", "/api/streaming-speech/cancel", "/api/tts", "/api/tts/next", "/api/tts/cancel", "/api/mcp-app/bridge", "/api/disconnect"].includes(url.pathname)) {
       const { session, tokenHash } = this.authenticate(request, { csrf: true });
-      const body = await jsonBody(request, liveAudioRequest ? 300_000 : MAX_BODY_BYTES);
+      const withFiles = url.pathname === "/api/message" && url.searchParams.get("files") === "1";
+      if (withFiles) this.enforceRateLimit(request, "attachments", 12);
+      const body = await jsonBody(request, withFiles ? 23 * 1024 * 1024 : liveAudioRequest ? 300_000 : MAX_BODY_BYTES);
+      if (url.pathname === "/api/takeover") return this.sendJson(response, 200, await this.callbacks.takeover(body.id, tokenHash));
+      if (url.pathname === "/api/push") {
+        const device = this.trustedDevices.get(tokenHash);
+        if (!device || !this.push) throw Error("Push notifications are unavailable.");
+        if (body.action === "key") return this.sendJson(response, 200, { key: this.push.publicKey() });
+        const sub = subscription(body.subscription);
+        if (body.action !== "remove" && (body.action !== "subscribe" || !sub)) throw Error("Invalid push subscription.");
+        device.push = body.action === "remove" ? null : sub;
+        this.persistTrustedDevices(true);
+        return this.sendJson(response, 200, { ok: true });
+      }
       if (url.pathname === '/api/livliv/remove') return this.sendJson(response, 200, { state: await this.callbacks.removeVrm(body) });
       if(url.pathname==='/api/livliv/settings')return this.sendJson(response,200,{state:await this.callbacks.setLivlivControls?.(body)});
       if(url.pathname==='/api/livliv/command')return this.sendJson(response,200,await this.callbacks.livlivCommand?.(body));
       if(url.pathname==='/api/appearance')return this.sendJson(response,200,{state:await this.callbacks.selectAppearance?.(body)});
       if (url.pathname === "/api/message") {
+        if (withFiles && (body.followUp || !Array.isArray(body.attachments) || !body.attachments.length)) {
+          throw Object.assign(Error("添付は新しい依頼として送ってください。 / Send files with a new request."), { statusCode: 400 });
+        }
         const result = await this.callbacks.sendMessage?.({
           message: body.message,
           mode: body.mode,
           followUp: body.followUp === true,
+          ...(withFiles ? { attachments: body.attachments } : {}),
+          ...(typeof body.liveSessionId === "string" ? { liveSessionId: body.liveSessionId.slice(0, 200) } : {}),
+          ...(typeof body.turnId === "string" ? { turnId: body.turnId.slice(0, 200) } : {}),
+          ...(body.needsLiveTransport === true ? { needsLiveTransport: true } : {}),
           secureActionsAllowed: this.isTrustedTailscaleRequest(request),
-        });
+        }, tokenHash);
         return this.sendJson(response, 200, { ok: true, result });
       }
       if (url.pathname === "/api/pet") {
@@ -730,6 +776,17 @@ class RemoteCompanionServer {
       }
       if (url.pathname === "/api/interrupt") return this.sendJson(response, 200, await this.callbacks.interrupt?.());
       if (url.pathname === "/api/settings") return this.sendJson(response, 200, { state: await this.callbacks.setSettings?.(body) });
+      if (["/api/manual-browser", "/api/command-output"].includes(url.pathname)) {
+        if (!this.isTrustedTailscaleRequest(request) && !(isLoopbackAddress(this.clientAddress(request)) && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(request.headers.origin || ""))) {
+          throw Object.assign(Error("Use HTTPS or the local PC for browser input."), { statusCode: 403 });
+        }
+        if (url.pathname === "/api/command-output") return this.sendJson(response, 200, await this.callbacks.commandOutput(body, tokenHash));
+        if (!this.callbacks.manualBrowser) throw Object.assign(Error("No browser handoff."), { statusCode: 409 });
+        return this.sendJson(response, 200, await this.callbacks.manualBrowser(body, tokenHash));
+      }
+      if (url.pathname === "/api/control-handoff") {
+        return this.sendJson(response, 200, await this.callbacks.resolveControlHandoff?.({ id: body.id, action: body.action }, tokenHash));
+      }
       if (url.pathname === "/api/approval") {
         if (!this.isTrustedTailscaleRequest(request)) {
           throw Object.assign(new Error("Approval responses require a verified Tailscale HTTPS connection."), { statusCode: 403 });

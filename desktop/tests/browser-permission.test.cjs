@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { sessionAllowsUrl } = require("../lib/browser-permission.cjs");
+
+test("optional site scope follows SSO redirects and restricts named hosts when configured", () => {
+  const session = { allowedHost: "orders.test", allowedHosts: ["mentioned.test"], siteHosts: [] };
+  assert.ok(sessionAllowsUrl(session, "https://login.test/session"));
+  for (const url of ["file:///report", "chrome://settings/", "about:blank", "https://user:pass@login.test/"]) {
+    assert.equal(sessionAllowsUrl(session, url), false);
+  }
+  session.siteHosts = ["login.test"];
+  assert.ok(sessionAllowsUrl(session, new URL("https://login.test/session")));
+  assert.equal(sessionAllowsUrl(session, "https://orders.test"), false);
+  assert.equal(sessionAllowsUrl(session, "https://mentioned.test"), false);
+});
 
 const {
   browserConversationAction,

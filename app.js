@@ -12844,12 +12844,11 @@
     const nativeNod = controller === livlivAvatar || controller === keshinAvatar;
     const nod = listeningNodAmount();
     const isKeshin = controller === keshinAvatar;
-    const playingSpeech = isKeshin && lastVoiceRaw > .009;
-    const mouth = playingSpeech ? clamp(lastVoiceRaw * 1.45, 0, 1) :
-      Number.isInteger(obsExternalInput.forceMouth) && !(isKeshin && voiceLevel > .015) ? mouthState / 2 : mouthTargetForVoiceLevel(voiceLevel);
+    const mouth = Number.isInteger(obsExternalInput.forceMouth) ? mouthState / 2 :
+      isKeshin ? 0 : mouthTargetForVoiceLevel(voiceLevel);
     const frame = controller.draw({nod: nativeNod ? nod : 0, mouth: frozen ? 0 : mouth,
-      vowel: isKeshin && !frozen && playingSpeech ? obsExternalInput.vowel : '',
-      level: frozen ? 0 : voiceLevel, blink: !frozen && blinkClosed,
+      vowel: isKeshin && !frozen ? obsExternalInput.vowel : '',
+      level: frozen ? 0 : isKeshin ? lastVoiceRaw : voiceLevel, blink: !frozen && blinkClosed,
       gazeX: obsExternalInput.targetX / 3, gazeY: obsExternalInput.targetY / 3,
       motion: state, reduced: performanceReducedMotion.matches || frozen});
     if (!frame) return false;

@@ -101,6 +101,12 @@ test("Codex forwards MCP secret environment names into a WSL app-server without 
   assert.equal(nativeEnvironment.WSLENV, undefined);
 });
 
+test("standalone app-server does not inherit a parent Windows Core registration", () => {
+  const parent = { CODEX_WINDOWS_REGISTERED_CORE: "1", PATH: "system" };
+  assert.deepEqual(childProcessEnvironment("codex.exe", {}, parent), { PATH: "system" });
+  assert.equal(parent.CODEX_WINDOWS_REGISTERED_CORE, "1");
+});
+
 test("Codex workspace-write client scopes writes to the selected folder", async () => {
   const cwd = process.platform === "win32" ? "C:\\Users\\test\\Downloads\\project" : "/tmp/project";
   assert.deepEqual(workspaceSandboxPolicy("workspace-write", cwd), {

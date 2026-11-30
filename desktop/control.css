@@ -514,6 +514,9 @@ p { line-height: 1.65; }
 .button-quiet { color: var(--text-secondary); background: transparent; border-color: var(--line); }
 .button .ui-symbol { width: 18px; height: 18px; }
 
+#controlCommand { padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; }
+#controlCommand summary { cursor: pointer; }
+#controlCommand pre { max-height: 18vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-layout { display: flex; flex-direction: column; gap: 12px; height: calc(100vh - 148px); }
 .chat-layout > :is(.chat-history-toolbar, .composer, .inline-status) { flex: 0 0 auto; }
 .chat-layout > .chat-log { flex: 1 1 auto; min-height: 140px; }

@@ -87,7 +87,6 @@
   let settingsSaving = false;
   let settingsStatusTimer = 0;
   let composerHintErrorTimer = 0;
-  let pendingRemoteFollowUp = "";
   let approvalCountdownTimer = 0;
   let workElapsedTimer = 0;
   let selectedWorkRunId = "";
@@ -226,6 +225,7 @@
     try {
       serviceWorkerRegistration = await navigator.serviceWorker.register("/service-worker.js", { scope: "/" });
       serviceWorkerRegistration.update().catch(() => {});
+      if (notificationEnabled && csrfToken && window.Notification?.permission === "granted") await registerPush().catch(() => {});
     } catch {
       serviceWorkerRegistration = null;
     }
@@ -249,6 +249,9 @@
           : text("対応ブラウザではホーム画面へ追加できます。", "Supported browsers can install CharaDock to the Home Screen.");
     const notificationToggle = $("#notificationToggle");
     const notificationSupported = secure && "Notification" in window && "serviceWorker" in navigator;
+    $("#notificationHint").textContent = secure && "PushManager" in window
+      ? text("対応端末ではLinkを閉じた後も通知します", "Receive notifications even after closing Link.")
+      : text("Linkがバックグラウンドで動作中に通知します", "Receive notifications while Link is running in the background.");
     notificationToggle.checked = notificationSupported && notificationEnabled && Notification.permission === "granted";
     notificationToggle.disabled = !notificationSupported || Notification.permission === "denied";
     $("#wakeLockToggle").checked = wakeLockEnabled;
@@ -270,6 +273,12 @@
 
   async function setNotificationSetting(enabled) {
     if (!enabled) {
+      if (serviceWorkerRegistration?.pushManager) {
+        const sub = await serviceWorkerRegistration.pushManager.getSubscription();
+        if (sub) await sub.unsubscribe();
+        await request("/api/push", { method: "POST", body: JSON.stringify({ action: "remove" }) });
+      }
+      pushRegistered = false;
       notificationEnabled = false;
       localStorage.setItem("charadock.remote.notifications", "0");
       syncPwaSettings();
@@ -280,6 +289,8 @@
     }
     const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
     if (permission !== "granted") throw new Error(text("通知が許可されませんでした。ブラウザの設定を確認してください。", "Notifications were not allowed. Check the browser settings."));
+    serviceWorkerRegistration ||= await navigator.serviceWorker.ready;
+    await registerPush();
     notificationEnabled = true;
     localStorage.setItem("charadock.remote.notifications", "1");
     serviceWorkerRegistration ||= await navigator.serviceWorker.ready;
@@ -287,6 +298,7 @@
   }
 
   async function showRemoteNotification(title, body, tag) {
+    if (pushRegistered) return;
     if (!notificationEnabled || !("Notification" in window) || document.visibilityState === "visible" || Notification.permission !== "granted") return;
     try {
       serviceWorkerRegistration ||= await navigator.serviceWorker.ready;
@@ -299,6 +311,28 @@
         data: { path: "/" },
       });
     } catch {}
+  }
+
+  let pushRegistered = false;
+  let pushRegistration;
+  async function registerPush() {
+    if (!serviceWorkerRegistration?.pushManager || !csrfToken) return;
+    if (pushRegistration) return pushRegistration;
+    pushRegistration = (async () => {
+      const post = body => request("/api/push", { method: "POST", body: JSON.stringify(body) });
+      const { key } = await post({ action: "key" });
+      const bytes = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+      const manager = serviceWorkerRegistration.pushManager;
+      let sub = await manager.getSubscription();
+      if (sub?.options.applicationServerKey && !bytes.every((v, i) => new Uint8Array(sub.options.applicationServerKey)[i] === v)) {
+        await sub.unsubscribe();
+        sub = null;
+      }
+      sub ||= await manager.subscribe({ applicationServerKey: bytes, userVisibleOnly: true });
+      await post({ action: "subscribe", subscription: sub.toJSON() });
+      pushRegistered = true;
+    })().finally(() => { pushRegistration = null; });
+    return pushRegistration;
   }
 
   async function syncWakeLock() {
@@ -325,7 +359,7 @@
       navigator.vibrate?.([18, 45, 18]);
       showRemoteNotification(
         text("CharaDockが確認を待っています", "CharaDock needs your approval"),
-        approval.title || approval.question,
+        approval.question || approval.title,
         `approval-${approval.id}`,
       );
     }
@@ -500,7 +534,7 @@
     authoredAvatar.audio(currentMouth, rawRms);
     if (appState?.character?.keshinAvatar) {
       const vowel = window.CharaDockKeshinSpeech.vowel(samples, rate);
-      keshinAvatar.audio(currentMouth, rawRms, vowel);
+      keshinAvatar.audio(currentMouth, rawRms, vowel, next.level);
     }
     meshAvatar.audio(currentMouth, rawRms);
     livlivAvatar.audio(currentMouth, rawRms);
@@ -669,6 +703,7 @@
       running: text("Work実行中", "Work in progress"),
       stopping: text("中断中", "Stopping"),
       completed: text("Work完了", "Work complete"),
+      "needs-input": text("操作待ち", "Waiting for you"),
       interrupted: text("中断済み", "Interrupted"),
       failed: text("確認が必要", "Needs attention"),
     }[run.status] || text("Work", "Work");
@@ -707,12 +742,89 @@
     $("#progressFollowUpForm").hidden = !active;
   }
 
+  let manualId, manualFrame, manualBusy = false;
+  async function displayManualFrame(id, result) {
+    if (manualId !== id) return;
+    const image = $("#manualImage");
+    image.src = result.image;
+    await image.decode();
+    if (manualId !== id) return;
+    manualFrame = result.frame;
+    $("#manualHost").textContent = result.host || "";
+    $("#manualControls").hidden = false;
+    $("#manualRefresh").textContent = text("画面を更新", "Refresh view");
+  }
+
+  async function manualInput(action, extra = {}) {
+    if (manualBusy || !manualId || (action !== "view" && !manualFrame)) return;
+    const id = manualId;
+    const getFrame = body => request("/api/manual-browser", { method: "POST", body: JSON.stringify({ id, ...body }) });
+    manualBusy = true;
+    $("#manualBrowser").setAttribute("aria-busy", "true");
+    for (const button of $("#manualBrowser").querySelectorAll("button")) button.disabled = true;
+    try {
+      await displayManualFrame(id, await getFrame({ frame: manualFrame, action, ...extra }));
+      if (manualId === id) $("#manualStatus").textContent = "";
+    } catch (error) {
+      if (manualId !== id) return;
+      manualFrame = null;
+      $("#manualStatus").textContent = error.message;
+      if (action !== "view" && /Browser page changed|Refresh the browser view/.test(error.message)) {
+        if (action === "text") $("#manualText").value = extra.text;
+        try {
+          await displayManualFrame(id, await getFrame({ action: "view" }));
+          if (manualId === id) $("#manualStatus").textContent = text("表示が変わったため画面を更新しました。入力先を確認してください。", "The view changed. Check the refreshed target before entering input.");
+        } catch (refreshError) {
+          if (manualId === id) $("#manualStatus").textContent = refreshError.message;
+        }
+      }
+    } finally {
+      manualBusy = false;
+      $("#manualBrowser").setAttribute("aria-busy", "false");
+      for (const button of $("#manualBrowser").querySelectorAll("button")) button.disabled = false;
+    }
+  }
+  $("#manualRefresh").onclick = () => manualInput("view");
+  $("#manualImage").onclick = e => {
+    const r = e.currentTarget.getBoundingClientRect();
+    manualInput("click", { x: (e.clientX-r.left)/r.width, y: (e.clientY-r.top)/r.height });
+  };
+  $("#manualInsert").onclick = () => {
+    if (manualBusy || !manualFrame) return;
+    const input = $("#manualText"), value = input.value;
+    input.value = "";
+    if (value) manualInput("text", { text: value });
+  };
+  $("#manualKeys").onclick = e => { if (e.target.dataset.key) manualInput("key", { key: e.target.dataset.key }); };
+  function zoomManualView(zoom) {
+    $("#manualViewport").classList.toggle("zoomed", zoom);
+    $("#manualZoom").setAttribute("aria-pressed", String(zoom));
+    $("#manualZoom").textContent = zoom ? text("全体表示", "Fit") : text("拡大", "Zoom");
+  }
+  $("#manualZoom").onclick = () => zoomManualView(!$("#manualViewport").classList.contains("zoomed"));
   function renderApproval() {
     clearInterval(approvalCountdownTimer);
     approvalCountdownTimer = 0;
     const approval = appState?.approval || null;
     const card = $("#approvalCard");
+    const id = approval?.browserView ? approval.id : "";
+    if (manualId !== id) {
+      manualId = id; manualFrame = null;
+      $("#manualControls").hidden = true;
+      $("#manualHost").textContent = "";
+      zoomManualView(false);
+      $("#manualImage").removeAttribute("src");
+      $("#manualText").value = "";
+      $("#manualStatus").textContent = "";
+    }
+    $("#manualBrowser").hidden = !id || !window.isSecureContext;
+    $("#manualRefresh").textContent = $("#manualControls").hidden ? text("操作画面を表示", "View window") : text("画面を更新", "Refresh view");
+    const keyLabels = { Tab: text("次の欄", "Tab"), Enter: text("確定", "Enter"), Escape: text("閉じる", "Esc"), Backspace: text("1字削除", "Delete"), PageUp: text("上へ", "PgUp"), PageDown: text("下へ", "PgDn") };
+    for (const button of $("#manualKeys").children) button.textContent = keyLabels[button.dataset.key];
+    $("#manualInsert").textContent = text("入力", "Insert");
+    $("#manualText").placeholder = text("選択した欄に入力", "Text for the selected field");
     card.hidden = !approval;
+    card.classList.toggle("manual-step", approval?.type === "handoff");
     $("#companionView").classList.toggle("has-approval", Boolean(approval));
     if (!approval) return;
     $("#approvalTitle").textContent = approval.title || text("操作の確認", "Approval required");
@@ -720,22 +832,24 @@
     $("#approvalDetail").textContent = approval.detail || "";
     $("#approvalScope").textContent = approval.scope || text("今回だけ", "This request only");
     $("#approvalTypeIcon").textContent = approval.type === "screen" ? "◫" : approval.type === "browser" ? "↗" : "⌁";
-    const secure = secureApprovalAvailable();
+    const handoff = approval.type === "handoff";
+    const secure = handoff || secureApprovalAvailable();
     const securityHint = $("#approvalSecurityHint");
-    securityHint.textContent = secure
+    securityHint.textContent = handoff ? (approval.browserView && !window.isSecureContext ? text("この端末で画面を操作するには、Tailscale HTTPSでLinkを開いてください。", "Open Link over Tailscale HTTPS to operate the page on this device.") : "") : secure
       ? text("Tailscaleで確認済みのHTTPS接続です。回答をPCへ安全に送信します。", "Verified Tailscale HTTPS connection. Your response will be sent securely to the PC.")
       : text("この操作への回答はTailscale HTTPS接続時だけ利用できます。PC側で回答することもできます。", "Approval responses are available only over Tailscale HTTPS. You can also respond on the PC.");
     securityHint.classList.toggle("is-blocked", !secure);
     const approveButton = $("#approveApprovalButton");
     const denyButton = $("#denyApprovalButton");
-    approveButton.textContent = approval.type === "screen"
+    denyButton.textContent = handoff ? text("中止", "Stop") : text("拒否", "Deny");
+    approveButton.textContent = handoff ? (approval.reason === "failure" ? text("再試行", "Retry") : text("再開", "Resume")) : approval.type === "screen"
       ? text("撮影を許可", "Allow capture")
       : approval.type === "browser" ? text("ブラウザを許可", "Allow browser") : text("操作を許可", "Allow control");
     approveButton.disabled = !secure;
     denyButton.disabled = !secure;
     const updateCountdown = () => {
       const seconds = Math.max(0, Math.ceil((new Date(approval.expiresAt).getTime() - Date.now()) / 1000));
-      $("#approvalCountdown").textContent = `${seconds}${text("秒", "s")}`;
+      $("#approvalCountdown").textContent = seconds >= 60 ? Math.ceil(seconds / 60) + text("分", " min") : `${seconds}${text("秒", "s")}`;
       if (!seconds) {
         approveButton.disabled = true;
         denyButton.disabled = true;
@@ -744,30 +858,34 @@
         clearInterval(approvalCountdownTimer);
       }
     };
-    updateCountdown();
-    approvalCountdownTimer = setInterval(updateCountdown, 1000);
+    if (approval.expiresAt) {
+      updateCountdown();
+      approvalCountdownTimer = setInterval(updateCountdown, 1000);
+    } else $("#approvalCountdown").textContent = "";
   }
 
   async function answerApproval(action) {
     const approval = appState?.approval;
-    if (!approval || !secureApprovalAvailable()) return;
+    if (!approval || (approval.type !== "handoff" && !secureApprovalAvailable())) return;
     primeAudioOutput().catch(() => {});
     const buttons = [$("#approveApprovalButton"), $("#denyApprovalButton")];
     for (const button of buttons) button.disabled = true;
-    $("#approvalSecurityHint").textContent = action === "approve"
+    $("#approvalSecurityHint").textContent = approval.type === "handoff" ? text("応答を送信中…", "Sending response…") : action === "approve"
       ? text("許可を送信しています…", "Sending approval…")
       : text("拒否を送信しています…", "Sending denial…");
     try {
-      const payload = await request("/api/approval", { method: "POST", body: JSON.stringify({ id: approval.id, action }) });
+      const payload = await request(approval.type === "handoff" ? "/api/control-handoff" : "/api/approval", { method: "POST", body: JSON.stringify({ id: approval.id, action }) });
       if (payload.state) applyState(payload.state);
       if (payload.result?.text) {
         setResponseText(payload.result.text);
         if (action === "deny") speak(payload.result.text).catch(() => {});
       }
     } catch (error) {
-      $("#approvalSecurityHint").textContent = error.message;
-      $("#approvalSecurityHint").classList.add("is-blocked");
-      renderApproval();
+      try { await refreshState(); } catch { renderApproval(); }
+      if (appState?.approval?.id === approval.id) {
+        $("#approvalSecurityHint").textContent = error.message;
+        $("#approvalSecurityHint").classList.add("is-blocked");
+      }
     }
   }
 
@@ -801,7 +919,6 @@
     $("#responseBubble").classList.toggle("is-busy", busy);
     syncRemoteSettings();
     syncWakeLock();
-    if (wasBusy && !busy && pendingRemoteFollowUp) setTimeout(flushPendingRemoteFollowUp, 80);
     if (wasBusy && !busy) scheduleDictationResume();
   }
 
@@ -1466,6 +1583,32 @@
     }
   }
 
+  let shownCommand, commandTimer, commandReading, commandRefreshPending = false;
+  function renderCommand() {
+    const box = $("#commandProgress"), job = shownCommand;
+    box.hidden = !job;
+    if (!job) return;
+    const seconds = Math.max(0, Math.floor(((job.endedAt || Date.now()) - job.startedAt) / 1000));
+    const label = !job.endedAt ? text("コマンド実行中", "Command running")
+      : job.status === "interrupted" ? text("コマンド中断", "Command interrupted")
+      : job.status === "failed" || job.exitCode ? text("コマンド失敗", "Command failed") : text("コマンド終了", "Command finished");
+    $("#commandSummary").textContent = label + " · " + seconds + text("秒", "s") + (job.exitCode == null ? "" : " · exit " + job.exitCode);
+    if (box.open && commandReading && (commandReading.id !== job.id || (job.endedAt && !commandReading.endedAt))) {
+      commandRefreshPending = true;
+    }
+    if (box.open && !commandReading && window.isSecureContext) {
+      commandReading = job;
+      request("/api/command-output", { method: "POST", body: JSON.stringify({ id: job.id }) })
+        .then(result => { if (shownCommand?.id === job.id) $("#commandOutput").textContent = result.output || ""; })
+        .catch(() => { if (shownCommand?.id === job.id) $("#commandOutput").textContent = text("出力を取得できません。", "Output unavailable."); })
+        .finally(() => {
+          commandReading = null;
+          if (commandRefreshPending) { commandRefreshPending = false; renderCommand(); }
+        });
+    }
+  }
+  $("#commandProgress").ontoggle = renderCommand;
+
   function applyState(nextState) {
     if (!nextState) return;
     if (dictationArmed && nextState?.voice?.responseMode === "live") stopDictation();
@@ -1477,6 +1620,24 @@
     }
     observeStateTransitions(nextState);
     appState = nextState;
+    const takeover = $("#takeoverButton");
+    takeover.hidden = !nextState.takeoverId;
+    takeover.textContent = text("自分で操作", "Take over");
+    $("#attachButton").hidden = nextState.voice?.responseMode === "live";
+    $("#attachButton").ariaLabel = text("ファイルを添付", "Attach files");
+    const jobs = appState.commandJobs || [];
+    const choice = $("#commandChoice");
+    const selected = choice.value;
+    choice.replaceChildren(new Option(text("最新のコマンド", "Latest command"), ""), ...jobs.map(item =>
+      new Option(new Date(item.startedAt).toLocaleTimeString() + " · " + item.status + (item.exitCode == null ? "" : " · exit " + item.exitCode), item.id)));
+    choice.value = jobs.some(item => item.id === selected) ? selected : "";
+    choice.hidden = jobs.length < 2;
+    const job = jobs.find(item => item.id === choice.value) || jobs.findLast(item => !item.endedAt) || jobs.at(-1);
+    if (shownCommand?.id !== job?.id) $("#commandOutput").textContent = "";
+    shownCommand = job;
+    clearInterval(commandTimer);
+    renderCommand();
+    if (job && !job.endedAt) commandTimer = setInterval(renderCommand, 1500);
     authoredAvatar.sync(appState.character);
     keshinAvatar.sync(appState.character);
     meshAvatar.sync(appState.character);
@@ -1538,6 +1699,7 @@
   }
 
   function connectEvents() {
+    if (notificationEnabled && serviceWorkerRegistration && window.Notification?.permission === "granted") registerPush().catch(() => {});
     eventSource?.close();
     eventSource = new EventSource("/api/events");
     eventSource.addEventListener("state", (event) => applyState(JSON.parse(event.data)));
@@ -1626,21 +1788,7 @@
     setConnection(false);
   }
 
-  async function queueRemoteFollowUp(message) {
-    pendingRemoteFollowUp = String(message || "").trim();
-    if (!pendingRemoteFollowUp) return;
-    stopMobileSpeech();
-    setComposerHint(text("差し込みを受け付けました。現在の応答を止めています…", "Follow-up queued. Stopping the current response…"));
-    try {
-      await request("/api/interrupt", { method: "POST", body: "{}" });
-    } catch (error) {
-      pendingRemoteFollowUp = "";
-      showRemoteSystemError(error);
-      throw error;
-    }
-  }
-
-  async function sendRemoteText(message) {
+  async function sendRemoteText(message, files = []) {
     const normalized = String(message || "").trim();
     if (!normalized) return;
     if (appState?.voice?.responseMode !== "live") stopMobileSpeech({ resumeDictation: false });
@@ -1653,13 +1801,10 @@
       try {
         const payload = await request("/api/message", {
           method: "POST",
-          body: JSON.stringify({ message: normalized, mode: currentMode, followUp: true }),
+          body: JSON.stringify({ message: normalized, mode: currentMode, followUp: true, turnId: appState?.followUpTarget?.id, liveSessionId: liveSessionId || undefined }),
         });
         if (payload.result?.accepted) return;
-        if (payload.result?.retryAsNewTurn) {
-          await queueRemoteFollowUp(normalized);
-          return;
-        }
+        if (payload.result?.retryAsNewTurn) throw Error(text("作業が終了しました。もう一度送信してください。", "The task ended. Send again to start a new turn."));
         throw new Error(text("追加入力を反映できませんでした。", "The follow-up could not be applied."));
       } catch (error) {
         showRemoteSystemError(error);
@@ -1672,16 +1817,25 @@
     renderArtifacts([], "");
     setBusy(true);
     try {
-      if (appState?.voice?.responseMode === "live"
-        && (!hasRemoteLiveTransport() || !appState.voice.liveConnected || appState.voice.liveOwner !== "remote")) {
+      const needsLiveTransport = appState?.voice?.responseMode === "live"
+        && (!hasRemoteLiveTransport() || !appState.voice.liveConnected || appState.voice.liveOwner !== "remote");
+      const payload = { message: normalized, mode: currentMode };
+      if (files.length) payload.attachments = await Promise.all(files.map(async file => {
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.split(",")[1]);
+          reader.onerror = () => reject(Error(text("ファイルを読めませんでした。", "Could not read the file.")));
+          reader.readAsDataURL(file);
+        });
+        return { name: file.name, data };
+      }));
+      const first = await request(files.length ? "/api/message?files=1" : "/api/message", { method: "POST", body: JSON.stringify({ ...payload, needsLiveTransport }) });
+      if (first.result?.needsLiveTransport) {
         if (appState.voice.liveConnected && appState.voice.liveOwner === "remote") await stopRemoteLive();
-        // Auto-started Live uses the same real microphone route as the mic
-        // button. Never show an active microphone state for a silent synthetic
-        // input track; startRemoteLive will fail closed on an insecure origin
-        // or denied permission instead of silently changing the voice route.
         await startRemoteLive({ microphone: true });
+        await request("/api/message", { method: "POST", body: JSON.stringify(payload) });
       }
-      await request("/api/message", { method: "POST", body: JSON.stringify({ message: normalized, mode: currentMode }) });
+      return true;
     } catch (error) {
       setBusy(false);
       showRemoteSystemError(error);
@@ -1691,22 +1845,50 @@
     }
   }
 
-  async function flushPendingRemoteFollowUp() {
-    const message = pendingRemoteFollowUp;
-    if (!message || busy) return;
-    pendingRemoteFollowUp = "";
-    setMode(currentMode);
-    await sendRemoteText(message);
-  }
 
+
+  let draftTarget;
+  const filePicker = $("#messageFiles");
+  function displayFiles() {
+    const files = [...filePicker.files];
+    const clear = $("#clearFiles");
+    clear.hidden = !files.length;
+    clear.textContent = files.map(file => file.name).join(", ") + text("　× 添付を外す", "　× Remove files");
+  }
+  $("#clearFiles").onclick = () => { filePicker.value = ""; displayFiles(); };
+  $("#attachButton").onclick = () => filePicker.click();
+  filePicker.onchange = displayFiles;
+  $("#commandChoice").onchange = () => applyState(appState);
+  $("#takeoverButton").onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await request("/api/takeover", { method: "POST", body: JSON.stringify({ id: appState.takeoverId }) }); }
+    catch (error) { showRemoteSystemError(error); }
+    finally { button.disabled = false; }
+  };
   async function sendMessage(event) {
     event.preventDefault();
     const input = $("#messageInput");
     const message = input.value.trim();
     if (!message) return;
+    const files = [...filePicker.files];
+    if (files.length && (busy || appState?.voice?.responseMode === "live" || files.length > 8 || files.reduce((sum, file) => sum + file.size, 0) > 16 * 1024 * 1024)) {
+      setComposerHint(text("通常のChat・Workの新しい依頼には、合計16MBまでのファイルを8件添付できます。", "Attach up to 8 files (16 MB total) to a new standard Chat or Work request."));
+      return;
+    }
+    const destination = busy ? liveSessionId || appState?.followUpTarget?.id || "" : "";
+    if (draftTarget !== undefined && draftTarget !== destination) {
+      draftTarget = destination;
+      setComposerHint(text("入力中に作業が切り替わりました。送信先を確認してください。", "The task changed while you were typing. Check the destination before sending."));
+      return;
+    }
+    draftTarget = undefined;
     input.value = "";
     input.style.height = "auto";
-    await sendRemoteText(message);
+    if (await sendRemoteText(message, files) && files.length && files[0] === filePicker.files[0]) {
+      filePicker.value = "";
+      displayFiles();
+    }
   }
 
   function stopDictation({ keepArmed = false } = {}) {
@@ -2566,7 +2748,7 @@
     catch { input.select(); }
     finally { button.disabled = false; }
   });
-  $("#interruptButton").addEventListener("click", () => { pendingRemoteFollowUp = ""; interrupt(); });
+  $("#interruptButton").addEventListener("click", interrupt);
   $("#chatModeButton").addEventListener("click", () => setMode("chat"));
   $("#workModeButton").addEventListener("click", () => setMode("work"));
   $("#microphoneButton").addEventListener("click", toggleMicrophone);
@@ -2586,6 +2768,11 @@
   $("#progressFollowUpForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = $("#progressFollowUpInput");
+    if (!selectedWorkRunId || selectedWorkRunId !== appState?.workHistory?.activeWorkRunId ||
+        appState?.followUpTarget?.mode !== "work" || currentMode !== "work") {
+      setComposerHint(text("この作業は追加入力を受け付けていません。", "This task is no longer accepting instructions."));
+      return;
+    }
     const message = input.value.trim();
     if (!message) return;
     input.value = "";
@@ -2620,6 +2807,8 @@
     showPairing();
   });
   $("#messageInput").addEventListener("input", (event) => {
+    if (!event.target.value) draftTarget = undefined;
+    else if (draftTarget === undefined) draftTarget = busy ? liveSessionId || appState?.followUpTarget?.id || "" : "";
     event.target.style.height = "auto";
     event.target.style.height = `${Math.min(112, event.target.scrollHeight)}px`;
   });

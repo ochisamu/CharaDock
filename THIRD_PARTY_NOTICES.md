@@ -406,3 +406,15 @@ The WebGL2 avatar renderer and key-shape code in `vendor/keshin2d` come from [Ke
 The iris bounce and shimmer calculations in `vendor/keshin2d/player.js` derive from PuruPuru PNGTuber, copyright 2026 masa, under the Apache License 2.0, as documented in [Keshin2D’s third-party notices](https://github.com/rotejin/Keshin2D/blob/main/THIRD_PARTY_NOTICES.md). See the bundled `LICENSE` and `NOTICE`.
 
 The original and cartoon Kohaku illustrations and their image layers are covered by `DISTRIBUTION_ASSET_LICENSE.md`.
+
+## web-push
+
+CharaDock Link uses [web-push](https://github.com/web-push-libs/web-push) for optional browser notifications. Copyright 2015 Marco Castelluccio. The package includes its [Mozilla Public License 2.0 notice](https://www.mozilla.org/MPL/2.0/).
+
+## agent-browser
+
+The optional browser backend uses the agent-browser 0.45.0 native CLI from Vercel Labs, distributed under the Apache License 2.0. The application includes the platform-specific CLI. Enabling the backend downloads Chrome for Testing separately. [Upstream project and license](https://github.com/vercel-labs/agent-browser/tree/v0.45.0).
+
+## agent-desktop
+
+CharaDock includes the agent-desktop 1.3.1 native CLI from Vercel Labs, distributed under the Apache License 2.0. [Upstream project](https://github.com/vercel-labs/agent-desktop).

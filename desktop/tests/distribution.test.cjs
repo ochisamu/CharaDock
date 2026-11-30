@@ -268,15 +268,13 @@ test("Beatrice integration packages only CharaDock's host helper", () => {
 
 test("macOS computer control delegates to the bundled Codex Computer Use skill", () => {
   const main = fs.readFileSync(path.join(projectRoot, "desktop", "main.cjs"), "utf8");
-  const macStart = main.indexOf('} else if (process.platform === "darwin") {');
-  const macEnd = main.indexOf("} else if (browserSession) {", macStart);
-  assert.ok(macStart >= 0 && macEnd > macStart);
-  const macComputerUse = main.slice(macStart, macEnd);
+  const macComputerUse = main.slice(main.indexOf("      const mac = process.platform"), main.indexOf("      await queue;"));
   assert.match(macComputerUse, /skills\.find\(isOfficialComputerUseSkill\)/);
   assert.match(macComputerUse, /setTurnStartSkillItems\(\[computerUseSkill\]\)/);
-  assert.match(macComputerUse, /approvalPolicy: "on-request"/);
+  assert.match(macComputerUse, /approvalPolicy: mac && !semantic && !shellEnabled \? "on-request" : "never"/);
   assert.match(macComputerUse, /rejectInteractiveRequests: true/);
-  assert.doesNotMatch(macComputerUse, /dynamicTools: COMPUTER_DYNAMIC_TOOLS/);
+  assert.match(macComputerUse, /windows \? COMPUTER_DYNAMIC_TOOLS : \[\]/);
+  assert.match(macComputerUse, /semantic \? DESKTOP_TOOLS : \[\]/);
 });
 
 test("voice input UI requires one explicit supported provider", () => {
@@ -443,7 +441,7 @@ test("temporary activity state never impersonates the user or replaces character
   const control = fs.readFileSync(path.join(projectRoot, "desktop", "control.js"), "utf8");
   const mascot = fs.readFileSync(path.join(projectRoot, "desktop", "preload-mascot.cjs"), "utf8");
   const remote = fs.readFileSync(path.join(projectRoot, "desktop", "remote", "remote.js"), "utf8");
-  const remoteTextHandler = remote.match(/async function sendRemoteText\(message\) \{[\s\S]*?\n  \}\n\n  async function flushPendingRemoteFollowUp/)?.[0] || "";
+  const remoteTextHandler = remote.match(/async function sendRemoteText\(message, files = \[\]\) \{[\s\S]*?\n  \}/)?.[0] || "";
   const remoteStreamHandler = remote.match(/function handleStream\(payload\) \{[\s\S]*?\n  \}\n\n  async function unlockAudio/)?.[0] || "";
   assert.doesNotMatch(remoteTextHandler, /setResponseText\(normalized\)/);
   assert.doesNotMatch(remoteTextHandler, /setResponseText\(error\.message\)/);
@@ -641,8 +639,8 @@ test("remote access exposes compact avatar dialogue, device controls, and Live r
   assert.match(remoteTapHandler, /voice\.liveOwner !== "remote"[\s\S]*PC側のLiveが使用中/);
   assert.match(remoteTapHandler, /await startRemoteLive\(\{ microphone: true \}\)[\s\S]*request\("\/api\/pet"/);
   assert.doesNotMatch(remoteTapHandler, /startRemoteLive\(\{ microphone: false \}\)/);
-  const remoteTextHandler = remoteJs.match(/async function sendRemoteText\(message\) \{[\s\S]*?\n  \}\n\n  async function flushPendingRemoteFollowUp/)?.[0] || "";
-  assert.match(remoteTextHandler, /if \(busy\)[\s\S]*followUp: true[\s\S]*payload\.result\?\.accepted[\s\S]*queueRemoteFollowUp/);
+  const remoteTextHandler = remoteJs.match(/async function sendRemoteText\(message, files = \[\]\) \{[\s\S]*?\n  \}/)?.[0] || "";
+  assert.match(remoteTextHandler, /if \(busy\)[\s\S]*followUp: true[\s\S]*turnId: appState\?\.followUpTarget\?\.id[\s\S]*payload\.result\?\.accepted/);
   assert.doesNotMatch(remoteTextHandler, /setResponseText\(normalized\)/);
   assert.match(remoteTextHandler, /responseMode === "live"[\s\S]*await startRemoteLive\(\{ microphone: true \}\)[\s\S]*request\("\/api\/message"/);
   assert.doesNotMatch(remoteTextHandler, /startRemoteLive\(\{ microphone: false \}\)/);

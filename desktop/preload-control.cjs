@@ -19,6 +19,9 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
   },
   openExternalUrl: (url) => ipcRenderer.invoke("app:openExternalUrl", url),
   getPathForFile: (file) => webUtils.getPathForFile(file),
+  chooseAllowedWindowsApps: () => ipcRenderer.invoke("settings:chooseAllowedWindowsApps"),
+  personalTabExtension: () => ipcRenderer.invoke("settings:personalTabExtension"),
+  prepareAgentBrowser: () => ipcRenderer.invoke("settings:prepareAgentBrowser"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
   getRemoteStatus: () => ipcRenderer.invoke("remote:getStatus"),
   setRemoteConfig: (settings) => ipcRenderer.invoke("remote:setConfig", settings),
@@ -76,6 +79,7 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
   sendVoiceLevel: (level, vowel) => ipcRenderer.invoke("mascot:voice", level, vowel),
   setExpression: (expression) => ipcRenderer.invoke("mascot:expression", expression),
   controlMascotWindow: (action, value) => ipcRenderer.invoke("mascot:window", action, value),
+  chooseControlWindow: () => ipcRenderer.invoke("chat:chooseControlWindow"),
   sendChat: (message) => ipcRenderer.invoke("chat:send", message),
   followUpChat: (message) => ipcRenderer.invoke("chat:followUp", message),
   interruptChat: () => ipcRenderer.invoke("chat:interrupt"),
@@ -173,6 +177,11 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("chat:history", listener);
     return () => ipcRenderer.removeListener("chat:history", listener);
+  },
+  onControlCommands: (callback) => {
+    const listener = (_event, jobs) => callback(jobs);
+    ipcRenderer.on("control:commands", listener);
+    return () => ipcRenderer.removeListener("control:commands", listener);
   },
   onWorkHistory: (callback) => {
     const listener = (_event, payload) => callback(payload);

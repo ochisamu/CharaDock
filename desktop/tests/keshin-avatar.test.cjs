@@ -51,6 +51,24 @@ test('Keshin model.json and wrapped ZIP imports deduplicate, survive restart and
   assert.equal(store.list('sage-avatar').length,1);
 });
 
+test('speech mouth follows quiet and loud syllables, holds short dropouts and closes at a pause', async () => {
+  const { createSpeechMouth } = await import('../../vendor/keshin2d/player.js');
+  for (const step of [16, 33]) {
+    const sample = createSpeechMouth();
+    assert.equal(sample(.012, 'a', 0).opening, 0);
+    const quiet = sample(.07, 'i', step);
+    const loud = sample(.5, 'i', 2 * step);
+    assert.ok(quiet.opening > 0 && loud.opening > quiet.opening && loud.opening < .65);
+    assert.equal(sample(.22, '', 3 * step).vowel, 'i');
+    assert.equal(sample(.22, 'o', 4 * step).vowel, 'i');
+    assert.equal(sample(.22, 'o', 4 * step + 65).vowel, 'o');
+    assert.equal(sample(.22, '', 4 * step + 85).vowel, 'o');
+    assert.equal(sample(.22, '', 4 * step + 180).vowel, '');
+    assert.deepEqual(sample(0, 'a', 4 * step + 220), { opening: 0, vowel: '' });
+    assert.equal(sample(.12, 'u', 4 * step + 250).vowel, 'u');
+  }
+});
+
 test('playback formant estimator ignores silence and separates open and rounded front/back vowels', () => {
   const {vowel} = require('../../vendor/keshin2d/speech.js');
   const rate=22050;

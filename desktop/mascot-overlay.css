@@ -193,7 +193,7 @@ body.is-position-locked, body.is-position-locked #stage { -webkit-app-region: no
 @keyframes mascot-activity-pulse { 50% { opacity: .32; transform: scale(.7); } }
 #desktopMascotBubble.is-visible { opacity: 1; transform: translateY(0) scale(1); }
 body.is-work-panel-open #desktopMascotBubble.is-visible { opacity: 0; transform: translateY(-6px) scale(.98); }
-#desktopMascotBubble.is-permission { pointer-events: auto; }
+#desktopMascotBubble.is-permission { pointer-events: auto; outline: 2px solid #ffbf51; outline-offset: -2px; }
 #desktopMascotPermissionActions {
   position: relative;
   z-index: 2;

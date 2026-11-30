@@ -73,6 +73,7 @@
               <button class="button button-quiet work-settings-link" type="button" data-settings-jump="#characterWorkspaceCard" aria-label="作業先の設定" title="作業先の設定"><span class="ui-symbol ui-symbol-settings" aria-hidden="true"></span></button>
             </div>
           </section>
+          <details id="controlCommand" hidden><summary></summary><pre></pre></details>
           <section id="speechCaptionPanel" class="speech-caption-panel" hidden aria-label="読み上げ中の文">
             <small id="speechCaptionStatus"></small>
             <p id="speechCaptionText" aria-live="polite"></p>
@@ -88,6 +89,7 @@
           <form id="chatForm" class="composer">
             <div class="composer-drop-hint" aria-hidden="true"><span class="ui-symbol ui-symbol-attach"></span><strong>ここにファイルをドロップ</strong></div>
             <div class="chat-context-list">
+              <button type="button" id="chatWindowSelection" hidden></button>
               <div id="chatAttachmentList" class="chat-attachment-list" aria-label="添付ファイル"></div>
               <div id="chatSelectedSkillList" class="chat-selected-skill-list" aria-label="この送信で使うSkills"></div>
               <div id="chatSelectedMcpList" class="chat-selected-mcp-list" aria-label="この送信で使うMCP接続"></div>
@@ -95,6 +97,7 @@
             <textarea id="chatInput" rows="3" maxlength="12000" placeholder="メッセージを入力…（Ctrl＋Enterで送信）"></textarea>
             <input id="chatAttachmentInput" type="file" multiple hidden />
             <section id="chatAddPopover" class="composer-add-popover" role="dialog" aria-label="ファイルまたは拡張を追加" hidden>
+              <button id="chatChooseControlWindow" class="composer-add-file" type="button">操作するウィンドウ・タブを選ぶ</button>
               <button id="chatAddFileAction" class="composer-add-file" type="button">
                 <span class="composer-add-icon"><span class="ui-symbol ui-symbol-attach" aria-hidden="true"></span></span>
                 <span><strong>ファイルを添付</strong><small>ドラッグ＆ドロップにも対応</small></span>
@@ -1354,6 +1357,20 @@
             </select>
           </label>
           <label class="switch-row"><span><strong>PC起動時に開始</strong><small>Windows・macOSで有効</small></span><input id="launchAtLoginToggle" type="checkbox" /><i></i></label>
+        </section>
+        <section class="card settings-card">
+          <header><h2>PC・ブラウザー操作</h2></header>
+          <label class="switch-row"><span><strong>PC・ブラウザー操作を許可</strong><small>オンにすると、画面の読み取り・クリック・文字入力を許可します。依頼時の再確認はありません。</small></span><input id="computerBrowserControlEnabledToggle" type="checkbox" /><i></i></label>
+          <label class="field-row"><span>Windows画面操作を許可するアプリ（空欄ですべて）</span><input id="controlWindowsApps" type="text" placeholder="excel.exe, msedge.exe" /></label>
+          <button type="button" id="chooseAllowedWindowsApps">許可するアプリを選ぶ</button>
+          <label class="field-row"><span>操作を許可するサイト（空欄ですべて）</span><input id="controlBrowserHosts" type="text" placeholder="login.example.com" /></label>
+          <label class="switch-row"><span><strong>専用ブラウザーのログインを保持</strong><small>次の依頼でも専用ブラウザーのログイン状態を使います。</small></span><input id="rememberControlBrowserToggle" type="checkbox" /><i></i></label>
+          <label class="switch-row"><span><strong>agent-browser を使う</strong><small>初回は専用のChromeをダウンロードします。オフでは内蔵ブラウザーを使います。</small></span><input id="agentBrowserEnabledToggle" type="checkbox" /><i></i></label>
+          <label class="switch-row"><span><strong>agent-desktop を使う</strong><small>アプリのボタンや入力欄を名前で操作します。</small></span><input id="agentDesktopEnabledToggle" type="checkbox" /><i></i></label>
+          <label class="switch-row"><span><strong>コマンドライン操作を許可</strong><small>作業フォルダーでコマンドを実行し、ファイルを作成・更新できます。実行ごとの確認はありません。</small></span><input id="controlShellEnabledToggle" type="checkbox" /><i></i></label>
+          <label class="switch-row"><span><strong>既存Chromeタブを使う</strong><small>サイト欄は任意です。初回は「Chrome拡張フォルダーを開く」を押し、Chromeの拡張機能画面でそのフォルダーを読み込みます。サイトの範囲を変更したら、フォルダーを再度開いて拡張を再読み込みしてください。</small></span><input id="personalTabsToggle" type="checkbox" /><i></i></label>
+          <button id="personalTabSetup" type="button">Chrome拡張フォルダーを開く</button>
+          <small id="agentBrowserSetupStatus" role="status"></small>
         </section>
         <section id="appUpdateCard" class="card settings-card support-update-card">
           <header><div><h2>アプリのアップデート</h2><p id="updateDescription">最新版を確認し、このアプリの入手先から更新します。</p></div><span id="updateStatusBadge" class="update-status-badge">未確認</span></header>

@@ -334,6 +334,40 @@ test("collector timeout interrupts its original thread and permits new work", as
   assert.deepEqual(calls[1], { method: "turn/interrupt", params: { threadId: "thread", turnId: "timed-out" } });
 });
 
+test("a quiet command can exceed the turn deadline and still produce the final response", async t => {
+  const client = harness(t);
+  t.mock.timers.enable({ apis:["setTimeout"] });
+  client.request = async () => ({ turn:{id:"conversion"} });
+  const sending = client.sendMessage("convert", {waitForCommands:true});
+  await tick();
+  const params = {threadId:"thread",turnId:"conversion",item:{type:"commandExecution",id:"job"}};
+  emit(client,"item/started",params);
+  t.mock.timers.tick(181000);
+  assert.equal(client.hasActiveTurn(),true);
+  emit(client,"item/completed",params);
+  complete(client,"conversion","receipt");
+  assert.equal((await sending).text,"receipt");
+});
+
+test("a missing saved control thread can use the checkpoint; other resume errors propagate", async t => {
+  const client = harness(t);
+  client.threadId = null;
+  client.persistThread = true;
+  client.resumeThreadId = "previous";
+  let started = 0;
+  let reason = "account unavailable";
+  client.request = async method => {
+    if (method === "thread/resume") throw Error(reason);
+    started++;
+    return {thread:{id:"new"}};
+  };
+  await assert.rejects(client.ensureThread(),/account unavailable/);
+  assert.equal(started,0);
+  reason = "no rollout found for saved thread";
+  assert.equal(await client.ensureThread(),"new");
+  assert.equal(started,1);
+});
+
 test("reset cancels a blocked preflight without allowing a later turn/start", async (t) => {
   const client = harness(t);
   const preflight = deferred();

@@ -46,7 +46,19 @@ button:focus-visible, textarea:focus-visible { outline: 3px solid rgba(76,111,25
 .pairing-code-form button { min-height: 46px; border: 0; border-radius: 13px; padding: 0 16px; color: white; background: var(--accent); font-weight: 750; }
 .primary-button { border: 0; border-radius: 14px; padding: 13px 18px; color: white; background: var(--accent); font-weight: 750; box-shadow: 0 8px 20px rgba(76,111,255,.25); }
 .companion-view { position: relative; z-index: 1; min-height: 100dvh; }
+#takeoverButton { position: fixed; z-index: 9; left: 12px; top: max(62px, calc(env(safe-area-inset-top) + 50px)); border: 1px solid #4b776d; border-radius: 12px; background: #e8fff7; color: #19493e; padding: 10px 14px; }
+#takeoverButton:not([hidden]) + #commandProgress { top: max(112px, calc(env(safe-area-inset-top) + 100px)); }
+#commandChoice { max-width: 100%; margin-top: 6px; }
+#clearFiles { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 5px; border: 0; border-radius: 8px; padding: 6px 10px; color: var(--ink); background: #fff; }
+#clearFiles[hidden] { display: none; }
+#commandProgress { position: fixed; z-index: 8; top: max(62px, calc(env(safe-area-inset-top) + 50px)); right: 12px; max-width: min(88vw, 32rem); padding: 8px 12px; border-radius: 12px; background: white; box-shadow: 0 2px 12px #16233220; font-size: .85rem; }
+#commandSummary { cursor: pointer; }
+#commandOutput { max-height: 24dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.companion-view.has-approval #commandProgress { display: none; }
 .approval-card { position: fixed; z-index: 18; top: max(62px, calc(env(safe-area-inset-top) + 50px)); left: 12px; right: 12px; max-width: 520px; margin: 0 auto; padding: 15px; border: 1px solid rgba(255,255,255,.94); border-radius: 20px; background: rgba(255,255,255,.91); box-shadow: 0 18px 56px rgba(18,32,52,.23); backdrop-filter: blur(28px) saturate(1.18); animation: approval-materialize 240ms cubic-bezier(.2,.8,.2,1); }
+.approval-card.manual-step { max-height: calc(100dvh - 150px); overflow-y: auto; animation: none; background: #fffaf0; border: 2px solid #ab6c23; color: #34291f; }
+.approval-card.manual-step .approval-security-hint:empty { display: none; }
+.approval-card.manual-step .approval-actions button:last-child { background: #754710; }
 .approval-card-heading { display: grid; grid-template-columns: 34px minmax(0,1fr) auto; gap: 10px; align-items: center; }
 .approval-card-heading > span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; color: #7b4a16; background: #fff0d2; font-size: 16px; font-weight: 900; }
 .approval-card-heading small { display: block; color: #8a6334; font-size: 9px; font-weight: 800; letter-spacing: .025em; }
@@ -216,3 +228,27 @@ dialog::backdrop { background: rgba(16,24,36,.28); backdrop-filter: blur(4px); }
 
 .avatar-motion.is-keshin, .avatar-motion.is-mesh, .avatar-motion.is-livliv { animation: none !important; transform: none !important; }
 .avatar-motion.is-keshin > img, .avatar-motion.is-keshin > #avatarAuthored, .avatar-motion.is-mesh > img, .avatar-motion.is-livliv > img { visibility: hidden; }
+
+#manualBrowser { margin: .5rem 0; font-size: .84rem; }
+#manualBrowser button, #manualText {
+  min-height: 40px; border: 1px solid #d3c3b0; border-radius: .6rem; font: inherit; color: #483520; background: #fff;
+}
+#manualBrowser button { cursor: pointer; padding: .35rem .65rem; font-weight: 650; }
+#manualBrowser button:disabled { opacity: .65; cursor: progress; }
+#manualBrowser :focus-visible { outline: 3px solid #986327; outline-offset: 2px; }
+#manualRefresh { width: 100%; }
+#manualControls .manual-toolbar { display: flex; align-items: center; justify-content: space-between; margin: .35rem 0; }
+#manualHost { overflow-wrap: anywhere; }
+#manualViewport { max-height: 36dvh; overflow: auto; border-radius: .6rem; background: #19161b; }
+#manualImage { display: block; width: 100%; height: auto; cursor: crosshair; }
+#manualViewport.zoomed #manualImage { width: 250%; max-width: none; }
+#manualControls > div:has(#manualText), #manualKeys { display: flex; gap: .3rem; margin: .4rem 0; }
+#manualText { min-width: 0; flex: 1; padding: .4rem; font-size: 16px; }
+#manualKeys { flex-wrap: wrap; }
+#manualKeys button { flex: 1 0 auto; }
+#manualStatus { display: block; color: #8b3819; }
+.approval-card:has(#manualControls:not([hidden])) { max-height: 80dvh; overflow: auto; }
+
+.approval-card:has(#manualControls:not([hidden])) .approval-actions {
+  position: sticky; bottom: 0; padding: .25rem 0; background: #fffaf2;
+}
