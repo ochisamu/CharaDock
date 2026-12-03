@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const engineURL = new URL('../vendor/keshin2d/player.js', document.currentScript.src).href;
-  const assetRoot = new URL('../assets/amber-avatar/keshin2d/', document.currentScript.src);
+  const assetRoot = new URL('../assets/', document.currentScript.src);
   const emotions = {
     neutral: '通常', happy: '笑顔', joy: '笑顔', proud: 'にこ', soft: '照れ',
     surprised: '驚き', thinking: '思案', worried: '困り', sad: '困り', angry: '怒り', exasperated: '思案',
@@ -25,7 +25,8 @@
 
     function sync(descriptor, characterId) {
       const model = descriptor?.model;
-      const builtIn = characterId === 'amber-avatar' && ['kohaku','kohaku-toon'].includes(model);
+      const builtIn = descriptor?.characterId === characterId && /^[a-z]+-avatar$/.test(characterId) &&
+        typeof model === 'string' && /^[a-z]+(?:-[a-z]+)?$/.test(model) && descriptor.id === 'keshin2d-' + model;
       const imported = characterId && descriptor?.characterId === characterId && descriptor.kind === 'keshin2d' &&
         /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(descriptor.id);
       if (!builtIn && !imported) {
@@ -33,7 +34,7 @@
         return;
       }
       const identity = builtIn ? model : descriptor.id;
-      const url = builtIn ? new URL(model,assetRoot).href : new URL('/api/keshin/'+identity,assetRoot).href;
+      const url = builtIn ? new URL(characterId + '/keshin2d/' + model, assetRoot).href : new URL('/api/keshin/'+identity,assetRoot).href;
       if (active?.model === identity && active.characterId === characterId) return active.loading;
       dispose();
       const entry = {model: identity, characterId, abort: new AbortController(), player: null, context: null};

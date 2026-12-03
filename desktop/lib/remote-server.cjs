@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const { isKeshinSelection } = require("./keshin-avatar.cjs");
 const { subscription, noticeTransitions } = require("./link-push.cjs");
 
 const SESSION_COOKIE = "charadock_remote";
@@ -536,7 +537,8 @@ class RemoteCompanionServer {
     if (request.method === "GET" && url.pathname === "/live-capture-worklet.js") return this.sendStatic(response, "live-capture-worklet.js", "text/javascript; charset=utf-8");
     if (request.method === "GET") {
       const script = ["/desktop/keshin-avatar-runtime.js", "/vendor/keshin2d/player.js", "/vendor/keshin2d/keyshape.js", "/vendor/keshin2d/speech.js"].includes(url.pathname);
-      const model = /^\/assets\/amber-avatar\/keshin2d\/(?:kohaku|kohaku-toon)\/(?:model\.json|parts\/[\w-]+\.png)$/.test(url.pathname);
+      const asset = /^\/assets\/([a-z]+-avatar)\/keshin2d\/([a-z-]+)\/(?:model\.json|parts\/[\w-]+\.png)$/.exec(url.pathname);
+      const model = asset && isKeshinSelection(asset[1], "keshin2d-" + asset[2]);
       if (script || model) {
         if (model) this.authenticate(request);
         const type = script ? "text/javascript; charset=utf-8" : url.pathname.endsWith(".png") ? "image/png" : "application/json";

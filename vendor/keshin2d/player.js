@@ -632,7 +632,7 @@ function makeEye(c) {
   // 差分シートのあるモデルは、「にこ」と「笑顔」を別の顔にする（どちらも同じ「笑って閉じた目 + 口角」だと、同じ表情に見える）。
   // にこ = 笑って細めた目（開いたまま）+ 閉じた口。笑顔 = 笑って閉じた目 + 開いた口（口のコマがあるモデル）
   if (e.hasNarrow) EXPR['にこ'] = { eyeNarrow: 1, mouthForm: 0.2 };
-  if (e.hasFrames && byName['口コマ2']) EXPR['笑顔'] = { eyeSmile: 1, eyeMul: 0, mouthOpen: 0.62, browY: 0.25 };
+  if (e.hasFrames && byName['口コマ2'] && !model.expr?.['笑顔']) EXPR['笑顔'] = { eyeSmile: 1, eyeMul: 0, mouthOpen: 0.62, browY: 0.25 };
   e.cb = 0;
   e.group = makeGroup(c.iris[0], c.iris[1], 0.65 * R0, 0.55, 0.75 * R0, { xz: EYE_XZ });
   e.cx = c.iris[0]; e.cy = c.iris[1];
@@ -2091,9 +2091,10 @@ const pWhiteR = parts.find((p) => p.L.name === '白目R'), pWhiteL = parts.find(
 // ---- マスク用の描画先 ------------------------------------------------------
 const maskTex = gl.createTexture();
 const maskFbo = gl.createFramebuffer();
+let targetsReady = false;
 function resize() {
   const w = 640, h = 640;
-  if (view.width === w && view.height === h) return;
+  if (targetsReady && view.width === w && view.height === h) return;
   view.width = w; view.height = h;
   gl.bindTexture(gl.TEXTURE_2D, maskTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -2112,8 +2113,9 @@ function resize() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, layerFbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, layerTex, 0);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  targetsReady = true;
 }
-addEventListener('resize', resize);
+addEventListener('resize', resize, {signal});
 resize();
 
 function setMask(s1, s2) { gl.uniform4fv(U.uSel1, s1); gl.uniform4fv(U.uSel2, s2); }

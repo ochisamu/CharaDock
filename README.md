@@ -235,23 +235,19 @@ OpenAI API keys are used only by optional Decisions API in **AI Connection → D
 
 ## Create a character from one image
 
-When connected to Codex app-server, select a PNG, JPEG, or WebP image in `Codex Avatar Studio`. The bundled [`.agents/skills/build-purupuru-avatar/`](./.agents/skills/build-purupuru-avatar/) workflow runs in an isolated workspace-write job and independently validates:
-
-- Two eye states × three mouth states
-- Happy, surprised, and gentle expression variants
-- Movable front-hair and back-hair layers
-- Initial rig, display size, and motion range
-- A user-supplied or automatically suggested personality, speaking style, and click reactions
+When connected to Codex app-server, select a PNG, JPEG, or WebP in `Codex Avatar Studio`. Studio uses the Keshin2D authoring tools to separate the hair, face, and eyes and create blink and mouth shapes. Each generated character includes a Keshin2D model for desktop and CharaDock Link, six eye and mouth poses for color devices, and line art for RLCD. You can specify the character's name and personality when creating it.
 
 Only upload images for which you have all rights required to upload, modify, and use the result.
 
-Existing `.purupuru` packages can also be added or deleted in character settings. Edited characters can be exported as a portable, self-contained `.purupuru` avatar package containing their images. It does not depend on the original PNG asset folder, so it can be backed up or moved to another PC.
+Existing `.purupuru` packages can also be added or deleted in character settings. You can export the PNG expression images and character settings as a portable, self-contained `.purupuru` avatar package. This package does not depend on the original PNG asset folder. To use a Keshin2D appearance on another PC, transfer its `model.json` and `parts/` together.
 
 ## Mesh Avatar Studio appearances
 
 Mesh Avatar Studio projects can be imported as additional appearances for the selected character. In **Character → Appearance → Import Mesh Avatar**, select a project folder containing `rig.json` and generated `built/` assets. CharaDock validates and copies the runtime assets into its profile; the original project stays unchanged. Choose **Original appearance** to return to the existing avatar. Each character retains its own selection, name, personality, voice, and conversation history. PC, OBS and paired CharaDock Link render the selected mesh appearance with expressions, blinking and audio-driven lips. Build the project in Mesh Avatar Studio before importing; images alone and incomplete projects are not supported. Imported images are kept locally and are not included in the CharaDock repository or `.purupuru` exports. The ESP32 portrait renderer continues to use the character’s existing portrait assets.
 
 ## Use a Keshin2D appearance
+
+Sepia, Towa and Sage each include a Keshin2D model that preserves the angle and expressions of their original illustration. Each character defaults to this model until you choose an appearance. The previous appearance is available under **Character → Appearance**.
 
 Select Kohaku and open **Character → Appearance** to switch between **Keshin2D · Kohaku (Original)** and **Keshin2D · Kohaku (Cartoon)**. Both are appearances for the same character. When Kohaku smiles, each model uses its own smiling-eye artwork while her mouth follows her voice. [Watch both appearances (15 seconds, silent)](site/assets/keshin2d-kohaku.mp4).
 

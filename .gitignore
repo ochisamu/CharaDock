@@ -32,6 +32,7 @@ wheels/
 *.exe
 *.msi
 *.zip
+!desktop/avatar-studio/keshin-workflow.zip
 *.7z
 
 # Local settings and generated app data

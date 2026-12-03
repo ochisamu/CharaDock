@@ -1,7 +1,7 @@
 {
   "name": "charadock",
-  "version": "0.9.1",
-  "storePackageVersion": "0.9.1.0",
+  "version": "0.9.2",
+  "storePackageVersion": "0.9.2.0",
   "description": "CharaDock is a transparent Windows desktop companion powered by PuruPuru PNGTuber and Codex app-server with Sign in with ChatGPT.",
   "main": "desktop/main.cjs",
   "author": "ochisamu",
@@ -114,6 +114,8 @@
         "DISTRIBUTION_ASSET_LICENSE.md",
         "THIRD_PARTY_NOTICES.md",
         "!node_modules/agent-desktop/bin/*{darwin,linux}*",
+        "!node_modules/sherpa-onnx-{linux,darwin}-*/**/*",
+        "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**/*",
         "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
         "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*"
@@ -163,6 +165,8 @@
         "THIRD_PARTY_NOTICES.md",
         "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
         "!node_modules/agent-desktop/bin/*{win32,linux}*",
+        "!node_modules/sherpa-onnx-{linux,win}-*/**/*",
+        "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-node/bin/napi-v6/win32/**/*",
         "!node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/**/*"
       ],

@@ -7,23 +7,105 @@ const path = require('node:path');
 const { keshinAppearances } = require('../lib/keshin-avatar.cjs');
 const { Preferences } = require('../lib/preferences.cjs');
 
-test('both native Keshin2D selections retain their own model and persist only for Kohaku', t => {
+test('bundled Keshin2D appearances persist only for their own character and have all layer files', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keshin-prefs-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const file = path.join(dir, 'preferences.json');
   const preferences = new Preferences(file);
   const label = ja => ja;
-  const variants = keshinAppearances('amber-avatar', label);
-  assert.deepEqual(variants.map(item => item.model), ['kohaku', 'kohaku-toon']);
-  assert.deepEqual(keshinAppearances('sage-avatar', label), []);
-  for (const { id, model } of variants) {
-    preferences.patch({characterAvatarSelections: {'amber-avatar': id, 'sage-avatar': id}});
-    const restored = new Preferences(file).data.characterAvatarSelections;
-    assert.equal(restored['amber-avatar'], id);
-    assert.equal(restored['sage-avatar'], undefined);
-    const root = path.join(__dirname, '../../assets/amber-avatar/keshin2d', model);
-    const data = JSON.parse(fs.readFileSync(path.join(root, 'model.json'), 'utf8'));
-    for (const layer of data.layers) assert.ok(fs.statSync(path.join(root, 'parts', layer.src)).size > 0);
+  const installedKohaku = keshinAppearances('amber-avatar', label).map(item => item.model);
+  for (const model of ['kohaku', 'kohaku-toon']) assert.ok(installedKohaku.includes(model));
+  for (const owner of ['amber-avatar','bronze-avatar','towa-avatar','sage-avatar']) {
+    const root = path.join(__dirname, '../../assets', owner, 'keshin2d');
+    const expected = fs.existsSync(root) ? fs.readdirSync(root).filter(model =>
+      fs.existsSync(path.join(root, model, 'model.json'))).sort() : [];
+    const variants = keshinAppearances(owner, label);
+    assert.deepEqual(variants.map(item => item.model).sort(), expected);
+    const other = owner === 'sage-avatar' ? 'amber-avatar' : 'sage-avatar';
+    for (const {id, model} of variants) {
+      preferences.patch({characterAvatarSelections: {[owner]: id, [other]: id}});
+      const restored = new Preferences(file).data.characterAvatarSelections;
+      assert.equal(restored[owner], id);
+      assert.equal(restored[other], undefined);
+      const data = JSON.parse(fs.readFileSync(path.join(root, model, 'model.json'), 'utf8'));
+      for (const layer of data.layers) assert.ok(fs.statSync(path.join(root, model, 'parts', layer.src)).size > 0);
+    }
+  }
+});
+
+test('retired front editions fall back to the bundled originals after restart', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keshin-front-prefs-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'preferences.json');
+  const owners = [['bronze-avatar', 'sepia'], ['towa-avatar', 'towa'], ['sage-avatar', 'sage']];
+  const selections = Object.fromEntries(owners.map(([owner, model]) => [owner, 'keshin2d-' + model + '-front']));
+  fs.writeFileSync(file, JSON.stringify({characterAvatarSelections: selections}));
+  const restored = new Preferences(file).data.characterAvatarSelections;
+  for (const [owner, original] of owners) {
+    assert.equal(restored[owner], undefined);
+    assert.deepEqual(keshinAppearances(owner, ja => ja).map(item => item.model), [original]);
+  }
+});
+
+test('the original cast has independent brow artwork on both sides for emotion changes', () => {
+  for (const [owner, model] of [['amber-avatar','kohaku'], ['bronze-avatar','sepia'], ['towa-avatar','towa'], ['sage-avatar','sage']]) {
+    const dir = path.join(__dirname, '../../assets', owner, 'keshin2d', model);
+    const {layers} = JSON.parse(fs.readFileSync(path.join(dir, 'model.json'), 'utf8'));
+    const brows = ['眉R', '眉L'].map(name => layers.find(layer => layer.name === name));
+    for (const brow of brows) {
+      assert.ok(brow && brow.w > 4 && brow.h > 4, model + ' needs movable eyebrow artwork');
+      assert.ok(fs.existsSync(path.join(dir, 'parts', brow.src)));
+    }
+    assert.notEqual(brows[0].src, brows[1].src);
+  }
+});
+
+test('the angled eyelids follow tracks registered to both closed-eye drawings', () => {
+  for (const [owner, model] of [['bronze-avatar','sepia'], ['towa-avatar','towa'], ['sage-avatar','sage']]) {
+    const file = path.join(__dirname, '../../assets', owner, 'keshin2d', model, 'model.json');
+    const {curves, layers} = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const side of ['R', 'L']) {
+      const eye = curves['eye' + side];
+      for (const index of [2, 3, 4]) {
+        assert.ok(layers.some(layer => layer.name === '目コマ' + index + side), model + ' needs intermediate blink artwork');
+      }
+      for (const [key, name] of [['blinkLine', '閉じ目'], ['smileLine', '笑い目']]) {
+        const track = eye[key];
+        const sprite = layers.find(layer => layer.name === name + side);
+        assert.ok(Array.isArray(track) && track.length >= 2, model + ' needs a ' + key + ' track');
+        assert.ok(track.every(y => Number.isFinite(y) && y >= sprite.y && y < sprite.y + sprite.h));
+      }
+    }
+  }
+});
+
+test('paired Link clients can load the original and alternate appearances and their artwork', async t => {
+  const {RemoteCompanionServer} = require('../lib/remote-server.cjs');
+  const server = new RemoteCompanionServer({rootDir: path.join(__dirname, '../remote'),
+    address:'127.0.0.1', port:0, allowLoopbackForTests:true, callbacks:{}});
+  await server.start();
+  t.after(() => server.stop());
+  const origin = server.origin();
+  const pair = await fetch(origin+'/api/pair', {method:'POST',
+    headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({token:new URLSearchParams(new URL(server.pairingUrl()).hash.slice(1)).get('token')})});
+  assert.equal(pair.status, 200);
+  const headers = {Cookie:pair.headers.get('set-cookie').split(';')[0]};
+  const models = [
+    ['amber-avatar','kohaku'], ['amber-avatar','kohaku-toon'],
+    ['bronze-avatar','sepia'], ['towa-avatar','towa'], ['sage-avatar','sage'],
+  ];
+  for (const [owner, model] of models) {
+    const url = origin+'/assets/'+owner+'/keshin2d/'+model;
+    assert.equal((await fetch(url+'/model.json')).status, 401);
+    const response = await fetch(url+'/model.json', {headers});
+    assert.equal(response.status, 200);
+    const {layers} = await response.json();
+    const iris = layers.find(layer => layer.name === '瞳ベースR');
+    const texture = await fetch(url+'/parts/'+iris.src, {headers});
+    assert.equal(texture.status, 200);
+    assert.equal(texture.headers.get('content-type'), 'image/png');
+    assert.equal(Buffer.from(await texture.arrayBuffer()).toString('ascii', 1, 4), 'PNG');
   }
 });
 

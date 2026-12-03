@@ -47,5 +47,5 @@ test("IPC and Live hooks are restricted and generation requires emotion validati
   assert.match(source, /gate\.tool\(params\.arguments, String\(params\.turnId/);
   assert.match(source, /transcript\/done" && params\.role === "user"[\s\S]*?liveInputDecisions\.finish/);
   assert.match(source, /transcript\/delta" && params\.role === "user"[\s\S]*?liveInputDecisions\.delta\(params\.delta\)/);
-  assert.match(source, /requireRlcd42: true, requireEmotions: true/);
+  assert.match(source, /await readStudioModel\(path.join\(jobDirectory, "output"\)\)/);
 });

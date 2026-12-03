@@ -401,6 +401,8 @@ The optional local VRM renderer bundles [Three.js](https://github.com/mrdoob/thr
 
 ## Keshin2D
 
+Avatar Studio includes the upstream Keshin2D authoring guides, partsgen tools, templates and preview code in `desktop/avatar-studio/keshin-workflow.zip`. The archive includes the MIT license. CharaDock uses ephemeral Codex image jobs, recovers an image from its own job log, and adds optional skin, neck and eyelash extraction settings for original illustrations. The Real-ESRGAN executable and its models are installed separately.
+
 The WebGL2 avatar renderer and key-shape code in `vendor/keshin2d` come from [Keshin2D](https://github.com/rotejin/Keshin2D), copyright © 2026 ろてじん. Its MIT license is included in `vendor/keshin2d/LICENSE`. CharaDock adapted the renderer for model selection, animation inputs and playback. The playback vowel estimator in `speech.js` uses the LPC and formant calculations from Keshin2D’s `js/lipsync.js`. The sandboxed mascot preload embeds the same estimator.
 
 The iris bounce and shimmer calculations in `vendor/keshin2d/player.js` derive from PuruPuru PNGTuber, copyright 2026 masa, under the Apache License 2.0, as documented in [Keshin2D’s third-party notices](https://github.com/rotejin/Keshin2D/blob/main/THIRD_PARTY_NOTICES.md). See the bundled `LICENSE` and `NOTICE`.

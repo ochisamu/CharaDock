@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 
 const { EmbeddedSherpaVad, SILERO_VAD_MODEL, SILERO_VAD_PROFILES } = require("../lib/sherpa-vad.cjs");
@@ -8,6 +11,29 @@ test("Silero VAD uses the verified official sherpa-onnx model", () => {
   assert.equal(SILERO_VAD_MODEL.bytes, 643_854);
   assert.match(SILERO_VAD_MODEL.downloadUrl, /^https:\/\/github\.com\/k2-fsa\/sherpa-onnx\/releases\/download\/asr-models\//);
   assert.match(SILERO_VAD_MODEL.sha256, /^[a-f0-9]{64}$/);
+});
+
+test("Silero VAD reports a download connection failure and can retry", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "silero-download-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const connectionFailure = new TypeError("fetch failed");
+  let attempts = 0;
+  const vad = new EmbeddedSherpaVad(directory, {
+    fetchImpl: async (url, { signal }) => {
+      assert.equal(url, SILERO_VAD_MODEL.downloadUrl);
+      assert.ok(signal instanceof AbortSignal);
+      if (++attempts > 1) return new Response(null, { status: 403 });
+      return new Response(new ReadableStream({
+        pull(controller) { controller.error(connectionFailure); },
+      }));
+    },
+  });
+
+  await assert.rejects(vad.ensureModel(), (error) =>
+    /Silero VAD.*プロキシ設定/.test(error.message) && error.cause === connectionFailure);
+  assert.deepEqual(fs.readdirSync(directory), []);
+  await assert.rejects(vad.ensureModel(), /HTTP 403/);
+  assert.equal(attempts, 2);
 });
 
 test("Silero VAD sensitivity raises the speech threshold in noisy environments", () => {

@@ -65,11 +65,15 @@ function createControlIndicator({ BrowserWindow, readState, answer }) {
     return window;
   }
 
+  function destroySurface(window) {
+    if (window && !window.isDestroyed()) window.destroy();
+  }
+
   function close() {
     clearInterval(timer);
     timer = null;
-    badge?.destroy();
-    pointer?.destroy();
+    destroySurface(badge);
+    destroySurface(pointer);
     badge = pointer = null;
     lastLabel = "";
   }
@@ -85,8 +89,8 @@ function createControlIndicator({ BrowserWindow, readState, answer }) {
     const { workArea } = state.display;
     const key = (state.card?.id || state.takeoverId || "") + state.label;
     const width = state.card ? Math.min(424, workArea.width) : 232;
-    if (lastLabel !== key) {
-      badge?.destroy();
+    if (!badge || badge.isDestroyed() || lastLabel !== key) {
+      destroySurface(badge);
       lastLabel = key;
       // Labels are fixed application strings, never browser or model text.
       if (state.card) {
@@ -111,10 +115,10 @@ function createControlIndicator({ BrowserWindow, readState, answer }) {
     place(badge, workArea.x + Math.round((workArea.width - width) / 2), workArea.y + 12);
     const point = state.point;
     if (point) {
-      pointer ??= surface(40, 40, '<div class="ring"></div>');
+      if (!pointer || pointer.isDestroyed()) pointer = surface(40, 40, '<div class="ring"></div>');
       place(pointer, Math.round(point.x) - 20, Math.round(point.y) - 20);
     } else if (pointer) {
-      pointer.destroy();
+      destroySurface(pointer);
       pointer = null;
     }
     timer ??= setInterval(update, 100);

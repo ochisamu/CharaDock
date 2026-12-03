@@ -4,8 +4,8 @@ const { EmbeddedTtsModels } = require("./tts-model-download.cjs");
 const manifest = require("./haru-model-manifest.json");
 
 class HaruServer {
-  constructor(directory, { spawnImpl = spawn, startupTimeoutMs = 120_000 } = {}) {
-    this.models = new EmbeddedTtsModels(directory, { models: { [manifest.id]: manifest } });
+  constructor(directory, { fetchImpl = globalThis.fetch, spawnImpl = spawn, startupTimeoutMs = 120_000 } = {}) {
+    this.models = new EmbeddedTtsModels(directory, { fetchImpl, models: { [manifest.id]: manifest } });
     this.spawn = spawnImpl;
     this.startupTimeoutMs = startupTimeoutMs;
   }

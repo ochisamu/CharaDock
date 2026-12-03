@@ -39,15 +39,20 @@ class EmbeddedSherpaVad {
   async downloadModel() {
     fs.mkdirSync(this.baseDirectory, { recursive: true });
     const temporary = `${this.modelPath}.download`;
+    const signal = AbortSignal.timeout(30_000);
+    const reportNetworkFailure = (cause) => {
+      const reason = signal.aborted ? "ダウンロードがタイムアウトしました。" : "ダウンロード中に通信エラーが発生しました。";
+      throw new Error(`Silero VADの${reason} Windowsのプロキシ設定とGitHubへの接続を確認してください。`, { cause });
+    };
     try {
-      const response = await this.fetchImpl(SILERO_VAD_MODEL.downloadUrl, { redirect: "follow" });
+      const response = await this.fetchImpl(SILERO_VAD_MODEL.downloadUrl, { redirect: "follow", signal }).catch(reportNetworkFailure);
       if (!response?.ok || !response.body) throw new Error(`Silero VADをダウンロードできませんでした (HTTP ${response?.status || "unknown"})`);
       const output = fs.openSync(temporary, "w", 0o600);
       const hash = crypto.createHash("sha256");
       try {
         const reader = response.body.getReader();
         while (true) {
-          const { done, value } = await reader.read();
+          const { done, value } = await reader.read().catch(reportNetworkFailure);
           if (done) break;
           const chunk = Buffer.from(value);
           fs.writeSync(output, chunk);

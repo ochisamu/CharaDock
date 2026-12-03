@@ -118,8 +118,10 @@ class KeshinAvatarStore {
     return [...this.records.values()].filter(r=>r.characterId===characterId).map(r=>({id:r.id,label:'Keshin2D · '+r.label}));
   }
   async import(input,characterId,fileName) {
+    return this.install(await readPackage(input,fileName),characterId);
+  }
+  install(pack,characterId) {
     check(/^[\w-]{1,100}$/.test(characterId), 'キャラクターを選んでください。');
-    const pack = await readPackage(input,fileName);
     const existing = [...this.records.values()].find(r=>r.characterId===characterId && r.version===pack.version);
     if (existing) return existing.id;
     check(this.list(characterId).length<20, 'Keshin2Dモデルはキャラクターごとに20個までです。');
@@ -137,6 +139,12 @@ class KeshinAvatarStore {
   descriptor(characterId,id) {
     const r=this.records.get(id);
     return r?.characterId===characterId ? {id,characterId,version:r.version,kind:'keshin2d'} : null;
+  }
+  removeCharacter(characterId) {
+    for (const {id} of this.list(characterId)) {
+      fs.rmSync(path.join(this.root, id), {recursive:true, force:true});
+      this.records.delete(id);
+    }
   }
   read(characterId,id,file) {
     const r=this.records.get(id);

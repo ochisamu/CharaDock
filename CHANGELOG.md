@@ -4,6 +4,13 @@ All notable changes to CharaDock will be documented here.
 
 ## Unreleased
 
+## 0.9.2 - 2026-12-03
+
+- Create Keshin2D characters from a single illustration in Codex Avatar Studio. The generated appearances work on desktop and CharaDock Link, with image exports for supported companion displays.
+- Add original-illustration Keshin2D appearances for Sepia, Towa and Sage. Switch appearances from the character settings on desktop or Link.
+- Allow a Codex Work request to move between desktop apps and browser tabs when PC and browser control is enabled.
+- Follow the Windows system proxy when downloading speech models, including the Silero model used for hands-free speech detection on StackChan. Improve diagnostics when the Silero download fails.
+
 ## 0.9.1 - 2026-11-28
 
 - Import Keshin2D appearances on desktop and CharaDock Link. Switch between Kohaku’s original and cartoon looks, with voice-driven mouth shapes, smiling eyes and occasional idle glances.

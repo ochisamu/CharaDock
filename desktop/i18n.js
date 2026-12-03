@@ -287,6 +287,7 @@
     "80MBまで": "Up to 80 MB",
     "クリックまたはD&D · 80MBまで": "Click or drag and drop · up to 80 MB",
     "一枚絵からキャラクターを追加": "Create a character from one image",
+    "原画から、視線・まばたき・口パクが動くKeshin2Dモデルと、端末で使う表情を作ります。": "Create a Keshin2D model with gaze, blinking and lip sync, plus expressions for connected devices.",
     "目の開閉×口3段階の6差分と、独立して揺れる前髪を生成し、画素単位の品質検査後に追加します。": "Generates six eye/mouth states and a separately moving front-hair layer, then validates quality pixel by pixel.",
     "Codexのみ": "Codex only",
     "画像を選択": "Choose image",
