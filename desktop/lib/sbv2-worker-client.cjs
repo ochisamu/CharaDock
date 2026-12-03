@@ -31,6 +31,7 @@ class Sbv2WorkerClient {
     executablePath = process.execPath,
     workerPath = path.join(__dirname, "sbv2-worker.cjs"),
     cacheDirectory,
+    legacyCacheDirectory = "",
     assetOrigin,
     assetToken,
     forkImpl = fork,
@@ -39,6 +40,7 @@ class Sbv2WorkerClient {
     this.executablePath = executablePath;
     this.workerPath = workerPath;
     this.cacheDirectory = String(cacheDirectory || "");
+    this.legacyCacheDirectory = legacyCacheDirectory;
     this.assetOrigin = assetOrigin;
     this.assetToken = assetToken;
     this.forkImpl = forkImpl;
@@ -57,6 +59,7 @@ class Sbv2WorkerClient {
         ...process.env,
         ELECTRON_RUN_AS_NODE: "1",
         CHARADOCK_SBV2_CACHE_DIR: this.cacheDirectory,
+        CHARADOCK_SBV2_LEGACY_CACHE_DIR: this.legacyCacheDirectory,
         CHARADOCK_SBV2_ASSET_ORIGIN: this.assetOrigin,
         CHARADOCK_SBV2_ASSET_TOKEN: this.assetToken,
       },

@@ -4,6 +4,10 @@ All notable changes to CharaDock will be documented here.
 
 ## Unreleased
 
+## 0.9.4 - 2026-12-04
+
+- Fix Style-Bert-VITS2 JP-Extra model imports on Microsoft Store installations where AppData Roaming cannot hold new model files. Store new AIVMX files and downloaded JP-Extra assets in the app's local data folder and keep existing Roaming models and caches available.
+
 ## 0.9.3 - 2026-12-03
 
 - Set a download proxy for all speech models that CharaDock retrieves, including the first-run JP-Extra language dictionary and DeBERTa model. Leave the address blank to use the system proxy settings.

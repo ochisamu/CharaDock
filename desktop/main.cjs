@@ -346,6 +346,7 @@ const { downloadVerifiedFile, EmbeddedTtsModels } = require("./lib/tts-model-dow
 const { ttsSetupGuidance } = require("./lib/tts-readiness.cjs");
 const { MAX_MODEL_BYTES: MAX_SBV2_MODEL_BYTES, Sbv2ModelLibrary } = require("./lib/sbv2-models.cjs");
 const { Sbv2WorkerClient } = require("./lib/sbv2-worker-client.cjs");
+const { windowsStoreLocalState } = require("./lib/windows-store-data.cjs");
 const { DiagnosticLog, createSupportBundle, diagnosticsAsText, redactDiagnosticText, sanitizeDiagnosticValue } = require("./lib/support-diagnostics.cjs");
 const { RELEASES_PAGE_URL, checkForAppUpdate, detectAppPackageKind, updateDestination } = require("./lib/app-update.cjs");
 const { prepareKeshinStudio, readStudioModel, checkStudioPrerequisites, devicePoses } = require("./lib/keshin-studio.cjs");
@@ -16392,9 +16393,19 @@ async function boot() {
     },
   });
   await localServer.start();
-  sbv2ModelLibrary = new Sbv2ModelLibrary(path.join(app.getPath("userData"), "sbv2-models"));
+  const userData = app.getPath("userData");
+  const storeLocalState = developmentUserDataArgument < 0 ? windowsStoreLocalState({
+    windowsStore: process.windowsStore,
+    executablePath: process.execPath,
+    localAppData: process.env.LOCALAPPDATA,
+  }) : "";
+  const sbv2Data = storeLocalState || userData;
+  sbv2ModelLibrary = new Sbv2ModelLibrary(path.join(sbv2Data, "sbv2-models"), {
+    legacyDirectory: storeLocalState ? path.join(userData, "sbv2-models") : "",
+  });
   sbv2Worker = new Sbv2WorkerClient({
-    cacheDirectory: path.join(app.getPath("userData"), "sbv2-cache"),
+    cacheDirectory: path.join(sbv2Data, "sbv2-cache"),
+    legacyCacheDirectory: storeLocalState ? path.join(userData, "sbv2-cache") : "",
     assetOrigin: localServer.origin(),
     assetToken: sbv2Assets.token,
     onProgress: (progress) => {

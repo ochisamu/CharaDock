@@ -43,8 +43,9 @@ function normalizeManifest(manifest = {}) {
 }
 
 class Sbv2ModelLibrary {
-  constructor(baseDirectory) {
+  constructor(baseDirectory, { legacyDirectory = "" } = {}) {
     this.baseDirectory = path.resolve(baseDirectory);
+    this.legacyDirectory = legacyDirectory ? path.resolve(legacyDirectory) : "";
   }
 
   modelDirectory(modelOrId) {
@@ -54,7 +55,11 @@ class Sbv2ModelLibrary {
   }
 
   modelPath(modelOrId) {
-    return path.join(this.modelDirectory(modelOrId), "model.aivmx");
+    const directory = this.modelDirectory(modelOrId);
+    const model = path.join(directory, "model.aivmx");
+    if (!this.legacyDirectory || fs.existsSync(model)) return model;
+    const legacy = path.join(this.legacyDirectory, path.basename(directory), "model.aivmx");
+    return fs.existsSync(legacy) ? legacy : model;
   }
 
   isReady(model) {
@@ -135,7 +140,7 @@ class Sbv2ModelLibrary {
   remove(models, modelId) {
     const list = Array.isArray(models) ? models : [];
     if (!list.some((model) => model.id === modelId)) throw new Error("削除するJP-Extraモデルが見つかりません。");
-    fs.rmSync(this.modelDirectory(modelId), { recursive: true, force: true });
+    fs.rmSync(path.dirname(this.modelPath(modelId)), { recursive: true, force: true });
     return list.filter((model) => model.id !== modelId);
   }
 }
