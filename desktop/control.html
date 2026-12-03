@@ -769,6 +769,17 @@
             </details>
             <p id="voiceInputStatus" class="inline-status settings-status" role="status"></p>
           </section>
+          <details id="modelDownloadProxySettings" class="settings-disclosure card settings-disclosure-card">
+            <summary><strong>音声モデルのダウンロード用プロキシ</strong></summary>
+            <form id="modelDownloadProxyForm" class="settings-disclosure-body">
+              <label>プロキシサーバー
+                <input id="modelDownloadProxyInput" type="text" inputmode="url" placeholder="http://proxy.example.com:8080" maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="modelDownloadProxyHint modelDownloadProxyStatus" />
+              </label>
+              <p id="modelDownloadProxyHint" class="hint">空欄にするとシステムのプロキシ設定を使います。次の音声モデルの取得から適用されます。</p>
+              <div class="button-row"><button id="saveModelDownloadProxyButton" class="button button-secondary" type="submit">保存</button></div>
+              <p id="modelDownloadProxyStatus" class="inline-status settings-status" role="status"></p>
+            </form>
+          </details>
         </section>
       </section>
 

@@ -2,6 +2,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createSbv2AssetFetch } = require("./sbv2-asset-download.cjs");
 
 function cacheKey(value) {
   return crypto.createHash("sha256").update(String(value)).digest("hex");
@@ -45,6 +46,7 @@ function diskCacheStorage(rootDirectory) {
 const cacheDirectory = String(process.env.CHARADOCK_SBV2_CACHE_DIR || "");
 if (!cacheDirectory) throw new Error("JP-Extra共通モデルのキャッシュ先がありません。");
 globalThis.caches = diskCacheStorage(cacheDirectory);
+globalThis.fetch = createSbv2AssetFetch(process.env.CHARADOCK_SBV2_ASSET_ORIGIN, process.env.CHARADOCK_SBV2_ASSET_TOKEN);
 
 let apiPromise;
 let dictionaryPromise;
@@ -87,9 +89,15 @@ async function commonAssets(id) {
   const api = await loadApi();
   dictionaryPromise ||= api.getDictionary({
     onProgress: ({ loaded, total }) => downloadProgress(id, "dictionary", { loaded, total: total || 0 }),
+  }).catch((error) => {
+    dictionaryPromise = undefined;
+    throw error;
   });
   debertaAssetsPromise ||= api.getDeberta({
     onProgress: ({ path: assetPath, loaded, total }) => downloadProgress(id, "deberta", { path: assetPath, loaded, total: total || 0 }),
+  }).catch((error) => {
+    debertaAssetsPromise = undefined;
+    throw error;
   });
   const [dict, deberta] = await Promise.all([dictionaryPromise, debertaAssetsPromise]);
   return { api, dict, deberta };

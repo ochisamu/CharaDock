@@ -331,6 +331,8 @@ const {
 } = require("./lib/piper-plus.cjs");
 const { EmbeddedSherpaOnnx } = require("./lib/sherpa-embedded.cjs");
 const { EmbeddedSherpaVad, SILERO_VAD_PROFILES } = require("./lib/sherpa-vad.cjs");
+const { createModelDownloadFetch, normalizeModelDownloadProxy } = require("./lib/model-download-proxy.cjs");
+const { createSbv2AssetDownload } = require("./lib/sbv2-asset-download.cjs");
 const { DeviceSpeechGate } = require("./lib/device-speech-gate.cjs");
 const { StreamingSpeechRecognition, resampleLinear } = require("./lib/streaming-speech-recognition.cjs");
 const { SpeechEnhancement } = require("./lib/speech-enhancement.cjs");
@@ -12333,6 +12335,22 @@ function registerIpc() {
     await prepareAgentBrowser();
     return true;
   });
+  ipcMain.handle("settings:setModelDownloadProxy", (event, value) => {
+    assertTrustedSender(event, "control");
+    const proxy = normalizeModelDownloadProxy(value);
+    if (proxy === null) return { error: mainText(
+      "プロキシのアドレスを確認してください。http://、https://、socks5:// を使えます。",
+      "Check the proxy address. You can use http://, https:// or socks5://.",
+    ) };
+    const previousProxy = preferences.data.modelDownloadProxy;
+    try {
+      preferences.patch({ modelDownloadProxy: proxy });
+    } catch (error) {
+      preferences.data.modelDownloadProxy = previousProxy;
+      throw error;
+    }
+    return { proxy };
+  });
   ipcMain.handle("settings:save", async (event, patch) => {
     assertTrustedSender(event);
     const previousBackend = preferences.data.backend;
@@ -16310,8 +16328,11 @@ async function boot() {
   if (availableIrodoriVoice && availableIrodoriVoice.id !== preferences.data.irodoriVoiceId) {
     preferences.patch({ irodoriVoiceId: availableIrodoriVoice.id });
   }
-  // Use Chromium's system proxy resolution for desktop speech model downloads.
-  const modelDownloadOptions = { fetchImpl: net.fetch };
+  const modelDownloadOptions = { fetchImpl: createModelDownloadFetch({
+    getProxy: () => preferences.data.modelDownloadProxy,
+    systemFetch: net.fetch,
+    createSession: (partition) => session.fromPartition(partition, { cache: false }),
+  }) };
   embeddedSherpaOnnx = new EmbeddedSherpaOnnx(path.join(app.getPath("userData"), "sherpa-onnx-models"), {
     ...modelDownloadOptions,
     modelId: preferences.data.sherpaModelId,
@@ -16359,9 +16380,23 @@ async function boot() {
   if (!preferences.data.irodoriMfModelDirectory && irodoriModelStatus(localMfDirectory, "", null, { version: "v4-mf", mode: "design" }).modelReady) {
     preferences.patch({ irodoriMfModelDirectory: localMfDirectory });
   }
+  const sbv2Assets = createSbv2AssetDownload(modelDownloadOptions.fetchImpl);
+  localServer = new MascotStaticServer(projectRoot, {
+    getKeshinAsset: readSelectedKeshinAsset,
+    getMeshAsset: readSelectedMeshAsset,
+    getLivlivAsset: readSelectedLivlivAsset,
+    serveSbv2Asset: sbv2Assets.serve,
+    onInput: (input) => {
+      const expression = remoteExpression(input, activeCharacter().id);
+      if (expression) remoteServer?.publish("expression", expression);
+    },
+  });
+  await localServer.start();
   sbv2ModelLibrary = new Sbv2ModelLibrary(path.join(app.getPath("userData"), "sbv2-models"));
   sbv2Worker = new Sbv2WorkerClient({
     cacheDirectory: path.join(app.getPath("userData"), "sbv2-cache"),
+    assetOrigin: localServer.origin(),
+    assetToken: sbv2Assets.token,
     onProgress: (progress) => {
       sbv2RuntimeProgress = progress;
       controlWindow?.webContents.send("tts:sbv2Progress", progress);
@@ -16375,11 +16410,6 @@ async function boot() {
   }
   cleanupStaleTemporaryInputs();
   if (process.argv.includes("--smoke-test")) preferences.patch({ onboardingComplete: false });
-  localServer = new MascotStaticServer(projectRoot, { getKeshinAsset: readSelectedKeshinAsset, getMeshAsset: readSelectedMeshAsset, getLivlivAsset: readSelectedLivlivAsset, onInput: input => {
-    const expression = remoteExpression(input, activeCharacter().id);
-    if (expression) remoteServer?.publish("expression", expression);
-  } });
-  await localServer.start();
   localServer.setSnapshot(buildAvatarSnapshot(preferences.data.characterId), false);
   if (preferences.data.remoteAccessEnabled
     && !process.argv.includes("--smoke-test")

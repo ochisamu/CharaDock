@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
   personalTabExtension: () => ipcRenderer.invoke("settings:personalTabExtension"),
   prepareAgentBrowser: () => ipcRenderer.invoke("settings:prepareAgentBrowser"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
+  setModelDownloadProxy: (value) => ipcRenderer.invoke("settings:setModelDownloadProxy", value),
   getRemoteStatus: () => ipcRenderer.invoke("remote:getStatus"),
   setRemoteConfig: (settings) => ipcRenderer.invoke("remote:setConfig", settings),
   listAtomEchoPorts: () => ipcRenderer.invoke("atomEcho:listPorts"),

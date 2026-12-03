@@ -7,6 +7,20 @@ const test = require("node:test");
 
 const { Preferences } = require("../lib/preferences.cjs");
 
+test("model download proxy persists and older profiles use the system proxy", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-proxy-prefs-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, "preferences.json");
+  fs.writeFileSync(file, "{}");
+  const preferences = new Preferences(file);
+  assert.equal(preferences.publicState().modelDownloadProxy, "");
+  preferences.patch({ modelDownloadProxy: "http://proxy.example:8080" });
+  const reopened = new Preferences(file);
+  assert.equal(reopened.publicState().modelDownloadProxy, "http://proxy.example:8080");
+  reopened.patch({ modelDownloadProxy: "" });
+  assert.equal(new Preferences(file).publicState().modelDownloadProxy, "");
+});
+
 test("living address mode persists while invalid modes remain rejected", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-living-prefs-"));
   const file = path.join(directory, "preferences.json");

@@ -24,6 +24,7 @@ const {
 } = require("./mcp-servers.cjs");
 
 const { normalizeSpeechCppSettings, speechCppSteps, speechCppVariant } = require("./speech-cpp-settings.cjs");
+const { normalizeModelDownloadProxy } = require("./model-download-proxy.cjs");
 
 const DEFAULT_IRODORI_VOICES = Object.freeze(BUNDLED_IRODORI_VOICES.map(({ sourceFileName: _sourceFileName, ...voice }) => Object.freeze({ ...voice })));
 const DEFAULT_CHARACTER_TTS_PROFILES = Object.freeze({
@@ -68,6 +69,7 @@ const DEFAULTS = Object.freeze({
   mouseFollow: true,
   launchAtLogin: false,
   ttsEnabled: true,
+  modelDownloadProxy: "",
   ttsProvider: "system",
   styleBertVits2Url: "http://localhost:5000",
   styleBertVits2ModelId: 0,
@@ -500,6 +502,7 @@ class Preferences {
       if (typeof this.data.englishPronunciationDictionary !== "string") this.data.englishPronunciationDictionary = "";
       this.data.englishPronunciationDictionary = this.data.englishPronunciationDictionary.slice(0, 12_000);
       Object.assign(this.data, normalizeSpeechCppSettings(this.data));
+      this.data.modelDownloadProxy = normalizeModelDownloadProxy(this.data.modelDownloadProxy) ?? "";
       for (const key of ["speechCppExecutablePath", "speechCppModelPath", "speechCppSmallModelPath"]) this.data[key] = typeof this.data[key] === "string" ? this.data[key].slice(0,1000) : "";
       if (typeof this.data.piperPlusExecutablePath !== "string") this.data.piperPlusExecutablePath = "";
       if (typeof this.data.piperPlusModelPath !== "string") this.data.piperPlusModelPath = "";

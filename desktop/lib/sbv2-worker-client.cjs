@@ -31,12 +31,16 @@ class Sbv2WorkerClient {
     executablePath = process.execPath,
     workerPath = path.join(__dirname, "sbv2-worker.cjs"),
     cacheDirectory,
+    assetOrigin,
+    assetToken,
     forkImpl = fork,
     onProgress = null,
   } = {}) {
     this.executablePath = executablePath;
     this.workerPath = workerPath;
     this.cacheDirectory = String(cacheDirectory || "");
+    this.assetOrigin = assetOrigin;
+    this.assetToken = assetToken;
     this.forkImpl = forkImpl;
     this.onProgress = onProgress;
     this.child = null;
@@ -49,7 +53,13 @@ class Sbv2WorkerClient {
     if (this.child?.connected) return this.child;
     const child = this.forkImpl(this.workerPath, [], {
       execPath: this.executablePath,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CHARADOCK_SBV2_CACHE_DIR: this.cacheDirectory },
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: "1",
+        CHARADOCK_SBV2_CACHE_DIR: this.cacheDirectory,
+        CHARADOCK_SBV2_ASSET_ORIGIN: this.assetOrigin,
+        CHARADOCK_SBV2_ASSET_TOKEN: this.assetToken,
+      },
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       serialization: "json",
       windowsHide: true,

@@ -199,6 +199,7 @@
     { target: "#voiceInputCard", ja: "マイクと音声認識", en: "Microphone and speech recognition", keywords: "stt sherpa vad realtime 音声入力", popular: true },
     { target: "#voiceCaptureDetails", fallback: "#speechInputProviderSelect", ja: "マイク感度と自動送信の待ち時間", en: "Microphone sensitivity and auto-send delay", keywords: "vad countdown threshold カウントダウン" },
     { target: "#speechNoiseDetails", ja: "音声入力のノイズ低減", en: "Microphone noise reduction", keywords: "re-use reuse denoise ノイズオフ" },
+    { target: "#modelDownloadProxySettings", ja: "音声モデルのダウンロード用プロキシ", en: "Speech model download proxy", keywords: "network http https socks proxy download silero stackchan 接続 ネットワーク" },
     { target: "#handsFreeAddressSettings", ja: "ハンズフリーの呼びかけ判定", en: "Hands-free address detection", keywords: "vad jev decisions リビング 独り言" },
     { target: "#characterVoiceCard", ja: "キャラクターの声", en: "Character voice", keywords: "tts live realtime speaker voice 読み上げ", popular: true },
     { target: "#haruSettings", ja: "Haru 4Bでローカル音声会話", en: "Local voice chat with Haru 4B", keywords: "haru speech.cpp duplex local ハル 音声会話 ローカル" },
@@ -4378,6 +4379,7 @@
 
   function syncUi() {
     i18n?.setLanguage(state.language || "ja");
+    $("#modelDownloadProxyInput").defaultValue = state.modelDownloadProxy || "";
     syncJevUi();
     renderCodexCompanion();
     document.documentElement.dataset.character = state.characterId || "amber-avatar";
@@ -7147,6 +7149,31 @@
       catch (error) { setStatus($("#voiceInputStatus"), error.message, true); }
       finally { syncSpeechEnhancementUi(); }
     });
+    $("#modelDownloadProxyForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const input = $("#modelDownloadProxyInput");
+      const button = $("#saveModelDownloadProxyButton");
+      const status = $("#modelDownloadProxyStatus");
+      if (button.disabled) return;
+      button.disabled = input.disabled = true;
+      try {
+        const result = await api.setModelDownloadProxy(input.value);
+        if (result.error) {
+          setStatus(status, result.error, true);
+          return;
+        }
+        state.modelDownloadProxy = input.defaultValue = input.value = result.proxy;
+        setStatus(status, result.proxy
+          ? localized("指定したプロキシを使います。", "The specified proxy will be used.")
+          : localized("システムのプロキシ設定を使います。", "System proxy settings will be used."));
+      } catch {
+        setStatus(status, localized("プロキシ設定を保存できませんでした。", "Could not save the proxy settings."), true);
+      } finally {
+        button.disabled = input.disabled = false;
+        if (status.classList.contains("is-error")) input.focus();
+      }
+    });
+    $("#modelDownloadProxyInput").addEventListener("input", () => setStatus($("#modelDownloadProxyStatus"), ""));
     $("#sherpaModelSelect").addEventListener("change", () => {
       saveSettings().catch((error) => setStatus($("#voiceInputStatus"), error.message, true));
     });

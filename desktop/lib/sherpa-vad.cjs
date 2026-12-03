@@ -42,7 +42,7 @@ class EmbeddedSherpaVad {
     const signal = AbortSignal.timeout(30_000);
     const reportNetworkFailure = (cause) => {
       const reason = signal.aborted ? "ダウンロードがタイムアウトしました。" : "ダウンロード中に通信エラーが発生しました。";
-      throw new Error(`Silero VADの${reason} Windowsのプロキシ設定とGitHubへの接続を確認してください。`, { cause });
+      throw new Error(`Silero VADの${reason} プロキシ設定とGitHubへの接続を確認してください。`, { cause });
     };
     try {
       const response = await this.fetchImpl(SILERO_VAD_MODEL.downloadUrl, { redirect: "follow", signal }).catch(reportNetworkFailure);

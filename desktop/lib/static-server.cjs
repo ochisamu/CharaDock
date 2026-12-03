@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const { SBV2_ASSET_ROUTE } = require("./sbv2-asset-download.cjs");
 
 const MIME = {
   ".css": "text/css; charset=utf-8",
@@ -31,10 +32,11 @@ function jsonResponse(response, status, value) {
 }
 
 class MascotStaticServer {
-  constructor(rootDir, { onInput, getKeshinAsset, getMeshAsset, getLivlivAsset } = {}) {
+  constructor(rootDir, { onInput, getKeshinAsset, getMeshAsset, getLivlivAsset, serveSbv2Asset } = {}) {
     this.getKeshinAsset = getKeshinAsset;
     this.getMeshAsset = getMeshAsset;
     this.getLivlivAsset = getLivlivAsset;
+    this.serveSbv2Asset = serveSbv2Asset;
     this.rootDir = path.resolve(rootDir);
     this.onInput = onInput;
     this.server = null;
@@ -113,6 +115,9 @@ class MascotStaticServer {
   async handle(request, response) {
     try {
       const url = new URL(request.url || "/", this.origin());
+      if (url.pathname === SBV2_ASSET_ROUTE && this.serveSbv2Asset) {
+        return this.serveSbv2Asset(request, response, url.searchParams.get("url"));
+      }
       if(request.method==='GET'&&url.pathname==='/vrm.js')return this.serveStatic('/vendor/livliv-player/vrm.js',request,response);
       if (request.method === "GET" && url.pathname.startsWith("/api/livliv/")) {
         const match = url.pathname.match(/^\/api\/livliv\/(kohaku|[a-f0-9-]{36})\/([a-zA-Z0-9_][a-zA-Z0-9_./-]*\.(?:json|png|webp|vrm))$/);
