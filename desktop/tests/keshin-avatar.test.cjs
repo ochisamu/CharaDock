@@ -79,6 +79,24 @@ test('the angled eyelids follow tracks registered to both closed-eye drawings', 
   }
 });
 
+test('Towa and Sage keep the facial artwork and neck registered through a head turn', () => {
+  for (const id of ['towa', 'sage']) {
+    const dir = path.join(__dirname, '../../assets', id + '-avatar', 'keshin2d', id);
+    const model = JSON.parse(fs.readFileSync(path.join(dir, 'model.json'), 'utf8'));
+    assert.equal(model.featureSurface, 'skin');
+    assert.equal(model.fringeSurface, 'skin');
+    const base = model.layers.find(layer => layer.name === '輪郭ベース');
+    assert.ok(model.neck.seam.length >= 2 && model.neck.blendLength > 0);
+    for (const [index, [x, y]] of model.neck.seam.entries()) {
+      assert.ok(!index || x > model.neck.seam[index - 1][0]);
+      assert.ok(base.y < y && y + model.neck.blendLength < base.y + base.h);
+    }
+    for (const side of ['R', 'L']) {
+      assert.ok(model.layers.some(layer => layer.name === '見開き目' + side));
+    }
+  }
+});
+
 test('paired Link clients can load the original and alternate appearances and their artwork', async t => {
   const {RemoteCompanionServer} = require('../lib/remote-server.cjs');
   const server = new RemoteCompanionServer({rootDir: path.join(__dirname, '../remote'),

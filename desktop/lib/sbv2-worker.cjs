@@ -1,11 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const path = require("node:path");
 const { createSbv2AssetFetch } = require("./sbv2-asset-download.cjs");
-const { diskCacheStorage } = require("./sbv2-cache.cjs");
+
+function cacheKey(value) {
+  return crypto.createHash("sha256").update(String(value)).digest("hex");
+}
+
+function diskCacheStorage(rootDirectory) {
+  const root = path.resolve(rootDirectory);
+  return {
+    async open(name) {
+      const directory = path.join(root, cacheKey(name));
+      await fs.promises.mkdir(directory, { recursive: true });
+      const fileFor = (request) => path.join(directory, `${cacheKey(typeof request === "string" ? request : request?.url)}.bin`);
+      return {
+        async match(request) {
+          try {
+            const bytes = await fs.promises.readFile(fileFor(request));
+            return new Response(bytes);
+          } catch (error) {
+            if (error?.code === "ENOENT") return undefined;
+            throw error;
+          }
+        },
+        async put(request, response) {
+          const destination = fileFor(request);
+          const temporary = `${destination}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+          const bytes = Buffer.from(await response.arrayBuffer());
+          await fs.promises.writeFile(temporary, bytes, { mode: 0o600 });
+          await fs.promises.rename(temporary, destination);
+        },
+        async delete(request) {
+          try { await fs.promises.unlink(fileFor(request)); return true; } catch (error) {
+            if (error?.code === "ENOENT") return false;
+            throw error;
+          }
+        },
+      };
+    },
+  };
+}
 
 const cacheDirectory = String(process.env.CHARADOCK_SBV2_CACHE_DIR || "");
 if (!cacheDirectory) throw new Error("JP-Extra共通モデルのキャッシュ先がありません。");
-globalThis.caches = diskCacheStorage(cacheDirectory, process.env.CHARADOCK_SBV2_LEGACY_CACHE_DIR);
+globalThis.caches = diskCacheStorage(cacheDirectory);
 globalThis.fetch = createSbv2AssetFetch(process.env.CHARADOCK_SBV2_ASSET_ORIGIN, process.env.CHARADOCK_SBV2_ASSET_TOKEN);
 
 let apiPromise;
@@ -150,3 +190,5 @@ process.on("message", (message) => {
 });
 process.on("disconnect", () => { releaseAdapter().finally(() => process.exit(0)); });
 send({ event: "ready" });
+
+module.exports = { diskCacheStorage };

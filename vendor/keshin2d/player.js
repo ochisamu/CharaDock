@@ -124,6 +124,7 @@ const TUNE = [
 ];
 // 瞳の動き。まばたきのあとのぷるん・うるみ（ゆらめき）・視線のはずみの強さ（0 で無し、1 が標準）
 const EYE_TUNE = [
+  { key: 'gazeTravel', label: '視線の移動幅', min: 0, max: 1, def: 1 },
   { key: 'puru', label: '瞳のぷるん', min: 0, max: 2, def: 1 },
   { key: 'lens', label: '瞳の中のふくらみ', min: 0, max: 2, def: 1 },
   { key: 'shimmer', label: '瞳のうるみ', min: 0, max: 2, def: 1 },
@@ -578,6 +579,17 @@ function makeGroup(ax, ay, z, zx, zPitch, opt) {
   return g;
 }
 
+// In portraits with painted-in glasses or facial contours, the attachment
+// point and every vertex of an articulated feature must follow that same skin.
+function facialFeatureGroup(ax, ay, ...geometry) {
+  if (model.featureSurface !== 'skin') return makeGroup(ax, ay, ...geometry);
+  return {
+    ax, ay, sx: 1,
+    update() { this.sx = pose.cosY; },
+    apply(x, y, out) { surfMap(SKIN, x, y, out); headPose(out); },
+  };
+}
+
 // ---- 目 --------------------------------------------------------------------
 // 目パチの絵を切り替える開き: [開いた目のパーツ, 目コマ2, 目コマ3, 目コマ4, 閉じ目]
 const EYE_KEYS = [0.86, 0.68, 0.48, 0.22, 0];
@@ -629,12 +641,14 @@ function makeEye(c) {
   e.hasFrames = e.hasClosed && [2, 3, 4].every((k) => !!byName['目コマ' + k + (c === model.curves.eyeR ? 'R' : 'L')]);
   e.fw = new Float32Array(EYE_KEYS.length); e.ob = 1; e.nw = 0;
   e.hasNarrow = e.hasFrames && !!byName['目コマ6' + (c === model.curves.eyeR ? 'R' : 'L')];
+  e.hasWide = e.hasFrames && !!byName['見開き目' + (isR ? 'R' : 'L')];
+  e.wide = 0;
   // 差分シートのあるモデルは、「にこ」と「笑顔」を別の顔にする（どちらも同じ「笑って閉じた目 + 口角」だと、同じ表情に見える）。
   // にこ = 笑って細めた目（開いたまま）+ 閉じた口。笑顔 = 笑って閉じた目 + 開いた口（口のコマがあるモデル）
   if (e.hasNarrow) EXPR['にこ'] = { eyeNarrow: 1, mouthForm: 0.2 };
   if (e.hasFrames && byName['口コマ2'] && !model.expr?.['笑顔']) EXPR['笑顔'] = { eyeSmile: 1, eyeMul: 0, mouthOpen: 0.62, browY: 0.25 };
   e.cb = 0;
-  e.group = makeGroup(c.iris[0], c.iris[1], 0.65 * R0, 0.55, 0.75 * R0, { xz: EYE_XZ });
+  e.group = facialFeatureGroup(c.iris[0], c.iris[1], 0.65 * R0, 0.55, 0.75 * R0, { xz: EYE_XZ });
   e.cx = c.iris[0]; e.cy = c.iris[1];
   // まつげの張り出し: 横を向くと、奥側の目は幅が縮む（顔の面に貼り付いた絵として縮む）。まつげは顔の面から立っている毛なので、
   // 目尻より外のまつげ（はね）は縮めず、もとの長さのまま外へ出す。顔の輪郭の線を越えて、外へはみ出して見える（手描きの絵と同じ）。
@@ -654,7 +668,7 @@ function makeEye(c) {
   // 瞳の中のふくらみ（レンズ）の範囲。瞳の絵より少し広い だ円
   { const b = byName[c === model.curves.eyeR ? '瞳ベースR' : '瞳ベースL']; e.lrx = (b ? b.w / 2 : 78) * 1.12; e.lry = (b ? b.h / 2 : 78) * 1.12; }
   e.update = (open, smile, gx, gy) => {
-    e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
+    e.open = open; e.smile = smile; e.gx = gx * eyeTune.gazeTravel; e.gy = gy * eyeTune.gazeTravel;
     // 下まぶたは閉じきる直前まで動かさない（半目で瞳が下から削れないように）。笑い目のときは頬に押されて早めに上がる
     const o1 = Math.min(1, open * 3);
     e.lowOpen = o1;
@@ -679,6 +693,10 @@ function makeEye(c) {
       if (e.nw > 0) { const r = 1 - sstep(0.5, 1, e.nw); for (let i = 0; i < W.length; i++) W[i] *= r; }
       e.ob = W[0]; e.cb = W[K.length - 1];
     } else e.ob = 1 - e.cb;
+    if (e.hasWide) {
+      e.wide = sstep(1.04, 1.13, open);
+      e.ob *= 1 - e.wide;
+    }
     for (let i = 0; i < n; i++) {
       const u = (i / (n - 1)) * 2 - 1;
       const C = lerp(e.Cc[i], e.Cs[i], smile);
@@ -700,7 +718,7 @@ function makeEye(c) {
   return e;
 }
 const eyes = { R: makeEye(model.curves.eyeR), L: makeEye(model.curves.eyeL) };
-const brows = { R: makeGroup(model.curves.browR[0], model.curves.browR[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }), L: makeGroup(model.curves.browL[0], model.curves.browL[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }) };
+const brows = { R: facialFeatureGroup(model.curves.browR[0], model.curves.browR[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }), L: facialFeatureGroup(model.curves.browL[0], model.curves.browL[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }) };
 
 // ---- 髪の揺れ（ばね振り子） -------------------------------------------------
 // phi が根元側の振れ角、phi2 が毛先の遅れ。k ばね、c 減衰、gain 頭の動きの効き、grav 傾けたとき垂れる量
@@ -1309,6 +1327,15 @@ function eyePart(L, key) {
       e.group.apply(px + e.gx * 20 * hl, py + e.gy * 13 * hl + (1 - Math.min(e.open, 1)) * 10, out);
     };
     if (n.startsWith('瞳孔')) p.alpha = () => 1 - Math.max(diffW['ハート'] || 0, diffW['しいたけ'] || 0, diffW['ぐるぐる'] || 0);
+  } else if (n.startsWith('見開き目')) {
+    p.cell = 6;
+    p.alpha = () => e.wide;
+    p.deform = (x, y, out) => {
+      // Move the painted pupil within the eye; taper to zero at the lid.
+      const dx = (x - e.cx) / e.lrx, dy = (y - e.cy) / e.lry;
+      const influence = Math.max(0, 1 - dx * dx - dy * dy);
+      e.group.apply(x + 16 * e.gx * influence, y + 9 * e.gy * influence, out);
+    };
   } else if (n.startsWith('目コマ')) {
     // 差分シートの途中のコマ（白目・瞳ごと描いてある絵）。位置は動かさない。顔の輪郭の内側だけに描く
     const k = +n.charAt(3) - 1;
@@ -1389,6 +1416,29 @@ function bodyPart(L) {
     } };
   }
   return { cell: 60, deform: bodyT };
+}
+
+// An uncut portrait has one continuous silhouette from the jaw to the
+// shoulders. Cache the start of the neck blend for each rest-space column.
+function portraitBodyPart(seam, length) {
+  const seamAt = knots(seam);
+  const byX = new Map();
+  const bodyPoint = [0, 0];
+  return { cell: 24, deform(x, y, out) {
+    let start = byX.get(x);
+    if (start === undefined) {
+      start = seamAt(x);
+      byX.set(x, start);
+    }
+    const weight = sstep(start, start + length, y);
+    if (weight >= 1) { bodyT(x, y, out); return; }
+    surfMap(SKIN, x, y, out); headPose(out);
+    if (weight > 0) {
+      bodyT(x, y, bodyPoint);
+      out[0] = lerp(out[0], bodyPoint[0], weight);
+      out[1] = lerp(out[1], bodyPoint[1], weight);
+    }
+  } };
 }
 
 // 耳（ピアスの板も、付け根で同じ動きを使う）
@@ -1526,6 +1576,12 @@ function classify(L) {
     } };
   }
   if (path === '頭/顔/輪郭') {
+    const seam = model.neck?.seam;
+    if (n === '輪郭ベース' && Array.isArray(seam) && seam.length >= 2 &&
+        Number.isFinite(model.neck.blendLength) && model.neck.blendLength > 0 &&
+        seam.every((p, i) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && (!i || p[0] > seam[i - 1][0]))) {
+      return portraitBodyPart(seam, model.neck.blendLength);
+    }
     const isLine = n === '輪郭線';
     const p = skinPart(n === '輪郭ベース' || isLine ? NONE : FACE);
     p.cell = isLine ? 20 : 24;
@@ -1544,7 +1600,10 @@ function classify(L) {
   if (path.startsWith('頭/顔/瞳L')) return eyePart(L, 'L');
   if (path === '頭/顔/眉毛') return browPart(L, n.endsWith('R') ? 'R' : 'L');
   // model.json の hairRigid に名前のあるレイヤー（編み込みなど）は、頭に付けたまま動かす（ばねで揺らさない）
-  if (path === '頭/前髪') return hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), CLUMPS ? SHELL.clumpFront : SHELL.bangs, L.y, L.h);
+  if (path === '頭/前髪') {
+    const surface = model.fringeSurface === 'skin' ? SKIN : CLUMPS ? SHELL.clumpFront : SHELL.bangs;
+    return hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), surface, L.y, L.h);
+  }
   // model.json の pinAttach が "skin" なら、髪飾りを、頭の面に沿って点ごとに動かす（頭の左右の上に 2 つある結び目のリボンなど。
   // 前髪の上のヘアピン用の pin は、奥行きが前髪と同じで、1 つの塊として動くので、頭の横の飾りは、横を向くと内側へ動きすぎる）。書かなければ前と同じ
   if (path === '頭/ピン留め') return model.pinAttach === 'skin' ? { cell: 30, deform: (x, y, out) => { surfMap(SKIN, x, y, out); headPose(out); } } : groupPart(pin, 30);
@@ -1578,7 +1637,7 @@ const mouth = (() => {
   // ベクターの口用: たるみを左右対称にならして、中央の小さな折れを消す
   const sagC = (u) => sag0(clamp(u, -1, 1));
   const sagS = (u) => (sagC(u - 0.2) + sagC(u) + sagC(u + 0.2) + sagC(-u - 0.2) + sagC(-u) + sagC(-u + 0.2)) / 6;
-  const group = makeGroup(cx, yc0, 0.92 * R0, 0, 0, { lead: 0.2, leadFit: MOUTH_LEAD_FIT, asym: 1.0, aw: hw0 * 0.5, fit: [FIT_Z, FIT_Z], round: MOUTH_ROUND, mouthPitch: hw0 });
+  const group = facialFeatureGroup(cx, yc0, 0.92 * R0, 0, 0, { lead: 0.2, leadFit: MOUTH_LEAD_FIT, asym: 1.0, aw: hw0 * 0.5, fit: [FIT_Z, FIT_Z], round: MOUTH_ROUND, mouthPitch: hw0 });
   const QN = 12;                                      // 口の絵（1 枚の四角）を横に分ける数。横向きで左右を別々に伸び縮みさせるので、細かく分ける
   const N = 44, HT = 9;                               // 線の分割数、線画像の半分の太さ
   const up = new Float32Array((N + 1) * 2), lo = new Float32Array((N + 1) * 2);

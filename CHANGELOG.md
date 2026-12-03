@@ -6,7 +6,8 @@ All notable changes to CharaDock will be documented here.
 
 ## 0.9.4 - 2026-12-04
 
-- Fix Style-Bert-VITS2 JP-Extra model imports on Microsoft Store installations where AppData Roaming cannot hold new model files. Store new AIVMX files and downloaded JP-Extra assets in the app's local data folder and keep existing Roaming models and caches available.
+- Store the Microsoft Store profile, downloaded models, and logs in the app's local data folder. Copy over the existing Roaming profile so JP-Extra model imports and opening the log folder work in environments with restricted Roaming writes.
+- Update Sage and Towa's Keshin2D artwork and eye animations.
 
 ## 0.9.3 - 2026-12-03
 
