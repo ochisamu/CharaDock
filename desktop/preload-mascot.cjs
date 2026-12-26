@@ -377,8 +377,6 @@ window.addEventListener("DOMContentLoaded", () => {
   let realtimeDataChannel = null;
   let realtimeInputBridge = null;
   let realtimeSessionState = "idle";
-  let haruSession = null;
-  let haruGeneration = 0;
   let externalRealtimeLive = false;
   let realtimeRemoteAudio = null;
   let realtimeOutputSuppressed = false;
@@ -447,6 +445,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let vadMergedSegments = false;
   let vadSileroSegmentSamples = null;
   let vadSileroQueue = Promise.resolve();
+  let vadUsesVap = false;
   let vadFrame = 0;
   let vadRecorder = null;
   let vadHeaderChunk = null;
@@ -1353,30 +1352,25 @@ return {vowel};
   const updateVoiceContext = () => {
     const english = appState?.language === "en";
     const workMode = appState?.interactionMode === "work";
-    const haruConfigured = appState?.speechInputProvider === "haru" && !workMode;
-    const haruActive = haruSession?.ready === true;
     const liveConfigured = appState?.speechInputProvider === "realtime" && appState?.backend === "codex";
-    const live = realtimeSessionState === "live" || externalRealtimeLive || haruActive;
-    const connecting = realtimeSessionState === "connecting" || Boolean(haruSession && !haruActive);
-    const voiceMode = haruSession ? "Haru 4B" : live ? "LIVE"
+    const live = realtimeSessionState === "live" || externalRealtimeLive;
+    const connecting = realtimeSessionState === "connecting";
+    const voiceMode = live ? "LIVE"
       : connecting ? (english ? "CONNECTING" : "LIVE接続中")
-      : haruConfigured ? "Haru 4B" : appState?.ttsEnabled ? "TTS" : "TEXT";
+      : appState?.ttsEnabled ? "TTS" : "TEXT";
     const mode = workMode ? "Work" : "Chat";
     voiceBadge.textContent = `${mode} · ${voiceMode}`;
     voiceBadge.classList.toggle("is-live", live);
     voiceBadge.classList.toggle("is-connecting", connecting);
     voiceBadge.classList.toggle("is-muted", !live && !connecting && !appState?.ttsEnabled);
-    voiceBadge.setAttribute("aria-label", haruSession || (haruConfigured && !live && !connecting)
-      ? `${mode} · Haru 4B` : english
+    voiceBadge.setAttribute("aria-label", english
       ? `${mode} mode, ${live ? "Realtime voice active" : connecting ? "connecting to Realtime voice" : appState?.ttsEnabled ? "standard text to speech active" : "text only"}`
       : `${mode}モード、${live ? "Realtime音声を使用中" : connecting ? "Realtime音声へ接続中" : appState?.ttsEnabled ? "通常TTSを使用中" : "文字のみ"}`);
     bubbleVoiceMode.textContent = voiceMode;
     bubbleVoiceMode.classList.toggle("is-live", live);
     bubbleVoiceMode.classList.toggle("is-connecting", connecting);
-    micButton.dataset.liveState = live ? "active" : connecting ? "connecting" : liveConfigured || haruConfigured ? "ready" : "off";
-    const micLabel = haruSession ? uiText("Haru 4Bとの通話を終了", "End Haru 4B voice chat")
-      : haruConfigured && !live && !connecting ? uiText("Haru 4Bとの通話を開始", "Start Haru 4B voice chat")
-      : live
+    micButton.dataset.liveState = live ? "active" : connecting ? "connecting" : liveConfigured ? "ready" : "off";
+    const micLabel = live
       ? (english ? "Stop LIVE voice" : "LIVE音声を終了")
       : connecting
         ? (english ? "Connecting to LIVE voice" : "LIVE音声へ接続中")
@@ -1390,14 +1384,16 @@ return {vowel};
   const applyInteractionMode = (state = {}) => {
     const workMode = state.interactionMode === "work";
     document.body.classList.toggle("is-work-mode", workMode);
-    modeButton.textContent = workMode ? "Work" : "Chat";
+    modeButton.textContent = workMode ? "×" : (state.language === "en" ? "+ Work" : "＋作業");
     if (state.companionEnabled) modeButton.textContent = "Codex";
     input.disabled = state.companionEnabled === true;
     modeButton.disabled = sending || state.companionEnabled === true;
     micButton.disabled = state.companionEnabled === true;
     sendButton.disabled = state.companionEnabled === true;
     modeButton.setAttribute("aria-pressed", String(workMode));
-    modeButton.title = workMode ? "Chatへ戻す" : "Workへ切り替える";
+    modeButton.title = state.language === "en"
+      ? (workMode ? "Leave workspace" : "Add workspace") : (workMode ? "作業先を外す" : "作業先を追加");
+    modeButton.setAttribute("aria-label", modeButton.title);
     workTarget.textContent = `作業先 · ${state.workDirectoryName || "未選択"}`;
     workTarget.title = workTarget.textContent;
     workOpenButton.disabled = !state.hasWorkDirectory || sending;
@@ -1645,7 +1641,7 @@ return {vowel};
     permissionActions.dataset.permissionType = "";
     bubble.classList.remove("is-permission");
   };
-  const isGeneratedTtsProvider = (provider) => ["style-bert-vits2", "piper-plus", "supertonic-3", "irodori-webgpu", "speech-cpp", "kokoro", "sbv2-jp-extra"].includes(provider);
+  const isGeneratedTtsProvider = (provider) => ["style-bert-vits2", "supertonic-3", "speech-cpp", "chibi-tts", "sbv2-jp-extra"].includes(provider);
   const showPermission = (result) => {
     clearTimeout(hideTimer);
     stopTtsPlayback();
@@ -2600,11 +2596,6 @@ return {vowel};
     const yRatio = petBounds.height > 0
       ? Math.max(0, Math.min(1, (event.clientY - petBounds.top) / petBounds.height))
       : .5;
-    if (haruSession) {
-      ipcRenderer.invoke("mascotInline:pet", { yRatio, reactionOnly: true }).catch(() => {});
-      setOpen(true);
-      return;
-    }
     const responseSpeaking = ttsBusy || streamTtsDraining || thinkingFillerActive || Boolean(ttsAudio);
     if (sending || responseSpeaking) {
       // Touch remains physically responsive while a turn is running, but it
@@ -2757,7 +2748,7 @@ return {vowel};
     try { vadSource?.disconnect?.(); } catch {}
     vadProcessor = null;
     vadSource = null;
-    if (vadEngine === "silero") ipcRenderer.invoke("mascotInline:vadStop").catch(() => {});
+    if (vadEngine !== "energy") ipcRenderer.invoke("mascotInline:vadStop").catch(() => {});
     vadEngine = "energy";
     vadSileroDetected = false;
     vadSileroSegmentComplete = false;
@@ -3040,7 +3031,7 @@ return {vowel};
       vadSileroSegmentComplete = false;
       vadSileroSegmentSamples = null;
     }
-    if (vadProvider !== "streaming-local" || vadStreamingError) {
+    if (vadEngine === "sava" || vadProvider !== "streaming-local" || vadStreamingError) {
       if (vadPendingSegment) finishVadUtterance(vadPendingSegment.samples);
       return;
     }
@@ -3056,7 +3047,7 @@ return {vowel};
     }
   };
 
-  const canInterruptStandardSpeech = () => vadEngine === "silero" && vadEchoCancellation && ttsReferenceToken !== null && ttsBusy &&
+  const canInterruptStandardSpeech = () => vadEngine !== "energy" && vadEchoCancellation && ttsReferenceToken !== null && ttsBusy &&
     !externalRealtimeLive && !hasRealtimeTransport();
 
   const maybePlayVadListeningCue = (samples) => {
@@ -3072,7 +3063,7 @@ return {vowel};
     if (!cue) return;
     const generation = vadGeneration;
     const utterance = vadSpeechStartedAt;
-    const audio = cue.voice && vadEchoCancellation && vadEngine === "silero" && !vadStreamingError;
+    const audio = cue.voice && vadEchoCancellation && vadEngine !== "energy" && !vadStreamingError;
     ipcRenderer.invoke("mascotInline:listeningCue", { audio }).then(async (result) => {
       if (!result?.pcm || !vadSpeaking || generation !== vadGeneration ||
           utterance !== vadSpeechStartedAt || ttsBusy) return;
@@ -3110,10 +3101,10 @@ return {vowel};
     const now = performance.now();
     const paused = vadProcessing || now < vadResumeAt || ((sending || ttsBusy) && !vadBargeIn);
     const profile = vadProfile(appState?.vadSensitivity);
-    if (vadEngine === "silero" && !paused) {
+    if (vadEngine !== "energy" && !paused) {
       if (!vadSpeaking && vadSileroDetected) beginVadUtterance();
       if (vadSpeaking) updateSileroEndpoint(now);
-    } else if (vadEngine !== "silero" && !paused && !vadSpeaking) {
+    } else if (vadEngine === "energy" && !paused && !vadSpeaking) {
       vadNoiseFloor = Math.min(.04, Math.max(.0035, vadNoiseFloor * .96 + rms * .04));
       const startThreshold = Math.max(profile.startMin, vadNoiseFloor * profile.startFactor);
       if (rms > startThreshold) {
@@ -3180,7 +3171,7 @@ return {vowel};
     vadAnalyser.smoothingTimeConstant = .2;
     vadSource = vadContext.createMediaStreamSource(vadStream);
     vadSource.connect(vadAnalyser);
-    setStatus("Silero VADを準備しています…", 30_000);
+    setStatus("発話検出を準備しています…", 30_000);
     vadProcessor = vadContext.createScriptProcessor(2048, 1, 1);
     vadProcessor.onaudioprocess = (event) => {
       if (!vadActive || vadProcessing || performance.now() < vadResumeAt) return;
@@ -3201,16 +3192,18 @@ return {vowel};
       const generation = vadGeneration;
       const epoch = vadAudioEpoch;
       const live = () => vadActive && generation === vadGeneration && epoch === vadAudioEpoch;
-      if (changed && !vadSpeaking && vadEngine === "silero") {
+      if (changed && !vadSpeaking && vadEngine !== "energy") {
         vadSileroQueue = vadSileroQueue.then(() => {
           if (live()) return ipcRenderer.invoke("mascotInline:vadReset");
         }).catch(() => {});
       }
       if (route === "paused") return;
       let samples = resampleStreamingSpeechSamples(event.inputBuffer.getChannelData(0), vadContext.sampleRate);
+      let playback;
       if (route === "barge-in" || vadCueAudio || performance.now() < Math.max(ttsReferenceUntil, vadCueTailUntil)) {
         if (ttsAudioAnalyser) {
           ttsAudioAnalyser.getFloatTimeDomainData(ttsAudioSamples);
+          if (vadUsesVap) playback = resampleStreamingSpeechSamples(ttsAudioSamples, ttsAudioContext.sampleRate);
           const ref = resampleStreamingSpeechSamples(ttsAudioSamples, ttsAudioContext.sampleRate, 4000);
           const filtered = vadPlaybackEcho.filter(samples, ref, { requireVoice: route === "barge-in" });
           if (route === "barge-in") vadVoiceFrames = filtered === samples ? vadVoiceFrames + 1 : 0;
@@ -3225,12 +3218,12 @@ return {vowel};
         }
       }
       if (vadSpeaking) maybePlayVadListeningCue(samples);
-      if (vadEngine !== "silero") return;
+      if (vadEngine === "energy") return;
       const voiceFrames = vadVoiceFrames;
       const referenceToken = ttsReferenceToken;
       vadSileroQueue = vadSileroQueue.then(async () => {
-        if (!live() || vadEngine !== "silero") return;
-        const result = await ipcRenderer.invoke("mascotInline:vadAccept", samples);
+        if (!live() || vadEngine === "energy") return;
+        const result = await ipcRenderer.invoke("mascotInline:vadAccept", samples, playback, vadSpeaking && vadUsesVap ? vadPartialText.slice(-100) : "");
         if (!live()) return;
         if (route === "barge-in" && !vadSpeaking) {
           if (result?.detected && voiceFrames >= 3 && referenceToken === ttsReferenceToken && canInterruptStandardSpeech())
@@ -3245,6 +3238,8 @@ return {vowel};
         }
       }).catch(() => {
         if (!live()) return;
+        ipcRenderer.invoke("mascotInline:vadStop").catch(() => {});
+        setStatus("発話検出が中断されたため音量検出を使用します", 5000);
         vadEngine = "energy";
         vadSileroDetected = false;
         vadSileroSegmentComplete = false;
@@ -3253,14 +3248,15 @@ return {vowel};
     vadSource.connect(vadProcessor);
     vadProcessor.connect(vadContext.destination);
     try {
-      await ipcRenderer.invoke("mascotInline:vadStart", appState?.vadSensitivity || "normal");
-      vadEngine = "silero";
+      const detector = await ipcRenderer.invoke("mascotInline:vadStart", appState?.vadSensitivity || "normal");
+      vadEngine = detector.engine;
+      vadUsesVap = detector.vap === true;
       vadSileroDetected = false;
       vadSileroSegmentComplete = false;
       vadSileroSegmentSamples = null;
     } catch {
       vadEngine = "energy";
-      setStatus("Silero VADを準備できないため音量検出を使用します", 5000);
+      setStatus("発話検出モデルを準備できないため音量検出を使用します", 5000);
     }
     vadChunks = [];
     vadPreRoll = [];
@@ -3770,156 +3766,8 @@ return {vowel};
     setStatus("Codex Realtimeへ接続中…", 30_000);
   };
 
-  const stopHaru = ({ notify = true, message = "" } = {}) => {
-    const current = haruSession;
-    if (!current) return;
-    haruSession = null;
-    cancelAnimationFrame(current.animation);
-    for (const track of current.stream?.getTracks() || []) track.stop();
-    current.context?.close().catch(() => {});
-    if (notify) ipcRenderer.invoke("haru:stop", current.generation).catch(() => {});
-    reportRealtimeRms(0);
-    micButton.setAttribute("aria-pressed", "false");
-    updateVoiceContext();
-    setStatus(message || uiText("音声会話を終了しました", "Voice chat ended"), message ? 7000 : 2600);
-  };
-
-  const startHaru = async () => {
-    stopTtsPlayback();
-    const current = haruSession = {
-      generation: ++haruGeneration, ready: false, playbackEnd: 0,
-      captions: [], reply: "", lastVoiceAt: -Infinity, speaking: false,
-    };
-    micButton.setAttribute("aria-pressed", "true");
-    updateVoiceContext();
-    setStatus(uiText("Haru 4Bを準備しています…", "Getting Haru 4B ready…"), 120_000);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }, video: false,
-      });
-      if (haruSession !== current) {
-        for (const track of stream.getTracks()) track.stop();
-        return;
-      }
-      current.stream = stream;
-      stream.getAudioTracks()[0]?.addEventListener("ended", () => {
-        if (haruSession === current) stopHaru({ message: uiText("マイクとの接続が切れました。", "The microphone was disconnected.") });
-      });
-      const context = current.context = new AudioContext({ latencyHint: "interactive", sampleRate: 24_000 });
-      current.analyser = context.createAnalyser();
-      current.analyser.fftSize = 1024;
-      current.analyser.connect(context.destination);
-      await context.resume();
-      await context.audioWorklet.addModule("/desktop/remote/live-capture-worklet.js");
-      if (haruSession !== current) return;
-      const capture = new AudioWorkletNode(context, "charadock-live-capture", { outputChannelCount: [1] });
-      context.createMediaStreamSource(stream).connect(capture);
-      capture.connect(context.destination); // The capture worklet outputs silence.
-      capture.port.onmessage = ({ data }) => {
-        if (haruSession !== current || !current.ready || !(data instanceof ArrayBuffer)) return;
-        const samples = new Float32Array(data);
-        const pcm = new ArrayBuffer(samples.length * 2);
-        const view = new DataView(pcm);
-        for (let index = 0; index < samples.length; index += 1) {
-          const sample = Math.max(-1, Math.min(1, samples[index]));
-          view.setInt16(index * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
-        }
-        ipcRenderer.send("haru:pcm", current.generation, pcm);
-      };
-      const rate = await ipcRenderer.invoke("haru:start", current.generation);
-      if (haruSession !== current) return;
-      if (rate !== context.sampleRate) {
-        stopHaru({ message: uiText("Haru 4Bを開始できませんでした。", "Haru 4B could not start.") });
-        return;
-      }
-      current.ready = true;
-      updateVoiceContext();
-      const listening = uiText("話してください…もう一度押すと終了", "Listening… Press the microphone again to stop");
-      setStatus(listening, 30_000);
-      const samples = new Float32Array(current.analyser.fftSize);
-      let lastMeter = 0;
-      let speakingUntil = 0;
-      const animate = (now) => {
-        if (haruSession !== current) return;
-        const time = context.currentTime;
-        while (current.captions[0]?.at <= time) {
-          const { caption, newReply } = current.captions.shift();
-          if (newReply) {
-            current.reply = "";
-            bubble.classList.remove("is-expanded");
-            bubbleMore.setAttribute("aria-expanded", "false");
-          }
-          current.reply = (current.reply + caption).slice(-1600);
-          streamFullText = normalizeDisplayText(current.reply);
-          bubbleText.textContent = streamFullText;
-          bubble.classList.add("is-visible");
-          bubblePersistent = false;
-          syncBubbleOverflow();
-          scheduleBubbleHide(9000);
-        }
-        if (now - lastMeter >= 34) {
-          lastMeter = now;
-          current.analyser.getFloatTimeDomainData(samples);
-          let energy = 0;
-          for (const sample of samples) energy += sample * sample;
-          const rms = Math.sqrt(energy / samples.length);
-          if (rms >= .003) speakingUntil = time + .42;
-          if (time < speakingUntil) {
-            reportRealtimeRms(rms, now, samples, current.context.sampleRate);
-            if (!current.speaking) setStatus(uiText("話しています…", "Speaking…"), 30_000);
-            current.speaking = true;
-          } else if (current.speaking) {
-            reportRealtimeRms(0);
-            current.speaking = false;
-            setStatus(listening, 30_000);
-          }
-        }
-        current.animation = requestAnimationFrame(animate);
-      };
-      current.animation = requestAnimationFrame(animate);
-    } catch (error) {
-      if (haruSession === current) stopHaru({ message: error.message || uiText("マイクを開始できません。", "Could not open the microphone.") });
-    }
-  };
-
-  ipcRenderer.on("haru:audio", (_event, generation, audio, caption) => {
-    const current = haruSession;
-    if (current?.generation !== generation) return;
-    const context = current.context;
-    const bytes = exactArrayBuffer(audio);
-    if (!context || !bytes?.byteLength || bytes.byteLength % 2) return;
-    const now = context.currentTime;
-    const at = current.playbackEnd > now + .005 ? current.playbackEnd : now + .1;
-    if (at - context.currentTime > 1.5) {
-      stopHaru({ message: uiText("音声の再生が遅れたため、Haru 4Bを終了しました。", "Haru 4B ended because audio playback fell behind.") });
-      return;
-    }
-    const view = new DataView(bytes);
-    const buffer = context.createBuffer(1, view.byteLength / 2, context.sampleRate);
-    const samples = buffer.getChannelData(0);
-    let energy = 0;
-    for (let index = 0; index < samples.length; index += 1) {
-      const sample = view.getInt16(index * 2, true) / 32768;
-      samples[index] = sample;
-      energy += sample * sample;
-    }
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(current.analyser);
-    source.start(at);
-    current.playbackEnd = at + buffer.duration;
-    const newReply = at - current.lastVoiceAt > .85;
-    if (caption || energy / samples.length >= .003 ** 2) current.lastVoiceAt = current.playbackEnd;
-    if (caption) current.captions.push({ at, caption, newReply });
-  });
-
-  ipcRenderer.on("haru:ended", (_event, generation, message) => {
-    if (haruSession?.generation === generation) stopHaru({ notify: false, message });
-  });
-
   const toggleVoiceInput = async () => {
     if (appState?.companionEnabled) { setStatus("Companionは閲覧専用です。設定から停止すると会話できます", 5000); return; }
-    if (haruSession) { stopHaru(); return; }
     if (vadActive || vadStream) {
       stopVadListening();
       setStatus("音声待機を終了しました");
@@ -3941,16 +3789,6 @@ return {vowel};
     }
     appState = await ipcRenderer.invoke("mascotInline:getState").catch(() => appState);
     const provider = appState?.speechInputProvider || "browser";
-    if (provider === "haru") {
-      if (appState?.interactionMode === "work") {
-        setStatus(uiText("Haru 4Bとの音声会話はChatで使えます。", "Haru 4B voice chat is available in Chat."), 5000);
-      } else if (sending) {
-        setStatus(uiText("今の返答が終わってからマイクを押してください。", "Wait for the current reply before opening the microphone."), 5000);
-      } else {
-        void startHaru();
-      }
-      return;
-    }
     if (provider === "browser") {
       ensureFallbackRecognition();
       return;
@@ -4073,7 +3911,9 @@ return {vowel};
       streamSpeechSuppressed = false;
       clearPermission();
       clearBubbleArtifactActions();
-      stopTtsPlayback();
+      // A device turn already stopped its previous audio at capture start.
+      // This IPC can arrive after its new speech has started synthesizing.
+      stopTtsPlayback({ localOnly: payload.deviceSpeech === true });
       bubblePersistent = true;
       streamFullText = "";
       streamCurrentSpeechText = "";
@@ -4300,7 +4140,6 @@ return {vowel};
   ipcRenderer.on("mascot:pointerState", (_event, state) => applyPointerState(state));
   ipcRenderer.on("mascot:mode", (_event, state) => {
     appState = { ...appState, ...state };
-    if (haruSession && appState.interactionMode === "work") stopHaru();
     applyInterfaceLanguage(appState.language);
     applyInteractionMode(appState);
     renderMascotSelectedSkills();
@@ -4312,7 +4151,6 @@ return {vowel};
     if (snapshot.enabled) {
       if (!wasEnabled) {
         stopVadListening(); clearAutoSendCountdown(); stopTtsPlayback(); closeRealtime();
-        if (haruSession) stopHaru();
         speechRecognition?.abort?.();
         stopManualStreamingSpeech({ cancel: true }).catch(() => {});
       }
@@ -4348,9 +4186,10 @@ return {vowel};
     const previousProvider = appState?.speechInputProvider;
     const previousMode = appState?.voiceActivationMode;
     const previousSensitivity = appState?.vadSensitivity;
+    const previousVap = appState?.maaiVapEnabled;
+    const previousSava = appState?.inworldSavaEnabled;
     appState = { ...appState, ...payload };
     if (previousProvider === "realtime" && appState.speechInputProvider !== "realtime") closeRealtime();
-    if (haruSession && appState.speechInputProvider !== "haru") stopHaru();
     if (manualStreamingSpeechSessionId && appState.speechInputProvider !== "streaming-local") {
       stopManualStreamingSpeech({ cancel: true }).catch(() => {});
     }
@@ -4358,7 +4197,8 @@ return {vowel};
     if (appState.voiceAutoSend === false) clearAutoSendCountdown();
     if (vadActive && (previousProvider !== appState.speechInputProvider
       || previousMode !== appState.voiceActivationMode
-      || previousSensitivity !== appState.vadSensitivity)) {
+      || (previousVap === true) !== (appState.maaiVapEnabled === true)
+      || previousSensitivity !== appState.vadSensitivity || previousSava !== appState.inworldSavaEnabled)) {
       stopVadListening({ discard: true });
     }
   });

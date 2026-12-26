@@ -40,7 +40,7 @@ CharaDockは、[rotejin/PuruPuruPNGTuber](https://github.com/rotejin/PuruPuruPNG
 
 | 話す | 作業する | 自分のキャラを作る |
 | --- | --- | --- |
-| 顔の近くへ返答をストリーミング。音声入力、読み上げ、表情、リップシンクをキャラごとに設定できます。 | 小さなUIから`会話 / 作業`を切替。選択した1フォルダーだけでCodexが作業し、進行と結果を履歴へ残します。 | `Codex Avatar Studio`が一枚絵から目・口・表情差分、髪レイヤー、初期リグ、性格を生成・検証します。 |
+| 顔の近くへ返答をストリーミング。音声入力、読み上げ、表情、リップシンクをキャラごとに設定できます。 | 会話の入力欄で作業先を選択。選択した1フォルダーだけでCodexが作業し、進行と結果を履歴へ残します。 | `Codex Avatar Studio`が一枚絵から目・口・表情差分、髪レイヤー、初期リグ、性格を生成・検証します。 |
 
 ### デスクトップに馴染む動き
 
@@ -55,7 +55,7 @@ CharaDockは、[rotejin/PuruPuruPNGTuber](https://github.com/rotejin/PuruPuruPNG
 ### 会話を続けられる
 
 - 任意の[Jev連携](./docs/jev.md): アプリ内でAPIキーを設定し、Windowsの曲送り等と表情・仕草を判定。既定OFF、会話モデルやTTSは変更しません。
-- Chat/WorkはChatGPTでサインイン、または従来のCodexログイン。LiveはCodexログインを使用
+- **会話 / 作業** にはこのPCのCodexログインを使用。Liveの接続は「声とマイク」で確認できます。
 - 現在読み上げている文を吹き出しへ表示し、完了後は全文へ戻る長文表示
 - 会話履歴と作業履歴をアプリ終了後も復元
 - キャラクターごとに最大20往復の会話履歴を保持
@@ -92,23 +92,26 @@ CharaDockは、[rotejin/PuruPuruPNGTuber](https://github.com/rotejin/PuruPuruPNG
 音声入力方式は設定で明示的に選びます。Codex Realtimeを自動起動したり、失敗時に別方式へ勝手に切り替えたりしません。
 
 - **入力:** Codex Realtime、ローカルsherpa-onnx、端末音声認識、OpenAI文字起こし
+- **ストリーミング認識**　「声とマイク」で音声入力を「ストリーミング音声認識」にすると、精度を重視するReazonSpeechと軽量なChibi ASRを選べます。新規プロファイルは同梱のChibi ASRで、追加ダウンロードなしで日本語を認識できます。既存の設定は維持されます。
 - **ローカル認識:** 日本語Parakeet CTC、ReazonSpeech Zipformer、SenseVoice、Whisper base / tiny
 - **VAD:** Silero VADによる無音区切り、自動送信、3段階の感度
-- **出力:** Windows標準音声、Style-Bert-VITS2、piper-plus、Supertonic 3、Kokoro、Irodori TTS
+- **会話の間合い**　Windowsの「声とマイク」で「自然な会話（MaAI VAP・試験版）」を選ぶと、PCのCPUで話の続きがありそうか判定します。初回に約257 MBをダウンロードします。CharaDock Linkや対応するESP32でも利用できます。端末には[ファームウェア v0.10.0](https://github.com/ochisamu/CharaDock-ESP32/releases/tag/v0.10.0)を推奨します。
+- **出力**　Chibi TTS（標準）、Irodori TTS v5、AivisSpeech / SBV2 JP-Extra。その他にWindows標準音声、Supertonic 3、外部Style-Bert-VITS2 APIも利用できます。
 - **Realtime:** キャラクターごとにLive音声を選択。録音ボタンを押した間だけ接続し、文字入力にも同じLive音声で応答。Windowsでは、別途導入したBeatrice 2 VST3へ48 kHz音声を流し、複数の参照モデルと声・ピッチ・フォルマント・音量・イントネーション・ピッチ補正をキャラクターごとに設定可能
 - **読み上げ整形:** URL、メール、パス、コード、長いハッシュ、Markdown記号を除外。ユーザー辞書と英字語の日本語読みへ対応
 
 <details>
 <summary><strong>ローカル音声モデルについて</strong></summary>
 
-モデルは必要なものだけ設定画面からダウンロードし、SHA-256検証後に選択します。音声方式と声はキャラクターごとに保存されます。
+新規プロファイルでは、同梱のChibi TTSがCPUで日本語を読み上げます。初回の音声モデルのダウンロードは不要です。コハク、セピア、AIニケちゃんはMio、トワとセージはYamatoで話します。声と速度はキャラクターごとに変更できます。
 
-- **piper-plus:** 公式C++ランタイムと「つくよみちゃん」FP16モデル、または手動指定の専用ONNX
-- **Supertonic 3:** 同梱sherpa-onnxによるCPU推論。F1–F5 / M1–M5、速度、生成ステップを選択
-- **Kokoro:** 日本語5音声。WebGPUを優先し、無音・非有限値を検出した場合はCPUで再生成
-- **Irodori TTS:** v4 Small（推奨）と、従来の500M-v3 WebGPU Voice Cloneモデルをキャラごとに選択できます。v4 Smallは高品質なFP16（約1.7GB）と、公式INT4チェックポイントを起点にWebGPU向けW4A16へ変換した軽量版（約853MB）を切り替えられます。captionによるVoice Designと最大120秒の許諾済み参照音声に対応し、基本captionへ発話単位の感情を3段階の強さで追加のAI推論なしに反映します。500M-v3は既存の参照音声設定を維持し、最大60秒の参照音声を利用できます。WAV / MP3 / M4A / AAC / OGG / FLAC / WebMは48kHz WAVへ変換してアプリ管理領域へ保存します。各モデルをアプリ内でダウンロード・SHA-256検証でき、手動選択にも対応します。モデル本体はCharaDockへ同梱しません
+追加のモデルは必要なものだけ設定画面からダウンロードし、SHA-256検証後に選択します。
 
-- **Irodori v4.1 Anime:** アニメ調の追加モデルをINT4 WebGPU版（約854MB）で利用できます。Irodoriの「モデル世代」から選んでダウンロードします。Smallとは別に保存され、キャラごとに切り替え可能です。PCへ導入後はリモートからも選択できます。Voice Designと許諾済み参照音声に対応しますが、声の説明・感情指定の効果はSmallと異なる場合があります。[元モデル・利用条件](https://huggingface.co/phasefield-audio/Irodori-TTS-v4.1-Anime) · [変換モデル](https://github.com/ochisamu/irodori-tts-v4-webgpu-models/releases/tag/v4.1-anime-6b259f5-webgpu-int4-r1)
+- **参照音声から作る**　Windows x64ではIrodori TTS v5を使えます。「声の詳細とモデル管理」で、短い応答にはPDD 2step（初期値）、長文にはPDD 4step、演技を細かく調整する場合はv5 Smallを選べます。モデルはキャラクターごとに選択できます。使用許可のある音声を登録してください。
+- **音声モデルを読み込む**　AIVMXファイルを登録して、AivisSpeech / SBV2 JP-Extraで使えます。
+- **実行エンジン**　Irodoriの「高度な音声設定」で変更できます。自動では対応GPUを検出するとspeech.cppを使い、検出できずCPU版が同梱されている場合はirodori-cpuを使います。どちらも同じモデルファイルを参照します。
+
+旧Irodori WebGPU、Kokoro、Piperの設定はキャラクターに合わせて同梱のChibi TTSに移行します。旧ネイティブモデルはPDD 2stepに移行します。未導入の場合はモデルを取得してください。「声とマイク → ダウンロード済みの音声モデル」で容量と使用中のキャラクターを確認し、旧モデルや未使用のモデルをごみ箱に移せます。参照音声や読み込んだモデルは整理の対象外です。
 
 長文は句点や自然な区切りで分割し、現在の区間を再生しながら次の区間を合成します。Style-Bert-VITS2はローカルAPIのURL、モデルID、速度を指定できます。
 </details>
@@ -151,6 +154,10 @@ npm ci
 npm run desktop
 ```
 
+Chibi ASR・TTS・Yomi・英語辞書の実体はGit管理外です。開発起動、デスクトップテスト、パッケージ作成前に、固定版の `chibi-runtime` が指定する4ファイルを `desktop/chibi/` に取得してSHA-256を検証します。単独での準備は `npm run prepare:chibi` です。配布版は同梱ファイルを読み込みます。
+
+`npm run chibi:check` は上流のモデル、ライセンス、ランタイムを確認します。週次のGitHub Actionsも同じ検査を実行します。差分を検出したら、対応する `chibi-runtime` の固定バージョンと `THIRD_PARTY_NOTICES.md` を更新し、`npm run test:desktop` で確認してください。
+
 WSLからWindows固有の表示、音声、WebGPUを確認するときは、配布用EXEを作らずWindows Electronを直接起動できます。
 
 ```bash
@@ -172,12 +179,12 @@ npm run desktop
 
 macOS対応は未署名・実験用のarm64プレビューで、Windows版のリリーステスト対象外です。GitHub ReleaseからmacOS用DMGまたはZIPを取得してください。アプリにはBeatriceネイティブホストを同梱しているため、ホストの手動配置は不要です。macOSのコンピューター操作は、利用可能な場合にCodex同梱の公式Computer Useスキルへ委譲します。Windows標準音声は利用できません。そのほかのローカル音声やWebGPU機能もMacの機種・OSバージョンによって動作が異なる可能性があります。ソース起動版は最新版を確認できますが、自動的な本体更新は行いません。
 
-初回ウィザードでAI接続、キャラクター、音声出力を設定します。Windows Store版Codexも自動検出します。`codex`が`PATH`にない場合は`CODEX_CLI_PATH`で実行ファイルを指定できます。
+初回はCodexにログインすると、音声の準備をスキップして文字で話せます。Windows Store版Codexも自動検出します。`codex`が`PATH`にない場合は`CODEX_CLI_PATH`で実行ファイルを指定できます。
 
 1. キャラクター右下の`✦`へマウスを重ね、入力欄を開きます。
-2. そのまま会話するか、左端の`会話`を押して`作業`へ切り替えます。
-3. Workの初回だけ、作業を許可するフォルダーを選びます。
-4. `履歴`から過去の会話、指示、操作、結果を確認できます。
+2. そのまま話しかけるか、「＋作業」で作業先を表示します。フォルダー名を押して変更し、「×」で会話に戻ります。
+3. 設定の「会話」では、作業先を選び「会話から引用」で必要な発言だけを入力欄に追加できます。
+4. 「すべて」で会話と作業の履歴を時系列に表示します。履歴を絞り込んでも依頼先は変わりません。「ここで続ける」を押すと、元の作業先で依頼と結果の抜粋が下書きに入ります。
 
 | 操作 | キー |
 | --- | --- |
@@ -230,9 +237,9 @@ CharaDockのBeatrice 2声変換連携は、Windowsでは`charadock-beatrice-host
 
 ### OpenAI APIとローカル処理
 
-Chat/WorkはCodex app-serverの構成を維持し、「ChatGPTでサインイン」で許可したChatGPTプラン、または従来のCodexログインを使います。専用接続の認証はCharaDockが検証・保存・更新し、更新後も同じ会話を再開します。OSの暗号化を利用できない場合は起動中だけ保持します。既存プロフィールは現在のCodex接続を引き継ぎ、AI接続画面で切り替えられます。Liveは別のCodexログインを使います。
+会話と作業はCodex app-serverを使います。「アプリ → ログインとAI」で接続を確認できます。Live用のCodexログインは「声とマイク → GPT-Liveの声と接続」で管理します。
 
-OpenAI APIキーは **AI接続 → 判断アシスト** のDecisions API専用です。保存済みのキーは引き継ぎます。APIキーによる会話とOpenAI文字起こしは廃止しました。ローカル音声認識、口パク、対応TTSは維持し、クラウドへ音声を送るのはLiveを選んだ場合だけです。
+OpenAI APIキーは **アプリ → 判断アシスト** のDecisions API専用です。保存済みのキーは引き継ぎます。APIキーによる会話とOpenAI文字起こしは廃止しました。ローカル音声認識、口パク、対応TTSは維持し、クラウドへ音声を送るのはLiveを選んだ場合だけです。
 
 ## 一枚絵からキャラクターを追加
 

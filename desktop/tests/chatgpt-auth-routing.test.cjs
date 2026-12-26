@@ -4,9 +4,8 @@ const main=fs.readFileSync(path.join(__dirname,"../main.cjs"),"utf8");
 test("dedicated Chat/Work authentication never supplies a token to Live",()=>{
   const context=vm.createContext({preferences:{data:{codexAuthMode:"chatgpt"}},PROVIDER_ARGS:["provider"],chatgptSignIn:{getAccessToken:()=>"private"}});
   vm.runInContext(main.slice(main.indexOf("function codexAuthenticationOptions("),main.indexOf("function legacyCodexLoginClient(")),context);
-  assert.equal(context.codexAuthenticationOptions().authMode,"chatgpt");assert.equal(context.codexAuthenticationOptions().accessTokenProvider(),"private");
-  assert.equal(context.codexAuthenticationOptions(true).authMode,"codex");assert.equal(context.codexAuthenticationOptions(true).accessTokenProvider,undefined);
-  context.preferences.data.codexAuthMode="codex"; assert.equal(context.codexAuthenticationOptions().accessTokenProvider,undefined);
+  assert.equal(context.codexAuthenticationOptions().authMode,"codex");
+  assert.equal(context.codexAuthenticationOptions().accessTokenProvider,undefined);
 });
 function ipcHarness(mode="chatgpt"){
  const handlers={},events=[];const context=vm.createContext({
@@ -18,10 +17,12 @@ function ipcHarness(mode="chatgpt"){
  vm.runInContext(main.slice(main.indexOf('  ipcMain.handle("codex:account"'),main.indexOf('  ipcMain.handle("chat:send"')),context);
  return {handlers,events,context};
 }
-test("own logout and Live account/login stay separate through production IPC",async()=>{
- const {handlers,events}=ipcHarness();assert.equal((await handlers["codex:account"]({})).authMode,"chatgpt");
- await handlers["codex:login"]({});await handlers["codex:logout"]({});assert.deepEqual(events,["own-login","own-logout","reset-inference"]);
- assert.equal((await handlers["codex:liveAccount"]({})).signedIn,true);await handlers["codex:liveLogin"]({});assert.equal(events.at(-1),"browser");assert.equal(events.includes("codex-logout"),false);
+test("legacy preferences use Codex for Chat, Work and Live",async()=>{
+ const {handlers,events}=ipcHarness();
+ assert.equal((await handlers["codex:account"]({})).signedIn,true);
+ await handlers["codex:login"]({});await handlers["codex:logout"]({});
+ assert.deepEqual(events,["browser","codex-logout","reset-inference"]);
+ assert.equal((await handlers["codex:liveAccount"]({})).signedIn,true);
 });
 test("authentication mutations reject active conversations before touching either login",async()=>{
  const h=ipcHarness();h.context.assertAuthenticationMutable=()=>{throw new Error("busy");};

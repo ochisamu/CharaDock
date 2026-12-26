@@ -4,6 +4,14 @@ All notable changes to CharaDock will be documented here.
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-26
+
+- Add Chibi TTS, Chibi Yomi and Chibi ASR for local CPU speech. Offer ReazonSpeech for higher-accuracy recognition and Irodori v5 Small including PDD 2-step and 4-step options. Support native Windows irodori-cpu and AivisSpeech.
+- Add optional MaAI VAP turn detection for desktop and Link microphones and supported ESP32 devices. Pair with CharaDock ESP32 v0.10.0 for device updates.
+- Simplify first-run setup, voice downloads, model storage and settings. Use Codex sign-in and retire legacy speech choices including Irodori WebGPU.
+- Add StackChan head-tap conversations, character-specific faces and infrared learning, testing and voice commands.
+- Refine Towa and Sage facial animation.
+
 ## 0.9.4 - 2026-12-04
 
 - Store the Microsoft Store profile, downloaded models, and logs in the app's local data folder. Copy over the existing Roaming profile so JP-Extra model imports and opening the log folder work in environments with restricted Roaming writes.

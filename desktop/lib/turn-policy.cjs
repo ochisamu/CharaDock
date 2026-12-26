@@ -11,6 +11,18 @@ function isFastSocialTurn(text, { previousReply = '', hasAttachments = false, ha
     && !value.split(/[、,。.!！?？\n]+/u).some(clause => /^(?:はい|うん|ううん|いいえ|了解|承知|わかった|分かった|ok|okay|いいね|そうだね|なるほど|たしかに|確かに)/iu.test(clause.trim()));
 }
 
+// Only self-contained greetings can be answered by returning the greeting.
+// Never turn an acknowledgement, a question or a command into a local reply.
+function stackchanGreetingReply(text, { stackchanVoice, capturedSubmitRoute, fastSocialTurn, mode } = {}) {
+  if (!stackchanVoice || capturedSubmitRoute !== 'new-turn' || mode !== 'chat' || !fastSocialTurn) return '';
+  const greeting = normalizedSocialText(text).replace(/[。.!]+$/u, '').trim();
+  if (!isStandaloneGreeting(greeting)) return '';
+  if (/^こんにち[はわ]$/u.test(greeting)) return 'こんにちは！';
+  if (/^こんばん[はわ]$/u.test(greeting)) return 'こんばんは！';
+  if (/^おはよう(?:ございます)?$/u.test(greeting)) return greeting + '！';
+  return '';
+}
+
 function fastReasoningEffort(model, supported = []) {
   const efforts = supported.map(item => typeof item === 'string' ? item : item.reasoningEffort).filter(Boolean);
   if (efforts.length) return efforts.includes('none') ? 'none' : efforts.includes('low') ? 'low' : undefined;
@@ -86,4 +98,4 @@ function waitingProgressCue({ waitingMs, activity, lastCue, language, cueCount =
   return text ? cue(text, activity, "still_waiting") : null;
 }
 
-module.exports = { isFastSocialTurn, decideFiller, fillerCandidates, fastReasoningEffort, PendingFiller, waitingProgressCue };
+module.exports = { isFastSocialTurn, stackchanGreetingReply, decideFiller, fillerCandidates, fastReasoningEffort, PendingFiller, waitingProgressCue };

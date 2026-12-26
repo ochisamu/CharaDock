@@ -83,3 +83,11 @@ source/
 
 tmp/*
 native/bin/charadock-beatrice-host
+
+/native/irodori-cpu/irodori-cpu.exe
+/native/irodori-cpu/LICENSE
+/native/irodori-cpu/NOTICE.txt
+/native/irodori-cpu/.install-*/
+
+# Verified Chibi runtime assets, populated by scripts/prepare-chibi.cjs
+/desktop/chibi/

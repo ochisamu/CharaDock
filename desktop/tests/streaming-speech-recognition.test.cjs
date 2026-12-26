@@ -16,8 +16,8 @@ const {
   resampleLinear,
 } = require("../lib/streaming-speech-recognition.cjs");
 
-test("streaming speech recognition exposes only the verified ReazonSpeech model", () => {
-  assert.deepEqual(Object.keys(STREAMING_SPEECH_MODELS), ["reazonspeech-streaming"]);
+test("streaming speech recognition offers bundled Chibi ASR alongside recommended ReazonSpeech", () => {
+  assert.deepEqual(Object.keys(STREAMING_SPEECH_MODELS), ["reazonspeech-streaming", "chibi-asr"]);
   assert.equal(STREAMING_SPEECH_MODELS["reazonspeech-streaming"].recommended, true);
   assert.notEqual(STREAMING_SPEECH_MODELS["reazonspeech-streaming"].experimental, true);
 });
@@ -28,7 +28,7 @@ test("model manager falls back from removed model ids without downloading", () =
   const status = manager.status();
   assert.equal(status.modelId, "reazonspeech-streaming");
   assert.equal(status.installed, false);
-  assert.equal(status.models.length, 1);
+  assert.equal(status.models.length, 2);
   assert.equal(status.models[0].supported, true);
   assert.throws(() => manager.selectModel("unknown"), /対応していない/);
 });
@@ -198,4 +198,36 @@ test("closing a recognition session does not overlap a still-running native infe
     await new Promise(r => setImmediate(r)); assert.equal(nextStarted, false);
     release(); await first; await second; assert.equal(nextStarted, true);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+test("the recognition picker shows the tradeoff and only offers a download when needed", t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-input-options-"));
+  const manager = new StreamingSpeechRecognition(base, { modelId: "chibi-asr" });
+  t.after(() => { manager.close(); fs.rmSync(base, { recursive: true, force: true }); });
+  const ui = fs.readFileSync(path.join(__dirname, "../control.js"), "utf8");
+  const nodes = {};
+  const ctx = {
+    state: { language: "ja" }, localized: (ja,en) => ctx.state.language === "ja" ? ja : en,
+    Option: class { constructor(label, id) { this.label = label; this.value = id; } },
+    $: id => nodes[id] ||= { replaceChildren(...options) { this.options = options; } },
+  };
+  require("node:vm").runInNewContext(ui.slice(ui.indexOf("function syncStreamingSpeechModelUi"), ui.indexOf("function syncTtsSampleModelUi")), ctx);
+  ctx.syncStreamingSpeechModelUi(manager.status());
+  const select = nodes["#streamingSpeechModelSelect"];
+  const button = nodes["#streamingSpeechModelDownloadButton"];
+  const label = id => select.options.find(o => o.value === id).label;
+  assert.match(label("chibi-asr"), /軽量・同梱/);
+  assert.match(label("reazonspeech-streaming"), /精度優先.*713 MB/);
+  assert.equal(button.hidden, true);
+  const status = manager.selectModel("reazonspeech-streaming");
+  ctx.syncStreamingSpeechModelUi(status);
+  assert.equal(button.hidden, false);
+  assert.match(button.textContent, /713 MB/);
+  status.models.find(o => o.modelId === status.modelId).installed = true;
+  ctx.syncStreamingSpeechModelUi(status);
+  assert.match(label(status.modelId), /導入済み/);
+  assert.doesNotMatch(label(status.modelId), /MB/);
+  assert.equal(button.hidden, true);
+  ctx.state.language = "en";
+  ctx.syncStreamingSpeechModelUi(status);
+  assert.match(label(status.modelId), /accuracy first.*installed/);
 });

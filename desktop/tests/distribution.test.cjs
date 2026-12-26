@@ -198,12 +198,20 @@ test("Microsoft Store tiles use distinctive CharaDock artwork in every declared 
   assert.match(windowsBuildScript, /scripts\\build_windows_store_assets\.cjs/);
 });
 
-test("Beatrice integration packages only CharaDock's host helper", () => {
+test("native resources include only the Beatrice host and the Windows Irodori worker with notices", () => {
   assert.equal(packageJson.build.extraResources, undefined);
   assert.deepEqual(packageJson.build.win.extraResources, [{
     from: "native/bin/charadock-beatrice-host.exe",
     to: "bin/charadock-beatrice-host.exe",
+  }, {
+    from: "native/irodori-cpu",
+    to: "bin/irodori-cpu",
+    filter: ["irodori-cpu.exe", "LICENSE", "NOTICE.txt"],
   }]);
+  const pin = require("../lib/irodori-cpu-release.json");
+  assert.deepEqual(Object.keys(pin.files).sort(), [...packageJson.build.win.extraResources[1].filter].sort());
+  assert.equal(packageJson.build.beforePack, "./scripts/prepare-desktop-assets.cjs");
+  for (const hash of [pin.archiveSha256, ...Object.values(pin.files)]) assert.match(hash, /^[a-f0-9]{64}$/);
   assert.deepEqual(packageJson.build.mac.extraResources, [{
     from: "native/bin/charadock-beatrice-host",
     to: "bin/charadock-beatrice-host",
@@ -252,7 +260,7 @@ test("Beatrice integration packages only CharaDock's host helper", () => {
   assert.doesNotMatch(realtime, /createObjectURL\(new Blob/);
   assert.doesNotMatch(mascot, /BEATRICE_WORKLET_SOURCE|createObjectURL\(new Blob/);
   const beatriceIpc = fs.readFileSync(path.join(projectRoot, "desktop", "main.cjs"), "utf8")
-    .match(/function registerIpc\(\) \{[\s\S]*?ipcMain\.on\("kokoro:ready"/)?.[0] || "";
+    .match(/function registerIpc\(\) \{[\s\S]*?ipcMain\.on\("irodori:ready"/)?.[0] || "";
   const handlerFor = (channel) => {
     const start = beatriceIpc.indexOf(`("${channel}"`);
     const end = start < 0 ? -1 : beatriceIpc.indexOf("\n  });", start);
@@ -349,7 +357,8 @@ test("app updates follow the trusted Store or GitHub distribution flow without a
 
 test("settings conversation stays text-only and character voice routing is explicit", () => {
   const html = fs.readFileSync(path.join(projectRoot, "desktop", "control.html"), "utf8");
-  assert.doesNotMatch(html, /id="(?:micLipSyncButton|speechInputButton|speechInputMode|micMeter)"/);
+  assert.doesNotMatch(html.match(/<form id="chatForm"[\s\S]*?<\/form>/)[0], /id="(?:micLipSyncButton|speechInputButton|speechInputMode|micMeter)"/);
+  assert.match(html, /id="voiceInputCard"[\s\S]*?<meter id="micMeter"/);
   for (const id of ["characterVoiceMount", "voiceRoutingSummary", "realtimeVoiceSettings", "standardTtsSettings"]) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
@@ -393,9 +402,10 @@ test("conversation and work surfaces expose history, folder access, interruption
   const controlPreload = fs.readFileSync(path.join(projectRoot, "desktop", "preload-control.cjs"), "utf8");
   const mascot = fs.readFileSync(path.join(projectRoot, "desktop", "preload-mascot.cjs"), "utf8");
   const main = fs.readFileSync(path.join(projectRoot, "desktop", "main.cjs"), "utf8");
-  for (const id of ["conversationHistoryTab", "workHistoryTab", "openChatWorkDirectoryButton", "chooseChatWorkDirectoryButton"]) {
+  for (const id of ["conversationHistoryTab", "workHistoryTab", "openChatWorkDirectoryButton", "chatWorkProjectSelect"]) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
+  assert.match(control, /project === "browse" \? await api\.chooseWorkDirectory\(\)/);
   assert.match(html, /id="codexWorkNetworkAccessToggle"/);
   assert.match(control, /workNetworkAccess: \$\("#codexWorkNetworkAccessToggle"\)\.checked/);
   assert.match(main, /networkAccess: preferences\.data\.workNetworkAccess === true/);
@@ -454,7 +464,7 @@ test("temporary activity state never impersonates the user or replaces character
   assert.doesNotMatch(mascot, /showSpeech\(\{ text: (?:interrupted|`エラー)/);
   assert.match(mascot, /friendlyInteractionErrorMessage\(error\)/);
   assert.doesNotMatch(control, /setStatus\(\$\("#chatStatus"\), state\.backend === "codex"/);
-  assert.match(control, /phase === "error"[\s\S]{0,500}friendlyConversationErrorMessage/);
+  assert.match(control, /phase === "error"[\s\S]{0,500}showConversationError/);
   assert.doesNotMatch(control, /paragraph\.textContent = "エラー:/);
 });
 
@@ -583,23 +593,24 @@ test("generated TTS failures stay concise and cannot retry-spam the character su
   assert.match(mascot, /if \(result\?\.error\)[\s\S]{0,120}reportGeneratedTtsFailure/);
   assert.match(mascot, /reportGeneratedTtsFailure\(provider, error\)/);
   assert.match(mascot, /streamTtsQueue = \[\];[\s\S]{0,220}reportGeneratedTtsFailure/);
-  assert.match(control, /setStatus\(\$\("#ttsStatus"\), friendlyTtsErrorMessage\(error\), true\)/);
+  assert.match(control, /const feedback = button.id === "firstPreview" \? \$\("#firstPreviewStatus"\) : \$\("#ttsStatus"\)/);
+  assert.match(control, /setStatus\(feedback, friendlyTtsErrorMessage\(error\), true\)/);
   const main = fs.readFileSync(path.join(projectRoot, "desktop", "main.cjs"), "utf8");
   assert.match(main, /synthesizeConfiguredTtsForRenderer/);
   assert.match(main, /audioDataUrls: \[\],[\s\S]{0,100}error:/);
 });
 
-test("user-facing interaction modes are consistently named Chat and Work", () => {
+test("conversation and workspace share a composer with explicit history filters", () => {
   const html = fs.readFileSync(path.join(projectRoot, "desktop", "control.html"), "utf8");
   const control = fs.readFileSync(path.join(projectRoot, "desktop", "control.js"), "utf8");
   const mascot = fs.readFileSync(path.join(projectRoot, "desktop", "preload-mascot.cjs"), "utf8");
-  assert.match(html, /data-page="chat"[^>]*>[\s\S]*?Chat<\/button>/);
+  assert.match(html, /data-page="chat"[^>]*>[\s\S]*?会話<\/button>/);
   assert.match(html, /id="interactionModeBadge">Chat<\/span>/);
-  assert.match(html, /id="conversationHistoryTab"[^>]*>Chat履歴<\/button>/);
-  assert.match(html, /id="workHistoryTab"[^>]*>Work履歴<\/button>/);
+  assert.match(html, /id="conversationHistoryTab"[^>]*>会話<\/button>/);
+  assert.match(html, /id="workHistoryTab"[^>]*>作業<\/button>/);
   assert.match(control, /interactionModeBadge"\)\.textContent = state\.companionEnabled \? "Companion" : state\.interactionMode === "work" \? "Work" : "Chat"/);
   assert.match(mascot, /desktopMascotModeButton[\s\S]*?>Chat<\/button>/);
-  assert.match(mascot, /modeButton\.textContent = workMode \? "Work" : "Chat"/);
+  assert.match(mascot, /modeButton\.textContent = workMode \? "×" : .*"＋作業"/);
 });
 
 test("remote access exposes compact avatar dialogue, device controls, and Live routing", () => {
@@ -609,7 +620,7 @@ test("remote access exposes compact avatar dialogue, device controls, and Live r
   const remoteCss = fs.readFileSync(path.join(projectRoot, "desktop", "remote", "remote.css"), "utf8");
   const remoteJs = fs.readFileSync(path.join(projectRoot, "desktop", "remote", "remote.js"), "utf8");
   const main = fs.readFileSync(path.join(projectRoot, "desktop", "main.cjs"), "utf8");
-  assert.match(controlHtml, /data-page="remote"><span class="ui-symbol ui-symbol-device-link"[^>]*><\/span>端末連携/);
+  assert.match(controlHtml, /data-page="remote"><span class="ui-symbol ui-symbol-device-link"[^>]*><\/span>端末と拡張/);
   for (const id of ["remoteDeviceList", "remotePcAudioToggle", "remoteResponseModeSelect", "remotePairingCode", "remotePairingTransport", "remotePairingRouteHint", "remotePortInput", "remoteTailscaleHttpsPortInput", "startRemoteTailscaleButton", "stopRemoteTailscaleButton"]) assert.match(controlHtml, new RegExp(`id="${id}"`));
   assert.match(controlJs, /revokeRemoteSession\(device\.id\)/);
   assert.match(controlJs, /startRemoteTailscale\(\)/);
@@ -694,7 +705,7 @@ test("ESP32 devices have a scalable settings page independent of CharaDock Link"
   const main = fs.readFileSync(path.join(projectRoot, "desktop", "main.cjs"), "utf8");
   const liveBridge = fs.readFileSync(path.join(projectRoot, "desktop", "atom-echo-live.js"), "utf8");
   const remoteSettings = html.match(/data-page-panel="remote"[\s\S]*?(?=<section class="page" data-page-panel="esp32")/)?.[0] || "";
-  const atomSettings = html.match(/data-page-panel="esp32"[\s\S]*?(?=<section class="settings-group" data-settings-group="skills")/)?.[0] || "";
+  const atomSettings = html.match(/data-page-panel="esp32"[\s\S]*?(?=<section class="page" data-page-panel="skills")/)?.[0] || "";
   assert.match(html, /data-page="remote"[\s\S]*CharaDock Link/);
   assert.match(html, /data-page="esp32">専用デバイス<\/button>/);
   assert.doesNotMatch(remoteSettings, /id="atomEchoAudioOutputTitle"/);
@@ -802,7 +813,7 @@ test("Streamable HTTP MCP settings support scoped Chat, Work, and Live use witho
   const preload = fs.readFileSync(path.join(projectRoot, "desktop", "preload-control.cjs"), "utf8");
   const main = fs.readFileSync(path.join(projectRoot, "desktop", "main.cjs"), "utf8");
   const preferences = fs.readFileSync(path.join(projectRoot, "desktop", "lib", "preferences.cjs"), "utf8");
-  assert.match(html, /data-settings-group="skills"[^>]*>[\s\S]*?<nav class="settings-subnav"[^>]*>[\s\S]*?data-page="skills"[\s\S]*?data-page="mcp"/);
+  assert.match(html, /data-settings-group="remote"[^>]*>[\s\S]*?<nav class="settings-subnav"[^>]*>[\s\S]*?data-page="skills"[\s\S]*?data-page="mcp"/);
   assert.match(html, /data-page-panel="mcp"[\s\S]*id="mcpServersCard"/);
   const connectionPage = html.match(/data-page-panel="connection"[\s\S]*?(?=<section class="page" data-page-panel="desktop")/)?.[0] || "";
   assert.doesNotMatch(connectionPage, /id="mcpServersCard"/);

@@ -17,6 +17,7 @@
         <span><strong>CharaDock</strong><small>設定</small></span>
       </header>
 
+      <button id="resumeOnboardingButton" class="button button-secondary" type="button" hidden>セットアップに戻る</button>
       <div class="settings-search" role="search">
         <span class="ui-symbol ui-symbol-search" aria-hidden="true"></span>
         <input id="settingsSearchInput" type="search" role="combobox" aria-autocomplete="list" autocomplete="off" placeholder="設定を検索" aria-label="設定を検索" aria-controls="settingsSearchResults" aria-expanded="false" />
@@ -25,14 +26,11 @@
       </div>
 
       <nav class="nav-tabs" aria-label="設定カテゴリ">
-        <button class="nav-tab is-active" type="button" data-page="chat" aria-current="page"><span class="ui-symbol ui-symbol-chat" aria-hidden="true"></span>Chat</button>
-        <p class="nav-section-label">設定</p>
+        <button class="nav-tab is-active" type="button" data-page="chat" aria-current="page"><span class="ui-symbol ui-symbol-chat" aria-hidden="true"></span>会話</button>
         <button class="nav-tab" type="button" data-page="character"><span class="ui-symbol ui-symbol-character" aria-hidden="true"></span>キャラクター</button>
-        <button class="nav-tab" type="button" data-page="voice"><span class="ui-symbol ui-symbol-voice" aria-hidden="true"></span>音声</button>
-        <button class="nav-tab" type="button" data-page="connection"><span class="ui-symbol ui-symbol-connection" aria-hidden="true"></span>会話と作業</button>
-        <button class="nav-tab" type="button" data-page="desktop"><span class="ui-symbol ui-symbol-desktop" aria-hidden="true"></span>画面と操作</button>
-        <button class="nav-tab" type="button" data-page="remote"><span class="ui-symbol ui-symbol-device-link" aria-hidden="true"></span>端末連携</button>
-        <button class="nav-tab" type="button" data-page="skills"><span class="ui-symbol ui-symbol-sparkle" aria-hidden="true"></span>拡張</button>
+        <button class="nav-tab" type="button" data-page="voice"><span class="ui-symbol ui-symbol-voice" aria-hidden="true"></span>声とマイク</button>
+        <button class="nav-tab" type="button" data-page="work"><span class="ui-symbol ui-symbol-work" aria-hidden="true"></span>作業と権限</button>
+        <button class="nav-tab" type="button" data-page="remote"><span class="ui-symbol ui-symbol-device-link" aria-hidden="true"></span>端末と拡張</button>
         <button class="nav-tab" type="button" data-page="support"><span class="ui-symbol ui-symbol-support" aria-hidden="true"></span>アプリ</button>
       </nav>
 
@@ -61,18 +59,17 @@
         <div class="chat-layout">
           <section class="chat-history-toolbar" aria-label="ChatとWorkの履歴">
             <div class="history-segment" role="tablist" aria-label="表示する履歴">
-              <button id="conversationHistoryTab" type="button" role="tab" aria-selected="true">Chat履歴</button>
-              <button id="workHistoryTab" type="button" role="tab" aria-selected="false">Work履歴</button>
+              <button id="timelineTab" type="button" role="tab" aria-selected="true">すべて</button>
+              <button id="conversationHistoryTab" type="button" role="tab" aria-selected="false">会話</button>
+              <button id="workHistoryTab" type="button" role="tab" aria-selected="false">作業</button>
             </div>
-            <div class="work-folder-quick">
-              <label class="continuation-quick-toggle" title="起動時に前回の続きへ声をかける"><input id="chatContinuationToggle" type="checkbox" /><i></i><span>再開</span></label>
-              <span id="interactionModeBadge">Chat</span>
-              <label class="work-project-picker"><small>作業先</small><select id="chatWorkProjectSelect" aria-label="作業先プロジェクト"></select></label>
-              <button id="openChatWorkDirectoryButton" class="button button-quiet" type="button">開く</button>
-              <button id="chooseChatWorkDirectoryButton" class="button button-quiet" type="button">追加</button>
-              <button class="button button-quiet work-settings-link" type="button" data-settings-jump="#characterWorkspaceCard" aria-label="作業先の設定" title="作業先の設定"><span class="ui-symbol ui-symbol-settings" aria-hidden="true"></span></button>
-            </div>
+            <select id="historyWorkspace" aria-label="履歴の作業先" hidden></select>
+            <label class="continuation-quick-toggle" title="起動時に前回の続きへ声をかける"><input id="chatContinuationToggle" type="checkbox" /><i></i><span>起動時の声かけ</span></label>
           </section>
+          <div id="historyNotice" role="status" hidden>
+            <span></span>
+            <button type="button" id="clearHistoryFilter" class="button button-quiet">現在の履歴に戻る</button>
+          </div>
           <details id="controlCommand" hidden><summary></summary><pre></pre></details>
           <section id="speechCaptionPanel" class="speech-caption-panel" hidden aria-label="読み上げ中の文">
             <small id="speechCaptionStatus"></small>
@@ -87,6 +84,18 @@
           </div>
 
           <form id="chatForm" class="composer">
+            <div class="work-folder-quick">
+              <span id="interactionModeBadge">Chat</span>
+              <label class="work-project-picker"><small id="workspaceLabel">作業先</small><select id="chatWorkProjectSelect" aria-label="作業先プロジェクト"></select></label>
+              <button id="openChatWorkDirectoryButton" class="button button-quiet" type="button">開く</button>
+              <button id="leaveWorkspace" class="button button-quiet" type="button" hidden>作業先を外す</button>
+              <button class="button button-quiet work-settings-link" type="button" data-settings-jump="#characterWorkspaceCard" aria-label="作業先の設定" title="作業先の設定"><span class="ui-symbol ui-symbol-settings" aria-hidden="true"></span></button>
+            </div>
+            <details id="contextPicker" hidden>
+              <summary>会話から引用</summary>
+              <div id="contextMessages"></div>
+              <button id="quoteMessages" type="button" class="button button-quiet">選択した内容を入力欄へ</button>
+            </details>
             <div class="composer-drop-hint" aria-hidden="true"><span class="ui-symbol ui-symbol-attach"></span><strong>ここにファイルをドロップ</strong></div>
             <div class="chat-context-list">
               <button type="button" id="chatWindowSelection" hidden></button>
@@ -115,35 +124,67 @@
             </section>
             <div class="composer-actions is-text-only">
               <button id="chatAddButton" class="composer-add-button" type="button" aria-label="ファイルまたは拡張を追加" aria-expanded="false" aria-controls="chatAddPopover"><span class="ui-symbol ui-symbol-plus" aria-hidden="true"></span></button>
+              <button type="button" id="chatCompanionSettings" class="button button-quiet" data-settings-jump="#companionStop" hidden>Companion</button>
               <span id="chatComposerHint" class="composer-hint">設定画面では文字入力のみ</span>
               <button id="sendButton" class="button button-primary" type="submit">送信 <span class="ui-symbol ui-symbol-send" aria-hidden="true"></span></button>
               <button id="stopButton" class="button button-danger" type="button" hidden>中断 <span class="ui-symbol ui-symbol-stop" aria-hidden="true"></span></button>
             </div>
           </form>
-          <p id="chatStatus" class="inline-status" role="status">Codex app-serverを使用します。</p>
+          <div id="chatVoiceSetupSlot"><section id="missingVoiceSetup" class="missing-voice-setup" hidden>
+            <div class="voice-setup-heading">
+              <strong>音声の準備（任意）</strong>
+              <button id="skipVoiceSetup" class="button button-quiet" type="button">音声の準備をスキップ</button>
+            </div>
+            <p id="missingVoiceReason" role="status"></p>
+            <div id="voiceSetupTtsActions" class="button-row">
+              <button id="openMissingVoiceSetting" class="button button-secondary" type="button">声を準備する</button>
+              <button id="useSystemVoice" class="button button-quiet" type="button">このキャラをWindows標準の声にする</button>
+            </div>
+            <div id="voiceSetupVadActions" hidden>
+              <p id="guidePcVadHint">PCのハンズフリーでは、Silero VADで声と雑音を区別できます。未取得の間は音量で判定します。</p>
+              <p id="guideDeviceVadHint">接続端末の音声検出にはSilero VADが必要です。あとからマイク設定で取得できます。</p>
+              <button id="onboardingDownloadVad" class="button button-secondary" type="button">Silero VADを取得（約0.6 MB）</button>
+              <span id="guideVadStatus" role="status"></span>
+            </div>
+          </section></div>
+          <div class="chat-feedback">
+            <p id="chatStatus" class="inline-status" role="status"></p>
+            <button type="button" class="button button-quiet" id="chatRecovery" hidden></button>
+          </div>
         </div>
       </section>
 
       <section class="page" data-page-panel="character">
         <header class="page-header"><h1>キャラクター</h1></header>
-        <nav class="page-section-nav" aria-label="キャラクター設定内を移動">
-          <button type="button" data-settings-jump="#characterLibraryTitle">一覧</button>
-          <button type="button" data-settings-jump="#characterAppearanceTitle">見た目</button>
-          <button type="button" data-settings-jump="#characterProfileCard">名前と性格</button>
-          <button type="button" data-settings-jump="#characterMemoryCard">記憶</button>
-          <button type="button" data-settings-jump="#characterAddDetails">キャラを追加</button>
-        </nav>
-        <header class="character-section-heading is-list-heading"><div><h2 id="characterLibraryTitle">キャラクター一覧</h2></div></header>
+        <header class="section-row character-library-head">
+          <h2 id="characterLibraryTitle">キャラクター一覧</h2>
+          <button type="button" class="button button-quiet" data-settings-jump="#characterAddDetails">キャラを追加</button>
+        </header>
         <div id="characterGrid" class="character-grid"></div>
+        <section class="card character-overview" aria-labelledby="overviewName">
+          <header class="section-row">
+            <h2 id="overviewName"></h2>
+            <button type="button" class="button button-quiet" data-settings-jump="#motionEditorTitle">大きさと動き</button>
+          </header>
+          <div class="overview-links">
+            <button type="button" data-settings-jump="#characterPersonalityInput"><small>性格・話し方</small><strong id="overviewPersonality"></strong></button>
+            <button type="button" data-settings-jump="#characterVoiceCard"><small>声</small><strong id="overviewVoice"></strong></button>
+            <button type="button" data-settings-jump="#characterAppearanceSelect"><small>見た目</small><strong id="overviewAppearance"></strong></button>
+            <button type="button" data-settings-jump="#characterMemoryDetails"><small>記憶</small><strong id="overviewMemories"></strong></button>
+          </div>
+        </section>
         <section class="card character-appearance" aria-labelledby="characterAppearanceTitle">
-          <header class="section-row"><h2 id="characterAppearanceTitle">見た目</h2><button type="button" class="button button-quiet" data-settings-jump="#characterVoiceCard">このキャラの声</button></header>
+          <header><h2 id="characterAppearanceTitle">見た目</h2></header>
           <div class="character-appearance-picker">
             <label><span id="characterAppearanceLabel">表示するアバター</span><select id="characterAppearanceSelect"><option value="standard">標準の見た目</option></select></label>
-            <div class="button-row">
-              <button id="importLivlivAvatarButton" class="button button-secondary" type="button">VRM・LivLivを読み込む</button>
-              <button id="importKeshinAvatarButton" class="button button-secondary" type="button">Keshin2Dを読み込む</button>
-              <button id="importMeshAvatarButton" class="button button-quiet" type="button">Mesh Avatarを読み込む</button>
-            </div>
+            <details class="settings-disclosure appearance-import">
+              <summary>別の見た目を読み込む</summary>
+              <div class="button-row">
+                <button id="importLivlivAvatarButton" class="button button-secondary" type="button">VRM・LivLivを読み込む</button>
+                <button id="importKeshinAvatarButton" class="button button-secondary" type="button">Keshin2Dを読み込む</button>
+                <button id="importMeshAvatarButton" class="button button-quiet" type="button">Mesh Avatarを読み込む</button>
+              </div>
+            </details>
           </div>
           <p id="characterAppearanceHint" class="hint">同じキャラクターの見た目を切り替えられます。</p>
           <details id="characterModelControls" class="character-model-controls" hidden>
@@ -228,6 +269,45 @@
           </details>
           <button type="button" class="button button-quiet" data-settings-jump="#characterContinuation">作業の続きと起動時の声かけ</button>
         </section>
+        <section class="card settings-card motion-editor" id="characterDisplayCard" aria-labelledby="motionEditorTitle">
+          <header><div><h2 id="motionEditorTitle">キャラクターの大きさと動き</h2><p>選択中のキャラクターに適用します。動きを確認してから保存できます。</p></div></header>
+          <label><span>キャラクターサイズ <output id="avatarSizeOutput">100%</output></span><input id="avatarSizeInput" type="range" min="30" max="300" step="1" /></label>
+          <details id="faceMotionSettings" class="settings-disclosure">
+            <summary><strong>顔が向く範囲</strong></summary>
+            <div class="settings-disclosure-body motion-range-grid">
+              <label><span>左を向く幅 <output id="rangeLeftOutput">60%</output></span><input id="rangeLeftInput" type="range" min="0" max="300" step="1" /></label>
+              <label><span>右を向く幅 <output id="rangeRightOutput">60%</output></span><input id="rangeRightInput" type="range" min="0" max="300" step="1" /></label>
+              <label><span>上を向く幅 <output id="rangeUpOutput">30%</output></span><input id="rangeUpInput" type="range" min="0" max="300" step="1" /></label>
+              <label><span>下を向く幅 <output id="rangeDownOutput">30%</output></span><input id="rangeDownInput" type="range" min="0" max="300" step="1" /></label>
+            </div>
+          </details>
+          <details class="settings-disclosure" id="motionTextureSettings">
+            <summary><strong>追従・呼吸・髪揺れ</strong></summary>
+            <div class="settings-disclosure-body motion-range-grid">
+              <label><span>追従の速さ <output id="followSpeedOutput">25%</output></span><input id="followSpeedInput" type="range" min="4" max="100" step="1" /></label>
+              <label><span>呼吸の強さ <output id="breathStrengthOutput">40%</output></span><input id="breathStrengthInput" type="range" min="0" max="100" step="1" /></label>
+              <label><span>体の傾き <output id="rollStrengthOutput">8%</output></span><input id="rollStrengthInput" type="range" min="0" max="100" step="1" /></label>
+              <label><span>上下の弾み <output id="pyokoStrengthOutput">12%</output></span><input id="pyokoStrengthInput" type="range" min="0" max="100" step="1" /></label>
+              <label><span>髪のしなり <output id="hairSpringOutput">40%</output></span><input id="hairSpringInput" type="range" min="0" max="200" step="1" /></label>
+              <label><span>髪の揺れ幅 <output id="hairWarpOutput">38%</output></span><input id="hairWarpInput" type="range" min="0" max="100" step="1" /></label>
+            </div>
+          </details>
+          <details id="bubbleLayoutSettings" class="settings-disclosure">
+            <summary><strong>吹き出しの位置と幅</strong></summary>
+            <div class="settings-disclosure-body">
+              <div class="profile-position-grid">
+                <label>吹き出し 左 (%)<input id="bubbleLeftInput" type="number" min="2" max="70" step="1" /></label>
+                <label>上 (%)<input id="bubbleTopInput" type="number" min="2" max="65" step="1" /></label>
+                <label>幅 (%)<input id="bubbleWidthInput" type="number" min="35" max="90" step="1" /></label>
+              </div>
+            </div>
+          </details>
+          <div class="button-row">
+            <button id="saveCharacterDisplayButton" class="button button-primary" type="button">表示を保存</button>
+            <button type="button" class="button button-quiet" data-settings-jump="#characterLibraryTitle">キャラクターを選ぶ</button>
+          </div>
+          <p id="characterDisplayStatus" class="inline-status settings-status" role="status"></p>
+        </section>
         <details id="characterAddDetails" class="settings-disclosure card settings-disclosure-card">
           <summary><span><strong id="characterAddTitle">キャラクターを追加</strong><small>パッケージを読み込む・画像から作成</small></span></summary>
           <div class="settings-disclosure-body">
@@ -278,23 +358,39 @@
         </details>
       </section>
 
-      <section class="settings-group" data-settings-group="voice" hidden>
-        <header class="settings-group-header">
-          <h1>音声</h1>
-          <nav class="settings-subnav" aria-label="音声">
-            <button type="button" data-page="voice">声と読み上げ</button>
-            <button type="button" data-page="voice-input">マイクと認識</button>
-            <button type="button" data-page="haru">Haru 4B</button>
-          </nav>
-        </header>
-        <section class="page" data-page-panel="voice">
+      <section class="page" data-page-panel="voice">
+        <header class="page-header"><h1>声とマイク</h1></header>
           <div id="characterVoiceMount">
             <section id="characterVoiceCard" class="card settings-card character-voice-card">
               <header><div><h2><span id="characterTtsLabel">このキャラクター</span>の音声</h2><p>選択中のキャラクターだけに、音声方式と声を保存します。</p></div></header>
               <div id="voiceRoutingSummary" class="voice-routing-summary">
                 <span id="voiceRoutingBadge">通常TTS</span>
                 <div role="status"><strong id="voiceRoutingTitle">現在の音声方式を確認中</strong><p id="voiceRoutingDescription">設定を読み込んでいます。</p></div>
-                <button id="alternateVoiceSettingsButton" type="button" class="button button-quiet" data-settings-jump="#liveVoiceDetails">GPT-Liveを設定</button>
+                <button id="ttsTestButton" class="button button-quiet" type="button">試聴</button>
+              </div>
+              <p id="ttsStatus" class="hint" role="status"></p>
+              <details id="voiceChoices" class="settings-disclosure">
+                <summary>声を変える</summary>
+                <div class="settings-disclosure-body voice-choices">
+                  <div class="voice-choice">
+                    <div><strong>用意された声を使う</strong><small id="chibiVoiceInfo"></small></div>
+                    <button id="chibiVoicePreview" type="button" class="button button-quiet">試聴</button>
+                    <button id="chibiVoiceChoice" type="button" class="button button-secondary">この声を使う</button>
+                  </div>
+                  <div class="voice-choice">
+                    <div><strong>参照音声から作る</strong><small id="referenceVoiceInfo"></small></div>
+                    <button id="referenceVoicePreview" type="button" class="button button-quiet">試聴</button>
+                    <button id="referenceVoiceChoice" type="button" class="button button-secondary">この声を使う</button>
+                  </div>
+                  <div class="voice-choice">
+                    <div><strong>音声モデルを読み込む</strong><small>AivisSpeech · Style-Bert-VITS2</small></div>
+                    <button id="importVoiceChoice" type="button" class="button button-secondary">モデルを選ぶ</button>
+                  </div>
+                </div>
+              </details>
+              <div id="voicePreparation" class="button-row" hidden>
+                <button type="button" class="button button-primary" id="prepareCurrentVoice">準備する</button>
+                <button type="button" class="button button-quiet" id="continueText">今は文字で続ける</button>
               </div>
               <details id="liveVoiceDetails" class="settings-disclosure voice-disclosure">
                 <summary><strong>GPT-Liveの声と接続</strong></summary>
@@ -305,8 +401,8 @@
                     <p id="codexLiveAccountState" class="hint" role="status">アカウント状態を確認しています…</p>
                   </section>
                   <div id="liveVoiceEnableHint" class="settings-inline-group">
-                    <p class="hint">認識方式で「GPT-Live / Codex Voice」を選ぶと、Liveの声と変換を設定できます。</p>
-                    <button type="button" class="button button-quiet" data-settings-jump="#speechInputProviderSelect">認識方式を変える</button>
+                    <p class="hint">Liveに切り替えると声と変換を設定できます。</p>
+                    <button type="button" class="button button-quiet" data-settings-jump="#voiceRoute">会話方式を選ぶ</button>
                   </div>
                   <label>Realtimeの声<select id="realtimeVoiceSelect"><option value="cove">Cove（標準）</option></select></label>
                   <p id="realtimeVoiceStatus" class="hint">Realtime用の音声一覧を確認しています…</p>
@@ -387,20 +483,35 @@
                   </details>
                 </div>
               </details>
-              <details id="standardVoiceDetails" class="settings-disclosure voice-disclosure" open>
-                <summary><strong id="standardTtsTitle">通常TTSの声と読み上げ</strong></summary>
+              <details id="voiceStorage" class="settings-disclosure">
+                <summary>ダウンロード済みの音声モデル</summary>
+                <div class="settings-disclosure-body">
+                  <p id="voiceStorageStatus" class="hint" role="status"></p>
+                  <div id="voiceStorageList"></div>
+                  <button id="clearOldVoices" type="button" class="button button-secondary" hidden>旧モデルをまとめて整理</button>
+                  <p class="hint">このプロフィールのダウンロード分が対象です。同梱の声、参照音声、読み込んだモデルは残ります。</p>
+                </div>
+              </details>
+              <details id="standardVoiceDetails" class="settings-disclosure voice-disclosure">
+                <summary><strong id="standardTtsTitle">声の詳細とモデル管理</strong></summary>
                 <div id="standardVoiceEnableHint" class="settings-disclosure-body" hidden>
-                  <p class="hint">通常TTSを編集するには、マイクの認識方式を切り替えてください。</p>
-                  <button type="button" class="button button-quiet" data-settings-jump="#speechInputProviderSelect">認識方式を変える</button>
+                  <p class="hint">通常の会話に戻ると声を編集できます。</p>
+                  <button type="button" class="button button-quiet" data-settings-jump="#voiceRoute">会話方式を選ぶ</button>
                 </div>
                 <fieldset id="standardTtsSettings" class="voice-mode-panel standard-tts-settings" aria-labelledby="standardTtsTitle">
-                  <label class="switch-row"><span><strong>AIの返答を音声で読み上げる</strong><small>読み上げのON/OFFは全キャラクター共通です</small></span><input id="ttsToggle" type="checkbox" /><i></i></label>
                   <div class="tts-settings">
-                    <div class="settings-field-action">
-                      <label>音声方式<select id="ttsProviderSelect"><option value="system">Windows標準</option><option value="style-bert-vits2">Style-Bert-VITS2（API）</option><option value="sbv2-jp-extra">Style-Bert-VITS2 JP-Extra（WebGPU / CPU）</option><option value="piper-plus">piper-plus（ローカル）</option><option value="supertonic-3">Supertonic 3（ローカル）</option><option value="kokoro">Kokoro（WebGPU / CPU）</option><option value="irodori-webgpu">Irodori TTS（WebGPU）</option><option value="speech-cpp">Irodori TTS · speech.cpp（ローカル）</option></select></label>
-                      <button id="ttsTestButton" class="button button-quiet" type="button">この音声を試す</button>
+                    <div class="voice-engine-field">
+                      <label>音声方式<select id="ttsProviderSelect">
+                        <option value="chibi-tts">Chibi TTS（標準）</option>
+                        <option value="speech-cpp">Irodori TTS v5</option>
+                        <option value="sbv2-jp-extra">AivisSpeech / SBV2 JP-Extra</option>
+                        <optgroup label="その他">
+                          <option value="system">Windows標準</option>
+                          <option value="supertonic-3">Supertonic 3</option>
+                          <option value="style-bert-vits2">Style-Bert-VITS2（外部API）</option>
+                        </optgroup>
+                      </select></label>
                     </div>
-                    <p id="ttsStatus" class="hint" role="status"></p>
                     <div id="styleBertVits2Settings" class="tts-provider-settings" hidden>
                       <label>API URL<input id="styleBertVits2UrlInput" type="text" inputmode="url" autocomplete="off" placeholder="http://localhost:5000" /></label>
                       <div class="size-actions">
@@ -420,45 +531,10 @@
                         <label>スタイル強度（0–2）<input id="sbv2StyleWeightInput" type="number" min="0" max="2" step="0.05" /></label>
                         <label>速度（0.5–2.0×）<input id="sbv2SpeedInput" type="number" min="0.5" max="2" step="0.05" /></label>
                       </div>
-                      <label>処理方法<select id="sbv2DeviceSelect"><option value="auto">自動（WebGPU優先）</option><option value="webgpu">WebGPUのみ</option><option value="cpu">CPUのみ</option></select></label>
+                      <label>処理方法<select id="sbv2DeviceSelect"><option value="aivis">AivisSpeech（Windows・初回にエンジンと辞書等を取得）</option><option value="auto">自動（WebGPU優先）</option><option value="webgpu">WebGPUのみ</option><option value="cpu">CPUのみ</option></select></label>
                       <p id="sbv2Status" class="hint">JP-Extraモデルを確認しています…</p>
                       <progress id="sbv2Progress" max="100" value="0" hidden></progress>
                       <p class="hint">AIVMXはアプリ内へコピーされます。初回生成時のみ日本語辞書と量子化DeBERTa（合計約250MB）を取得し、以後は端末内のキャッシュを使います。モデルごとの利用条件も確認してください。</p>
-                    </div>
-                    <div id="piperPlusSettings" class="tts-provider-settings" hidden>
-                      <div class="local-model-download">
-                        <p id="piperPlusModelDownloadStatus" class="hint">サンプルモデルを確認しています…</p>
-                        <progress id="piperPlusModelDownloadProgress" max="100" value="0" hidden></progress>
-                        <div class="size-actions">
-                          <button id="piperPlusModelDownloadButton" class="button button-secondary" type="button">サンプルをダウンロード</button>
-                          <button id="piperPlusModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを削除</button>
-                        </div>
-                        <p id="piperPlusModelDownloadHint" class="hint">声: つくよみちゃん。利用規約とクレジットを確認して初回だけ取得します。</p>
-                      </div>
-                      <label>速度（0.5–2.0×）<input id="piperPlusSpeedInput" type="number" min="0.5" max="2" step="0.05" /></label>
-                      <label class="switch-row"><span><strong>参照音声を使う</strong><small>このキャラクターの声に適用</small></span><input id="piperPlusReferenceEnabledInput" type="checkbox" /><i></i></label>
-                      <div id="piperPlusReferenceSettings" hidden>
-                        <div class="piper-file-row"><span><strong>参照音声（WAV）</strong><small id="piperPlusReferenceName">未選択</small></span><div class="size-actions"><button id="piperPlusReferenceButton" class="button button-quiet" type="button">選択</button><button id="piperPlusReferenceClearButton" class="button button-quiet" type="button">解除</button></div></div>
-                        <div class="piper-file-row"><span><strong>話者エンコーダー</strong><small id="piperPlusEncoderName">未選択</small></span><button id="piperPlusEncoderButton" class="button button-quiet" type="button">選択</button></div>
-                        <p class="hint">使用できる声の1〜30秒のWAVを選びます。参照音声に対応する音声モデルと、そのモデルに対応する話者エンコーダー（ONNX）が必要です。モデルの変更は下の「手動ファイルを使う」から行えます。声の再現性はモデルの学習内容によって異なります。</p>
-                      </div>
-                      <details class="settings-disclosure">
-                        <summary><strong>音声のクレジットと利用条件</strong></summary>
-                        <div class="settings-disclosure-body">
-                          <div class="model-terms">
-                            <strong>つくよみちゃん音声のクレジット・利用条件</strong>
-                            <p>本ソフトウェアの音声合成には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）が無料公開している音声データを使用しています。</p>
-                            <p>つくよみちゃんコーパス（CV.夢前黎） · https://tyc.rei-yumesaki.net/material/corpus/</p>
-                            <p>人への批判・攻撃、政治・宗教・思想への賛否の呼びかけ、強い表現のゾーニングなしの公開、素材としての二次利用を許す公開には使用できません。</p>
-                          </div>
-                        </div>
-                      </details>
-                      <p id="piperPlusStatus" class="hint">piper-plusの準備状況を確認しています…</p>
-                      <details class="tts-advanced">
-                        <summary>手動ファイルを使う</summary>
-                        <div class="piper-file-row"><span><strong>実行ファイル</strong><small id="piperPlusExecutableName">未選択</small></span><button id="piperPlusExecutableButton" class="button button-quiet" type="button">選択</button></div>
-                        <div class="piper-file-row"><span><strong>音声モデル</strong><small id="piperPlusModelName">未選択</small></span><button id="piperPlusModelButton" class="button button-quiet" type="button">選択</button></div>
-                      </details>
                     </div>
                     <div id="supertonicSettings" class="tts-provider-settings" hidden>
                       <div class="local-model-download">
@@ -466,7 +542,7 @@
                         <progress id="supertonicModelDownloadProgress" max="100" value="0" hidden></progress>
                         <div class="size-actions">
                           <button id="supertonicModelDownloadButton" class="button button-secondary" type="button">サンプルをダウンロード</button>
-                          <button id="supertonicModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを削除</button>
+                          <button id="supertonicModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを管理</button>
                         </div>
                         <p id="supertonicModelDownloadHint" class="hint">公式sherpa-onnx用int8モデルを初回だけ取得します。</p>
                       </div>
@@ -483,54 +559,57 @@
                       <p id="supertonicStatus" class="hint">Supertonic 3の準備状況を確認しています…</p>
                       <details class="tts-advanced">
                         <summary>手動モデルを使う</summary>
-                        <div class="piper-file-row"><span><strong>モデルフォルダー</strong><small id="supertonicModelName">未選択</small></span><button id="supertonicModelButton" class="button button-quiet" type="button">選択</button></div>
+                        <div class="voice-file-row"><span><strong>モデルフォルダー</strong><small id="supertonicModelName">未選択</small></span><button id="supertonicModelButton" class="button button-quiet" type="button">選択</button></div>
                       </details>
                     </div>
-                    <div id="kokoroSettings" class="tts-provider-settings" hidden>
-                      <div class="local-model-download">
-                        <p id="kokoroModelDownloadStatus" class="hint">日本語モデルを確認しています…</p>
-                        <progress id="kokoroModelDownloadProgress" max="100" value="0" hidden></progress>
-                        <div class="size-actions">
-                          <button id="kokoroModelDownloadButton" class="button button-secondary" type="button">日本語モデルをダウンロード</button>
-                          <button id="kokoroModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを削除</button>
-                        </div>
-                        <p id="kokoroModelDownloadHint" class="hint">Kokoro 82Mの日本語5音声、WebGPU推奨FP32、CPU用q8モデル（合計約421MB）を初回だけ取得します。</p>
-                      </div>
+                    <div id="chibiSettings" class="tts-provider-settings" hidden>
                       <div class="size-actions">
-                        <label>声<select id="kokoroVoiceSelect">
-                          <option value="jf_alpha">Alpha（女性）</option>
-                          <option value="jf_gongitsune">Gongitsune（女性）</option>
-                          <option value="jf_nezumi">Nezumi（女性）</option>
-                          <option value="jf_tebukuro">Tebukuro（女性）</option>
-                          <option value="jm_kumo">Kumo（男性）</option>
+                        <label>声<select id="chibiVoiceSelect">
+                          <option value="mio">Mio</option>
+                          <option value="yamato">Yamato</option>
                         </select></label>
-                        <label>速度（0.5–2.0×）<input id="kokoroSpeedInput" type="number" min="0.5" max="2" step="0.05" /></label>
+                        <label>速度（0.7–1.4×）<input id="chibiSpeedInput" type="number" min="0.7" max="1.4" step="0.05" /></label>
                       </div>
-                      <label>処理方法<select id="kokoroDeviceSelect">
-                        <option value="auto">自動（WebGPU優先）</option>
-                        <option value="webgpu">WebGPUのみ</option>
-                        <option value="wasm">CPUのみ</option>
-                      </select></label>
-                      <p id="kokoroStatus" class="hint">Kokoroの準備状況を確認しています…</p>
-                      <p class="hint">日本語G2Pと音声生成は端末内で完結します。WebGPUで失敗した場合、「自動」ではCPUへ切り替わります。</p>
+                      <p class="hint">日本語をPCのCPUで読み上げます。モデルは同梱済みです。</p>
+                      <p class="hint" id="chibiCredit" hidden>コハクの試作音声は、あみたろの声素材工房の音声を使って学習しました。</p>
                     </div>
                     <div id="irodoriSettings" class="tts-provider-settings" hidden>
-                      <div id="speechCppSettings" hidden>
-                        <p class="hint"><strong>Irodori TTS · speech.cpp</strong></p>
-                        <p class="hint">参照音声と話し方はIrodori TTSと共通です。音声が届いた部分から再生します。</p>
-                        <label>モデル<select id="speechCppModelSelect">
-                          <option value="mf">v4.1 Small MF（高速）</option>
-                          <option value="small">v4.1 Small</option>
+                      <div id="speechCppSettings">
+                        <p class="hint"><strong id="speechCppHeading">Irodori TTS · speech.cpp</strong></p>
+                        <p class="hint">参照音声や声の説明から話し声を作れます。モデルは初回のみ取得します。</p>
+                        <label>用途<select id="speechCppModelSelect">
+                          <option value="v5-pdd2">速度優先（PDD 2step）</option>
+                          <option value="v5-pdd4">音質優先（PDD 4step）</option>
+                          <option value="v5">演技・表現重視（v5 Small）</option>
                         </select></label>
                         <div class="local-model-download">
                           <p id="speechCppModelDownloadStatus" class="hint">モデルを確認しています…</p>
                           <progress id="speechCppModelDownloadProgress" max="100" value="0" hidden></progress>
                           <div class="size-actions">
                             <button id="speechCppModelDownloadButton" class="button button-secondary" type="button">モデルをダウンロード</button>
-                            <button id="speechCppModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを削除</button>
+                            <button id="speechCppModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを管理</button>
                           </div>
                           <p id="speechCppModelDownloadHint" class="hint">選択したモデルとWindows版エンジン（約2GB）を検証して、このプロフィールに保存します。</p>
-                          <p class="hint">Windows版のGPUドライバーはVulkan対応が必要です。</p>
+                        </div>
+                        <details class="settings-disclosure"><summary>高度な音声設定</summary>
+                        <div class="settings-disclosure-body">
+                          <label id="speechCppRuntimeRow" hidden><span id="speechCppRuntimeLabel">実行エンジン</span>
+                            <select id="speechCppRuntimeSelect">
+                              <option value="auto">自動</option>
+                              <option value="speech-cpp">speech.cpp</option>
+                              <option value="irodori-cpu">irodori-cpu</option>
+                            </select>
+                          </label>
+                          <p id="speechCppRuntimeHint" class="hint"></p>
+                          <div id="speechCppPddSettings">
+                          <label><span id="speechCppDecoderLabel">音声デコーダー</span>
+                            <select id="speechCppPddDecoderSelect">
+                              <option value="w768-48k">バランス（W768）</option>
+                              <option value="w384-48k">速度優先（W384）</option>
+                              <option value="original">オリジナル</option>
+                            </select>
+                          </label>
+                          <p id="speechCppPddHint" class="hint"></p>
                         </div>
                         <details id="speechCppQualitySettings" class="settings-disclosure">
                           <summary><strong>生成品質とStep数</strong></summary>
@@ -539,28 +618,8 @@
                             <p id="speechCppStepsHint" class="hint">MFの初期値は6。増やすと生成に時間がかかります。モデルごとに保存します。</p>
                           </div>
                         </details>
+                        </div></details>
                       </div>
-                      <label>モデル世代<select id="irodoriVersionSelect">
-                        <option value="v4-small">v4.1 Small（推奨・Voice Design対応）</option>
-                        <option value="v4-anime">v4.1 Anime（アニメ調・INT4）</option>
-                        <option value="v4-mf">v4.1 Small MF（実験用・FP16・4ステップ）</option>
-                        <option value="500m-v3">500M-v3（従来版・Voice Clone）</option>
-                      </select></label>
-                      <div id="irodoriV4Panel">
-                        <p class="hint"><strong id="irodoriV4Title">Irodori TTS v4.1 Small · WebGPU</strong></p>
-                        <label>モデル精度<select id="irodoriPrecisionSelect">
-                          <option value="fp16">FP16（高品質・約1.7GB）</option>
-                          <option value="int4">INT4（軽量・約853MB）</option>
-                        </select></label>
-                        <div class="local-model-download">
-                          <p id="irodoriModelDownloadStatus" class="hint">V4モデルを確認しています…</p>
-                          <progress id="irodoriModelDownloadProgress" max="100" value="0" hidden></progress>
-                          <div class="size-actions">
-                            <button id="irodoriModelDownloadButton" class="button button-secondary" type="button">V4モデルをダウンロード</button>
-                            <button id="irodoriModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを削除</button>
-                          </div>
-                          <p id="irodoriModelDownloadHint" class="hint">約1.7GBのFP16モデルを初回だけ取得し、SHA-256を検証して端末へ保存します。</p>
-                        </div>
                         <label>話者モード<select id="irodoriModeSelect">
                           <option value="reference">参照音声（Voice Clone）</option>
                           <option value="design">参照なし（Voice Design）</option>
@@ -574,41 +633,6 @@
                           <option value="natural">自然（推奨）</option>
                           <option value="expressive">豊か</option>
                         </select></label>
-                        <div id="irodoriV4GenerationProfile" class="irodori-generation-profile" role="note">
-                          <span>
-                            <strong>安定性優先の生成設定</strong>
-                            <small>FP16とINT4は、末尾の余分な発話を抑えるため検証済みの設定で生成します。</small>
-                          </span>
-                          <b>Linear・16ステップ以上・逐次処理</b>
-                        </div>
-                        <input id="irodoriCfgExecutionSelect" type="hidden" value="sequential" />
-                      </div>
-                      <div id="irodoriV3Panel" hidden>
-                        <p class="hint"><strong>Irodori TTS 500M-v3 · WebGPU（従来版）</strong></p>
-                        <div class="local-model-download">
-                          <p id="irodoriV3ModelDownloadStatus" class="hint">500M-v3モデルを確認しています…</p>
-                          <progress id="irodoriV3ModelDownloadProgress" max="100" value="0" hidden></progress>
-                          <div class="size-actions">
-                            <button id="irodoriV3ModelDownloadButton" class="button button-secondary" type="button">500M-v3モデルをダウンロード</button>
-                            <button id="irodoriV3ModelRemoveButton" class="button button-quiet" type="button" hidden>モデルを削除</button>
-                          </div>
-                          <p id="irodoriV3ModelDownloadHint" class="hint">従来の約500Mパラメータ版です。WebGPU用FP16一式として約1.2GBを使用し、参照音声が必要です。</p>
-                        </div>
-                        <p class="hint">キャプション・参照なしVoice Design・動的感情はv4.1 Small専用です。</p>
-                        <details id="irodoriV3GenerationSettings" class="tts-advanced">
-                          <summary>500M-v3の生成品質</summary>
-                          <div class="size-actions">
-                            <label>生成方式<select id="irodoriSamplingModeSelect"><option value="sway">高速（Sway）</option><option value="linear">互換（Linear）</option></select></label>
-                            <label>生成ステップ（4–40）<input id="irodoriStepsInput" type="number" min="4" max="40" step="1" /></label>
-                          </div>
-                          <p id="irodoriGenerationHint" class="hint">500M-v3ではSwayによる高速生成を選べます。音質が合わない場合はステップ数を増やすかLinearへ戻してください。</p>
-                        </details>
-                      </div>
-                      <details class="tts-advanced">
-                        <summary>手動モデルを使う</summary>
-                        <div class="piper-file-row"><span><strong id="irodoriManualModelLabel">FP16モデル</strong><small id="irodoriModelName">未選択</small></span><button id="irodoriModelButton" class="button button-quiet" type="button">フォルダーを選択</button></div>
-                        <p id="irodoriManualModelHint" class="hint">選択中のモデル世代と同じ配置の変換済みモデルを選択できます。</p>
-                      </details>
                       <div id="irodoriReferenceSettings">
                         <label>参照音声<select id="irodoriVoiceSelect"><option value="">未追加</option></select></label>
                         <div class="voice-library-actions">
@@ -641,11 +665,11 @@
                     <details class="settings-disclosure" id="pronunciationSettings">
                       <summary><strong>発音辞書</strong></summary>
                       <div class="settings-disclosure-body">
-                        <label class="switch-row"><span><strong>英単語を日本語読みする</strong><small>ユーザー辞書とCMUdictの発音を読み上げ時だけ使用</small></span><input id="englishPronunciationToggle" type="checkbox" /><i></i></label>
+                        <label class="switch-row"><span><strong>英単語を日本語読みする</strong><small>読み上げ時だけ英単語の発音を補正します。</small></span><input id="englishPronunciationToggle" type="checkbox" /><i></i></label>
                         <label>英単語のユーザー辞書（1行に1件、英字=読み）
                           <textarea id="englishPronunciationDictionaryInput" rows="4" maxlength="12000" spellcheck="false" placeholder="CharaDock=キャラドック&#10;FooBar=フーバー"></textarea>
                         </label>
-                        <p class="hint">ユーザー辞書を最優先し、未登録語は技術用語辞書、略語、CMUdictの順で読みを決めます。</p>
+                        <p class="hint">ユーザー辞書を優先します。技術用語と略語を除き、Chibi Yomi の英語辞書、CMUdict の順で読みを調べます。</p>
                       </div>
                     </details>
                   </div>
@@ -653,43 +677,53 @@
               </details>
             </section>
           </div>
-        </section>
-        <section class="page" data-page-panel="haru">
-          <section id="haruSettings" class="card settings-card">
-            <header><h2>Haru 4Bでローカル音声会話</h2><p>日本語に対応した実験的な音声会話です。話しながら相手の声を聞けます。</p></header>
-            <p>PCのマイクでHaru 4Bを選び、デスクトップキャラクターのChatでマイクを押します。</p>
-            <label>Haruの応答音声
-              <select id="haruOutputVoiceSelect">
-                <option value="original">Haruの元の声</option>
-                <option value="beatrice-v2">Beatrice 2で変換</option>
-              </select>
-            </label>
-            <p id="haruBeatriceStatus" class="hint" hidden></p>
-            <div class="button-row" id="haruBeatriceSetup" hidden>
-              <button class="button button-quiet" type="button" data-settings-jump="#beatriceLibraryDetails">Beatrice 2の本体とモデルを設定</button>
-            </div>
-            <p id="haruStatus" class="hint" role="status"></p>
-            <progress id="haruProgress" max="100" hidden></progress>
-            <div class="button-row">
-              <button id="haruDownloadButton" class="button button-secondary" type="button" hidden>モデルをダウンロード（約6.7GB）</button>
-              <button id="haruOpenButton" class="button button-primary" type="button" hidden>ChatのマイクでHaruを使う</button>
-              <button id="haruRemoveButton" class="button button-quiet" type="button" hidden>モデルを削除</button>
-            </div>
-          </section>
-        </section>
-        <section class="page" data-page-panel="voice-input">
           <section id="voiceInputCard" class="card settings-card voice-input-card">
-            <header><h2>PCのマイク</h2></header>
+            <header><h2>すべてのキャラクター共通</h2></header>
+            <div class="shared-voice-row"><strong>音声での会話</strong>
+              <div class="history-segment" id="voiceRoute">
+                <button type="button" id="standardRoute" aria-pressed="true">通常の会話</button>
+                <button type="button" id="liveRoute" aria-pressed="false">Live</button>
+              </div>
+            </div>
+                  <label class="switch-row"><span><strong>AIの返答を音声で読み上げる</strong><small>読み上げのON/OFFは全キャラクター共通です</small></span><input id="ttsToggle" type="checkbox" /><i></i></label>
+            <div class="shared-voice-row">
+              <strong>PCのマイク</strong>
+              <meter id="micMeter" min="0" max="1" value="0" aria-label="入力音量" hidden></meter>
+              <button type="button" id="testMic" class="button button-quiet">入力テスト</button>
+            </div>
+            <p id="micResult" class="hint" role="status"></p>
+            <details id="recognitionDetails" class="settings-disclosure">
+              <summary>認識方法とハンズフリー</summary>
+              <div class="settings-disclosure-body">
             <p>音声の認識方式は全キャラクター共通です。</p>
             <div id="speechInputMount">
               <div class="tts-settings speech-input-settings">
                 <label>認識方式<select id="speechInputProviderSelect">
                   <option value="realtime">GPT-Live / Codex Voice（実験的）</option>
-                  <option value="haru">Haru 4B（ローカル音声会話）</option>
                   <option value="streaming-local">ストリーミング音声認識（日本語・ローカル）</option>
                   <option value="sherpa-onnx">sherpa-onnx（ローカル）</option>
                   <option value="browser">端末音声認識</option>
                 </select></label>
+                <details id="sileroVadSettings" class="settings-disclosure">
+                  <summary>音声区間の検出（Silero VAD）</summary>
+                  <div class="settings-disclosure-body">
+                    <p>PCのローカル音声認識のハンズフリーと、対応端末の音声検出に使います。文字での会話には不要です。</p>
+                    <p id="sileroVadStatus" class="hint" role="status"></p>
+                    <button id="settingsDownloadVad" class="button button-secondary" type="button">Silero VADを取得（約0.6 MB）</button>
+                  </div>
+                </details>
+                <details id="maaiVapSettings" class="settings-disclosure" hidden>
+                  <summary>会話の間合い（MaAI VAP）</summary>
+                  <div class="settings-disclosure-body">
+                    <label>話し終わりの判断<select id="maaiVapSelect">
+                      <option value="off">標準</option>
+                      <option value="on">自然な会話（MaAI VAP・試験版）</option>
+                    </select></label>
+                    <p id="maaiVapHint" class="hint"></p>
+                    <p id="maaiVapStatus" class="hint" role="status"></p>
+                    <button id="maaiVapRemove" class="button button-secondary" type="button" hidden>モデルを削除</button>
+                  </div>
+                </details>
                 <div id="voiceActivationSettings" class="tts-provider-settings" hidden>
                   <label>開始方法<select id="voiceActivationModeSelect">
                     <option value="vad">ハンズフリー（キャラ横マイクで開始・停止）</option>
@@ -717,7 +751,6 @@
                       </div>
                     </div>
                   </details>
-                  <p class="hint">キャラクター画面の音声ボタンに適用します。約0.6MBのSilero VADが声とノイズを判別し、話し終わりを自動検出します。準備できない場合だけ従来の音量検出へ戻ります。</p>
                 </div>
                 <div id="sherpaOnnxSettings" class="tts-provider-settings" hidden>
                   <label>ローカル認識モデル<select id="sherpaModelSelect"></select></label>
@@ -739,6 +772,7 @@
                   </div>
                   <p id="streamingSpeechModelHint" class="hint">話している途中から認識結果を表示します。モデルは初回だけ取得し、音声は端末内で処理します。</p>
                 </div>
+                <label class="switch-row"><span><strong>Inworld SAVA</strong><small>PCのハンズフリーで話し始めと発話の終わりを検出します。Windows・初回ダウンロード。</small></span><input id="inworldSavaToggle" type="checkbox" /><i></i></label>
                 <details id="speechNoiseDetails" class="settings-disclosure">
                   <summary><strong>ノイズ低減</strong></summary>
                   <div class="settings-disclosure-body">
@@ -767,71 +801,21 @@
                 <p id="handsFreeAddressStatus" class="inline-status settings-status" role="status"></p>
               </div>
             </details>
-            <p id="voiceInputStatus" class="inline-status settings-status" role="status"></p>
-          </section>
-          <details id="modelDownloadProxySettings" class="settings-disclosure card settings-disclosure-card">
-            <summary><strong>音声モデルのダウンロード用プロキシ</strong></summary>
-            <form id="modelDownloadProxyForm" class="settings-disclosure-body">
-              <label>プロキシサーバー
-                <input id="modelDownloadProxyInput" type="text" inputmode="url" placeholder="http://proxy.example.com:8080" maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="modelDownloadProxyHint modelDownloadProxyStatus" />
-              </label>
-              <p id="modelDownloadProxyHint" class="hint">空欄にするとシステムのプロキシ設定を使います。次の音声モデルの取得から適用されます。</p>
-              <div class="button-row"><button id="saveModelDownloadProxyButton" class="button button-secondary" type="submit">保存</button></div>
-              <p id="modelDownloadProxyStatus" class="inline-status settings-status" role="status"></p>
-            </form>
-          </details>
-        </section>
-      </section>
-
-      <section class="settings-group" data-settings-group="connection" hidden>
-        <header class="settings-group-header">
-          <h1>会話と作業</h1>
-          <nav class="settings-subnav" aria-label="会話と作業">
-            <button type="button" data-page="connection">ログインとChat</button>
-            <button type="button" data-page="work">Work</button>
-            <button type="button" data-page="assist">判断アシスト</button>
-            <button type="button" data-page="companion">Codex Companion</button>
-          </nav>
-        </header>
-        <section class="page" data-page-panel="connection">
-          <section id="chatWorkSignInCard" class="card settings-card">
-            <header><h2>Chat／Workのログイン</h2></header>
-            <div class="backend-grid">
-              <label class="backend-card">
-                <input type="radio" name="codexAuthMode" value="chatgpt" />
-                <span class="backend-check">✓</span><span class="backend-icon">✦</span>
-                <strong>ChatGPTでサインイン</strong><small>CharaDock専用の接続</small>
-                <p>ブラウザでログインし、ChatGPTプランの利用を許可します。ほかのアプリのログインとは別に管理できます。</p>
-              </label>
-              <label class="backend-card">
-                <input type="radio" name="codexAuthMode" value="codex" />
-                <span class="backend-check">✓</span><span class="backend-icon">⌘</span>
-                <strong>Codexのログイン</strong><small>これまでの接続を使う</small>
-                <p>このPCのCodexにログインしたアカウントを使います。</p>
-              </label>
-            </div>
-            <div class="button-row">
-              <button id="codexLoginButton" class="button button-secondary" type="button">ChatGPTでログイン</button>
-              <button id="testBackendButton" class="button button-secondary" type="button">接続を確認</button>
-            </div>
-            <p id="codexAccountState" class="hint">アカウント状態を確認しています…</p>
-            <p id="connectionStatus" class="inline-status" role="status"></p>
-            <button type="button" class="button button-quiet" data-settings-jump="#codexLiveSettings">GPT-Liveのログインと声</button>
-          </section>
-          <section id="codexSettings" class="card settings-card">
-            <header><h2>Chatのモデル</h2></header>
-            <label>モデル<select id="codexChatModelInput"><option value="">Codex既定</option></select></label>
-            <details id="chatReasoningSettings" class="settings-disclosure">
-              <summary><strong>推論の深さ</strong></summary>
-              <div class="settings-disclosure-body">
-                <label>推論の深さ<select id="codexChatReasoningEffortSelect">
-                  <option value="">Codex既定</option><option value="none">なし</option><option value="minimal">最小</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">非常に高い</option><option value="max">最大</option><option value="ultra">Ultra</option>
-                </select></label>
               </div>
             </details>
-            <p id="chatModelStatus" class="inline-status settings-status" role="status"></p>
+            <p id="voiceInputStatus" class="inline-status settings-status" role="status"></p>
           </section>
-        </section>
+
+      </section>
+
+      <section class="settings-group" data-settings-group="work" hidden>
+        <header class="settings-group-header">
+          <h1>作業と権限</h1>
+          <nav class="settings-subnav" aria-label="作業と権限">
+            <button type="button" data-page="work">作業先と続き</button>
+            <button type="button" data-page="permissions">PC・ブラウザー操作</button>
+          </nav>
+        </header>
         <section class="page" data-page-panel="work">
           <section id="characterWorkspaceCard" class="card settings-card character-workspace" aria-labelledby="characterWorkspaceTitle">
             <header><div><h2 id="characterWorkspaceTitle">キャラクターホームと担当プロジェクト</h2><p>このキャラ専用のホームを持ち、既存フォルダーは移動せず担当プロジェクトとして切り替えられます。</p></div><button id="addCharacterProjectButton" class="button button-quiet" type="button">プロジェクトを追加</button></header>
@@ -891,176 +875,38 @@
           </section>
 
         </section>
-        <section class="page" data-page-panel="assist">
-          <section id="jevSettings" class="card settings-card">
-            <header><h2>判断アシスト</h2></header>
-            <label class="switch-row"><span><strong data-jev-ja="判断アシストを有効にする（任意）" data-jev-en="Enable decision assist (optional)">判断アシストを有効にする（任意）</strong></span><input id="jevEnabledToggle" type="checkbox" /><i></i></label>
-            <p data-jev-ja="有効な場合のみ、認識した指示・応答の必要最小限のテキストを選択したサービスへ送信します。" data-jev-en="Only when enabled, the minimum necessary recognized instruction and response text is sent to the selected service.">有効な場合のみ、認識した指示・応答の必要最小限のテキストを選択したサービスへ送信します。</p>
-            <label><span data-jev-ja="判断サービス" data-jev-en="Decision service">判断サービス</span><select id="decisionProviderSelect"><option value="jev">JEV · TypeSafe</option><option value="decisions">OpenAI Decisions</option></select></label>
-            <div id="decisionJevKeySettings" class="decision-key-settings">
-              <div class="settings-field-action">
-                <label for="jevApiKeyInput"><span data-jev-ja="JevアプリAPIキー" data-jev-en="Jev app API key">JevアプリAPIキー</span><input id="jevApiKeyInput" type="password" autocomplete="new-password" spellcheck="false" /></label>
-                <div class="button-row">
-                  <button id="saveJevApiKeyButton" class="button button-secondary" type="button" data-jev-ja="保存" data-jev-en="Save">保存</button>
-                  <button id="clearJevApiKeyButton" class="button button-quiet" type="button" data-jev-ja="削除" data-jev-en="Clear">削除</button>
-                </div>
-              </div>
-              <p id="jevApiKeyState" class="hint" role="status"></p>
+      <section class="page" data-page-panel="permissions">
+        <section class="card settings-card">
+          <header><h2>操作の許可</h2></header>
+          <label class="switch-row"><span><strong>PC・ブラウザー操作を許可</strong><small>オンにすると、画面の読み取り・クリック・文字入力を許可します。依頼時の再確認はありません。</small></span><input id="computerBrowserControlEnabledToggle" type="checkbox" /><i></i></label>
+          <label class="switch-row"><span><strong>コマンドライン操作を許可</strong><small>作業フォルダーでコマンドを実行し、ファイルを作成・更新できます。実行ごとの確認はありません。</small></span><input id="controlShellEnabledToggle" type="checkbox" /><i></i></label>
+          <details id="controlAdvancedOptions" class="settings-disclosure">
+            <summary><strong>対象アプリ・サイトと操作方式</strong></summary>
+            <div class="settings-disclosure-body">
+              <label class="field-row"><span>Windows画面操作を許可するアプリ（空欄ですべて）</span><input id="controlWindowsApps" type="text" placeholder="excel.exe, msedge.exe" /></label>
+              <button type="button" id="chooseAllowedWindowsApps">許可するアプリを選ぶ</button>
+              <label class="field-row"><span>操作を許可するサイト（空欄ですべて）</span><input id="controlBrowserHosts" type="text" placeholder="login.example.com" /></label>
+              <label class="switch-row"><span><strong>専用ブラウザーのログインを保持</strong><small>次の依頼でも専用ブラウザーのログイン状態を使います。</small></span><input id="rememberControlBrowserToggle" type="checkbox" /><i></i></label>
+              <label class="switch-row"><span><strong>agent-browser を使う</strong><small>初回は専用のChromeをダウンロードします。オフでは内蔵ブラウザーを使います。</small></span><input id="agentBrowserEnabledToggle" type="checkbox" /><i></i></label>
+              <label class="switch-row"><span><strong>agent-desktop を使う</strong><small>アプリのボタンや入力欄を名前で操作します。</small></span><input id="agentDesktopEnabledToggle" type="checkbox" /><i></i></label>
+              <label class="switch-row"><span><strong>既存Chromeタブを使う</strong><small>サイト欄は任意です。初回は「Chrome拡張フォルダーを開く」を押し、Chromeの拡張機能画面でそのフォルダーを読み込みます。サイトの範囲を変更したら、フォルダーを再度開いて拡張を再読み込みしてください。</small></span><input id="personalTabsToggle" type="checkbox" /><i></i></label>
+              <button id="personalTabSetup" type="button">Chrome拡張フォルダーを開く</button>
             </div>
-            <div id="decisionOpenAIKeySettings" class="decision-key-settings" hidden>
-              <div class="settings-field-action">
-                <label for="apiKeyInput">OpenAI APIキー<input id="apiKeyInput" type="password" autocomplete="new-password" spellcheck="false" placeholder="sk-…" /></label>
-                <div class="button-row">
-                  <button id="saveApiKeyButton" class="button button-secondary" type="button">保存</button>
-                  <button id="clearApiKeyButton" class="button button-quiet" type="button">削除</button>
-                </div>
-              </div>
-              <p id="apiKeyState" class="hint" role="status">APIキー未設定</p>
-              <p id="decisionOpenAIKeyNote" data-jev-ja="Decisions API専用のキーです。保存済みのOpenAI APIキーを引き継ぎます。" data-jev-en="This key is used for Decisions API. Your saved OpenAI API key carries over.">Decisions API専用のキーです。保存済みのOpenAI APIキーを引き継ぎます。</p>
-            </div>
-            <p data-jev-ja="キーはOSの暗号化ストレージで保存します。利用できない場合は今回の起動中のみ保持します。接続テストには保存済みのキーを使います。" data-jev-en="The key is saved using OS encryption. If unavailable, it is kept only for this session. Connection tests use the saved key.">キーはOSの暗号化ストレージで保存します。利用できない場合は今回の起動中のみ保持します。接続テストには保存済みのキーを使います。</p>
-            <div class="button-row">
-              <button id="testJevConnectionButton" class="button button-secondary" type="button" disabled data-jev-ja="接続テスト" data-jev-en="Test connection">接続テスト</button>
-              <p id="jevStatus" class="inline-status settings-status" role="status"></p>
-            </div>
-          </section>
-          <section id="decisionFeaturesCard" class="card settings-card" aria-labelledby="decisionFeaturesTitle">
-            <h2 id="decisionFeaturesTitle">使う機能</h2>
-            <label class="switch-row"><span><strong data-jev-ja="メディア操作" data-jev-en="Media control">メディア操作</strong><small data-jev-ja="Liveでは話し終えた指示から、再生・一時停止・曲送りを判断します。" data-jev-en="In Live, completed requests can resume, pause or skip music.">Liveでは話し終えた指示から、再生・一時停止・曲送りを判断します。</small></span><input id="jevMediaEnabledToggle" type="checkbox" checked disabled /><i></i></label>
-            <label class="switch-row"><span><strong data-jev-ja="待ち時間のひとこと" data-jev-en="Brief waiting replies">待ち時間のひとこと</strong><small data-jev-ja="通常TTSのChatで、必要なときだけキャラに合うひとことを選びます。挨拶やLiveには追加しません。" data-jev-en="Selects a fitting short phrase during longer Chat waits with normal TTS. Skips greetings and Live.">通常TTSのChatで、必要なときだけキャラに合うひとことを選びます。挨拶やLiveには追加しません。</small></span><input id="thinkingFillerEnabledToggle" type="checkbox" checked disabled /><i></i></label>
-            <label class="switch-row"><span><strong data-jev-ja="表情の選択" data-jev-en="Expression selection">表情の選択</strong><small data-jev-ja="Liveでは話を聞いている途中や返事に合わせて、表情としぐさを変えます。" data-jev-en="In Live, expressions and supported gestures follow your words and the reply.">Liveでは話を聞いている途中や返事に合わせて、表情としぐさを変えます。</small></span><input id="jevExpressionEnabledToggle" type="checkbox" checked disabled /><i></i></label>
-            <div class="button-row">
-              <button type="button" class="button button-quiet" data-settings-jump="#characterPerformanceSettings">キャラクターの身振り</button>
-              <button type="button" class="button button-quiet" data-settings-jump="#handsFreeAddressSettings">呼びかけ判定</button>
-            </div>
-            <p id="decisionFeaturesStatus" class="inline-status settings-status" role="status"></p>
-          </section>
-        </section>
-        <section class="page" data-page-panel="companion">
-
-          <section id="companionSetupCard" class="card settings-card">
-            <header><h2>Codex Companion</h2></header>
-            <div class="section-row"><p>Codexの作業の進み具合をキャラクターに表示します。</p><span id="companionBadge" class="remote-status-badge">停止中</span></div>
-            <div class="button-row">
-              <button id="companionStart" class="button button-primary" type="button">自動見守りを開始</button>
-              <button id="companionStop" class="button button-secondary" type="button" disabled>停止して会話モードへ</button>
-            </div>
-            <p id="companionNotice" class="inline-status" role="status">開始するとPCキャラと接続済みRLCDに反映されます。読み上げは行いません。</p>
-            <details id="companionScopeDetails" class="settings-disclosure">
-              <summary><strong>見守る会話と保存先</strong></summary>
-              <div class="settings-disclosure-body">
-                <label class="field">表示対象（必要なときだけ固定）<select id="companionThread" aria-label="表示するCodex会話"><option value="">自動で見守る（Codex Desktop）</option></select></label>
-                <div class="button-row">
-                  <button id="companionRefresh" class="button button-secondary" type="button">会話一覧を更新</button>
-                  <button id="companionChooseRoot" class="button button-quiet" type="button">sessionsフォルダーを選ぶ</button>
-                </div>
-                <p>実験版はローカルのCodex会話ログを読み取ります。Codexへの送信・再開・承認は行わず、追加のAI利用もありません。内部ログ形式に依存するため、状態の反映が遅れることがあります。</p>
-                <p>開始すると、このsessionsフォルダー内の最近のCodex Desktop会話（最大20件）の進捗・結果を読み取ります。共有画面に出してよい範囲か確認してください。入力待ち・新しい完了を優先し、前面の会話は判別しません。固定時のみCLI会話も選べます。Companion中は会話入力を停止し、再起動時はOFFに戻ります。</p>
-              </div>
-            </details>
-          </section>
-          <section class="card settings-card"><h2>いまの作業</h2><p id="companionScope"></p><p id="companionTitle"></p><p id="companionActivity" aria-live="polite">開始すると自動で作業を見つけます。</p><small id="companionUpdated"></small><ol id="companionEvents" class="companion-events"></ol></section>
-          <section class="card settings-card"><h2>結果</h2><p id="companionResultSource"></p><p>完了のキャラ表示は30秒で退きます。最新の表示結果はここで確認できます。内容の指示やリンクは自動実行しません。</p><pre id="companionResult" class="companion-result">完了した回答がここに表示されます。</pre></section>
+          </details>
+          <small id="agentBrowserSetupStatus" role="status"></small>
         </section>
       </section>
-
-      <section class="page" data-page-panel="desktop">
-        <header class="page-header"><h1>画面と操作</h1></header>
-        <nav class="page-section-nav" aria-label="画面と操作の設定内を移動">
-          <button type="button" data-settings-jump="#mascotWindowCard">表示と位置</button>
-          <button type="button" data-settings-jump="#windowSettingsCard">マウス操作</button>
-          <button type="button" data-settings-jump="#motionEditorTitle">キャラの動き</button>
-          <button type="button" data-settings-jump="#shortcutSettings">ショートカット</button>
-        </nav>
-        <section id="mascotWindowCard" class="card settings-card">
-          <header class="section-row">
-            <h2>表示と位置</h2>
-            <div class="button-row">
-              <button id="showMascotButton" class="button button-secondary" type="button">キャラクターを表示</button>
-              <button id="hideMascotButton" class="button button-quiet" type="button">一時的に隠す</button>
-            </div>
-          </header>
-          <label>表示するモニター<select id="displaySelect"><option value="">メインモニター</option></select></label>
-          <div class="window-layout-actions">
-            <div class="button-row" role="group" aria-label="ウィンドウサイズ">
-              <span class="settings-action-label">ウィンドウサイズ</span>
-              <button id="sizeDownButton" class="button button-quiet" type="button">− 小さく</button>
-              <button id="sizeUpButton" class="button button-quiet" type="button">＋ 大きく</button>
-            </div>
-            <button id="resetPositionButton" class="button button-quiet" type="button">画面右下へ戻す</button>
-          </div>
-          <label class="switch-row"><span><strong>常に最前面</strong><small>他のアプリより手前に表示</small></span><input id="alwaysOnTopToggle" type="checkbox" /><i></i></label>
-          <label class="switch-row"><span><strong>位置をロック</strong><small>誤操作でキャラクターが動くのを防止</small></span><input id="positionLockedToggle" type="checkbox" /><i></i></label>
-          <label class="switch-row"><span><strong>画面端へ吸着</strong><small>近くまで移動すると端へ揃える</small></span><input id="edgeSnapToggle" type="checkbox" /><i></i></label>
-          <p class="hint">キャラクター本体をドラッグして移動できます。クリック透過中はドラッグできません。</p>
-        </section>
-        <section id="windowSettingsCard" class="card settings-card">
-          <header><h2>マウス操作</h2></header>
-          <fieldset class="pointer-mode-picker">
-            <legend>キャラクターの操作</legend>
-            <label><input type="radio" name="mascotPointerMode" value="interactive" /><span><strong>常に操作できる</strong><small>クリック・ドラッグ・チャットをいつでも使えます</small></span></label>
-            <label><input type="radio" name="mascotPointerMode" value="auto-hide" /><span><strong>近づくと自動退避</strong><small>キャラを薄くして、背面のアプリへクリックを通します</small></span><em>おすすめ</em></label>
-            <label><input type="radio" name="mascotPointerMode" value="click-through" /><span><strong>固定して完全透過</strong><small>常に背面を操作。Ctrl＋Shift＋Lで一時的に戻せます</small></span></label>
-          </fieldset>
-          <label class="switch-row"><span><strong>マウスを目で追う</strong><small>カーソルがキャラクター上にある間だけ追従</small></span><input id="mouseFollowToggle" type="checkbox" /><i></i></label>
-          <p id="pointerSettingsStatus" class="inline-status settings-status" role="status"></p>
-        </section>
-        <section class="card settings-card motion-editor" id="characterDisplayCard" aria-labelledby="motionEditorTitle">
-          <header><div><h2 id="motionEditorTitle">キャラクターの大きさと動き</h2><p>選択中のキャラクターに適用します。動きを確認してから保存できます。</p></div></header>
-          <label><span>キャラクターサイズ <output id="avatarSizeOutput">100%</output></span><input id="avatarSizeInput" type="range" min="30" max="300" step="1" /></label>
-          <details id="faceMotionSettings" class="settings-disclosure">
-            <summary><strong>顔が向く範囲</strong></summary>
-            <div class="settings-disclosure-body motion-range-grid">
-              <label><span>左を向く幅 <output id="rangeLeftOutput">60%</output></span><input id="rangeLeftInput" type="range" min="0" max="300" step="1" /></label>
-              <label><span>右を向く幅 <output id="rangeRightOutput">60%</output></span><input id="rangeRightInput" type="range" min="0" max="300" step="1" /></label>
-              <label><span>上を向く幅 <output id="rangeUpOutput">30%</output></span><input id="rangeUpInput" type="range" min="0" max="300" step="1" /></label>
-              <label><span>下を向く幅 <output id="rangeDownOutput">30%</output></span><input id="rangeDownInput" type="range" min="0" max="300" step="1" /></label>
-            </div>
-          </details>
-          <details class="settings-disclosure" id="motionTextureSettings">
-            <summary><strong>追従・呼吸・髪揺れ</strong></summary>
-            <div class="settings-disclosure-body motion-range-grid">
-              <label><span>追従の速さ <output id="followSpeedOutput">25%</output></span><input id="followSpeedInput" type="range" min="4" max="100" step="1" /></label>
-              <label><span>呼吸の強さ <output id="breathStrengthOutput">40%</output></span><input id="breathStrengthInput" type="range" min="0" max="100" step="1" /></label>
-              <label><span>体の傾き <output id="rollStrengthOutput">8%</output></span><input id="rollStrengthInput" type="range" min="0" max="100" step="1" /></label>
-              <label><span>上下の弾み <output id="pyokoStrengthOutput">12%</output></span><input id="pyokoStrengthInput" type="range" min="0" max="100" step="1" /></label>
-              <label><span>髪のしなり <output id="hairSpringOutput">40%</output></span><input id="hairSpringInput" type="range" min="0" max="200" step="1" /></label>
-              <label><span>髪の揺れ幅 <output id="hairWarpOutput">38%</output></span><input id="hairWarpInput" type="range" min="0" max="100" step="1" /></label>
-            </div>
-          </details>
-          <details id="bubbleLayoutSettings" class="settings-disclosure">
-            <summary><strong>吹き出しの位置と幅</strong></summary>
-            <div class="settings-disclosure-body">
-              <div class="profile-position-grid">
-                <label>吹き出し 左 (%)<input id="bubbleLeftInput" type="number" min="2" max="70" step="1" /></label>
-                <label>上 (%)<input id="bubbleTopInput" type="number" min="2" max="65" step="1" /></label>
-                <label>幅 (%)<input id="bubbleWidthInput" type="number" min="35" max="90" step="1" /></label>
-              </div>
-            </div>
-          </details>
-          <div class="button-row">
-            <button id="saveCharacterDisplayButton" class="button button-primary" type="button">表示を保存</button>
-            <button type="button" class="button button-quiet" data-settings-jump="#characterLibraryTitle">キャラクターを選ぶ</button>
-          </div>
-          <p id="characterDisplayStatus" class="inline-status settings-status" role="status"></p>
-        </section>
-        <details id="shortcutSettings" class="settings-disclosure card settings-disclosure-card">
-          <summary><strong>ショートカット</strong></summary>
-          <div class="settings-disclosure-body shortcut-list">
-            <div><span>どこからでも入力欄を開く</span><kbd>Ctrl＋Shift＋Enter</kbd></div>
-            <div><span>設定を開く</span><kbd>Ctrl＋Shift＋M</kbd></div>
-            <div><span>クリック透過を切替</span><kbd>Ctrl＋Shift＋L</kbd></div>
-            <div><span>キャラクター表示を切替</span><kbd>Ctrl＋Shift＋H</kbd></div>
-          </div>
-        </details>
       </section>
 
       <section class="settings-group" data-settings-group="remote" hidden>
         <header class="settings-group-header">
-          <h1>端末連携</h1>
-          <nav class="settings-subnav" aria-label="端末連携">
+          <h1>端末と拡張</h1>
+          <nav class="settings-subnav" aria-label="端末と拡張">
             <button type="button" data-page="remote">スマートフォン</button>
             <button type="button" data-page="esp32">専用デバイス</button>
+            <button type="button" data-page="skills">Skills</button>
+            <button type="button" data-page="mcp">MCP連携</button>
+            <button type="button" data-page="companion">Codex Companion</button>
           </nav>
         </header>
         <section class="page" data-page-panel="remote">
@@ -1203,6 +1049,17 @@
               <p id="stackchanPrivacyStatus" class="inline-status" role="status" hidden></p>
             </section>
             <div class="device-board-settings">
+              <fieldset id="stackchanInfrared" hidden>
+                <legend>赤外線リモコン</legend>
+                <p class="inline-status" id="infraredHelp"></p>
+                <label>操作名 <input id="infraredName" maxlength="60" placeholder="照明をつける"></label>
+                <label>呼びかけ（任意） <input id="infraredAlias" maxlength="60" placeholder="部屋を明るくして"></label>
+                <div class="button-row"><button type="button" id="infraredLearn">信号を学習</button>
+                  <button type="button" id="infraredDiagnose" hidden>送受光を確認</button>
+                  <button type="button" id="infraredCancel" hidden>取り消す</button></div>
+                <p id="infraredStatus" class="inline-status" role="status" aria-live="polite"></p>
+                <div id="infraredList"></div>
+              </fieldset>
               <p id="stackchanFeatureNote" class="inline-status" hidden>頭に触れたまま話し、再生中のタッチで割り込みます。話す声に口が合い、動きを有効にすると相づちや返事に首の仕草が加わります。</p>
               <div id="stackchanMotionControls" class="remote-actions" hidden><button id="stackchanMotionEnable" class="button button-secondary" type="button">周囲を確認して会話の動きを有効にする</button><button id="stackchanMotionDisable" class="button button-secondary" type="button">動きを止める</button><span id="stackchanMotionStatus" class="inline-status"></span></div>
               <label id="stackchanPitchSettings" class="parameter-slider" hidden><span><strong id="stackchanPitchLabel">首の基本角度</strong><output id="stackchanPitchValue" for="stackchanPitchInput">8°</output><small id="stackchanPitchHelp">数値を上げると上を向きます。動きを有効にすると適用されます。</small></span><input id="stackchanPitchInput" type="range" min="5" max="20" step="1" value="8" /></label>
@@ -1280,16 +1137,6 @@
             </div>
           </section>
         </section>
-      </section>
-
-      <section class="settings-group" data-settings-group="skills" hidden>
-        <header class="settings-group-header">
-          <h1>拡張</h1>
-          <nav class="settings-subnav" aria-label="拡張">
-            <button type="button" data-page="skills">Skills</button>
-            <button type="button" data-page="mcp">MCP連携</button>
-          </nav>
-        </header>
         <section class="page" data-page-panel="skills">
 
           <section id="skillAssignmentCard" class="skill-target-bar" aria-label="Skillの割り当て先">
@@ -1350,15 +1197,52 @@
             <p id="mcpStatus" class="inline-status" role="status"></p>
           </section>
         </section>
+        <section class="page" data-page-panel="companion">
+
+          <section id="companionSetupCard" class="card settings-card">
+            <header><h2>Codex Companion</h2></header>
+            <div class="section-row"><p>Codexの作業の進み具合をキャラクターに表示します。</p><span id="companionBadge" class="remote-status-badge">停止中</span></div>
+            <div class="button-row">
+              <button id="companionStart" class="button button-primary" type="button">自動見守りを開始</button>
+              <button id="companionStop" class="button button-secondary" type="button" disabled>停止して会話モードへ</button>
+            </div>
+            <p id="companionNotice" class="inline-status" role="status">開始するとPCキャラと接続済みRLCDに反映されます。読み上げは行いません。</p>
+            <details id="companionScopeDetails" class="settings-disclosure">
+              <summary><strong>見守る会話と保存先</strong></summary>
+              <div class="settings-disclosure-body">
+                <label class="field">表示対象（必要なときだけ固定）<select id="companionThread" aria-label="表示するCodex会話"><option value="">自動で見守る（Codex Desktop）</option></select></label>
+                <div class="button-row">
+                  <button id="companionRefresh" class="button button-secondary" type="button">会話一覧を更新</button>
+                  <button id="companionChooseRoot" class="button button-quiet" type="button">sessionsフォルダーを選ぶ</button>
+                </div>
+                <p>実験版はローカルのCodex会話ログを読み取ります。Codexへの送信・再開・承認は行わず、追加のAI利用もありません。内部ログ形式に依存するため、状態の反映が遅れることがあります。</p>
+                <p>開始すると、このsessionsフォルダー内の最近のCodex Desktop会話（最大20件）の進捗・結果を読み取ります。共有画面に出してよい範囲か確認してください。入力待ち・新しい完了を優先し、前面の会話は判別しません。固定時のみCLI会話も選べます。Companion中は会話入力を停止し、再起動時はOFFに戻ります。</p>
+              </div>
+            </details>
+          </section>
+          <section id="companionActivityCard" class="card settings-card" hidden><h2>いまの作業</h2><p id="companionScope"></p><p id="companionTitle"></p><p id="companionActivity" aria-live="polite">開始すると自動で作業を見つけます。</p><small id="companionUpdated"></small><ol id="companionEvents" class="companion-events"></ol></section>
+          <section id="companionResultCard" class="card settings-card" hidden><h2>結果</h2><p id="companionResultSource"></p><p>完了のキャラ表示は30秒で退きます。最新の表示結果はここで確認できます。内容の指示やリンクは自動実行しません。</p><pre id="companionResult" class="companion-result">完了した回答がここに表示されます。</pre></section>
+        </section>
       </section>
 
+      <section class="settings-group" data-settings-group="support" hidden>
+        <header class="settings-group-header">
+          <h1>アプリ</h1>
+          <nav class="settings-subnav" aria-label="アプリ">
+            <button type="button" data-page="support">一般</button>
+            <button type="button" data-page="connection">ログインとAI</button>
+            <button type="button" data-page="desktop">画面とショートカット</button>
+            <button type="button" data-page="assist">判断アシスト</button>
+          </nav>
+        </header>
       <section class="page" data-page-panel="support">
-        <header class="page-header"><h1>アプリ</h1></header>
         <nav class="page-section-nav" aria-label="アプリ設定内を移動">
           <button type="button" data-settings-jump="#languageSettingsCard">基本</button>
+          <button type="button" data-settings-jump="#modelDownloadProxySettings">プロキシ</button>
           <button type="button" data-settings-jump="#appUpdateCard">更新</button>
           <button type="button" data-settings-jump="#supportTools">サポート</button>
         </nav>
+
         <section id="languageSettingsCard" class="card settings-card">
           <header><h2>言語と起動</h2></header>
           <label class="field-row">言語
@@ -1369,20 +1253,18 @@
           </label>
           <label class="switch-row"><span><strong>PC起動時に開始</strong><small>Windows・macOSで有効</small></span><input id="launchAtLoginToggle" type="checkbox" /><i></i></label>
         </section>
-        <section class="card settings-card">
-          <header><h2>PC・ブラウザー操作</h2></header>
-          <label class="switch-row"><span><strong>PC・ブラウザー操作を許可</strong><small>オンにすると、画面の読み取り・クリック・文字入力を許可します。依頼時の再確認はありません。</small></span><input id="computerBrowserControlEnabledToggle" type="checkbox" /><i></i></label>
-          <label class="field-row"><span>Windows画面操作を許可するアプリ（空欄ですべて）</span><input id="controlWindowsApps" type="text" placeholder="excel.exe, msedge.exe" /></label>
-          <button type="button" id="chooseAllowedWindowsApps">許可するアプリを選ぶ</button>
-          <label class="field-row"><span>操作を許可するサイト（空欄ですべて）</span><input id="controlBrowserHosts" type="text" placeholder="login.example.com" /></label>
-          <label class="switch-row"><span><strong>専用ブラウザーのログインを保持</strong><small>次の依頼でも専用ブラウザーのログイン状態を使います。</small></span><input id="rememberControlBrowserToggle" type="checkbox" /><i></i></label>
-          <label class="switch-row"><span><strong>agent-browser を使う</strong><small>初回は専用のChromeをダウンロードします。オフでは内蔵ブラウザーを使います。</small></span><input id="agentBrowserEnabledToggle" type="checkbox" /><i></i></label>
-          <label class="switch-row"><span><strong>agent-desktop を使う</strong><small>アプリのボタンや入力欄を名前で操作します。</small></span><input id="agentDesktopEnabledToggle" type="checkbox" /><i></i></label>
-          <label class="switch-row"><span><strong>コマンドライン操作を許可</strong><small>作業フォルダーでコマンドを実行し、ファイルを作成・更新できます。実行ごとの確認はありません。</small></span><input id="controlShellEnabledToggle" type="checkbox" /><i></i></label>
-          <label class="switch-row"><span><strong>既存Chromeタブを使う</strong><small>サイト欄は任意です。初回は「Chrome拡張フォルダーを開く」を押し、Chromeの拡張機能画面でそのフォルダーを読み込みます。サイトの範囲を変更したら、フォルダーを再度開いて拡張を再読み込みしてください。</small></span><input id="personalTabsToggle" type="checkbox" /><i></i></label>
-          <button id="personalTabSetup" type="button">Chrome拡張フォルダーを開く</button>
-          <small id="agentBrowserSetupStatus" role="status"></small>
-        </section>
+          <details id="modelDownloadProxySettings" class="settings-disclosure card settings-disclosure-card">
+            <summary><strong>音声モデルのダウンロード用プロキシ</strong></summary>
+            <form id="modelDownloadProxyForm" class="settings-disclosure-body">
+              <label>プロキシサーバー
+                <input id="modelDownloadProxyInput" type="text" inputmode="url" placeholder="http://proxy.example.com:8080" maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="modelDownloadProxyHint modelDownloadProxyStatus" />
+              </label>
+              <p id="modelDownloadProxyHint" class="hint">空欄にするとシステムのプロキシ設定を使います。次の音声モデルの取得から適用されます。</p>
+              <div class="button-row"><button id="saveModelDownloadProxyButton" class="button button-secondary" type="submit">保存</button></div>
+              <p id="modelDownloadProxyStatus" class="inline-status settings-status" role="status"></p>
+            </form>
+          </details>
+
         <section id="appUpdateCard" class="card settings-card support-update-card">
           <header><div><h2>アプリのアップデート</h2><p id="updateDescription">最新版を確認し、このアプリの入手先から更新します。</p></div><span id="updateStatusBadge" class="update-status-badge">未確認</span></header>
           <div class="update-version-row">
@@ -1409,7 +1291,7 @@
         </section>
         <div class="support-grid" id="supportTools">
           <section class="card settings-card support-setup-card">
-            <header><div><h2>初回セットアップ</h2><p>現在の設定を保ったまま、AI接続・キャラクター・マイク・読み上げを順番に確認します。</p></div></header>
+            <header><div><h2>初回セットアップ</h2><p>Codexの接続を確認して会話を始めます。キャラクターを選んだり、最初の作業を試したりできます。</p></div></header>
             <div class="support-readiness-list">
               <div><span class="ui-symbol ui-symbol-connection" aria-hidden="true"></span><span><small>AI接続</small><strong id="supportBackendSummary">確認中</strong></span></div>
               <div><span class="ui-symbol ui-symbol-microphone" aria-hidden="true"></span><span><small>音声入力</small><strong id="supportInputSummary">確認中</strong></span></div>
@@ -1447,6 +1329,133 @@
           </div>
         </details>
       </section>
+        <section class="page" data-page-panel="connection">
+          <section id="chatWorkSignInCard" class="card settings-card">
+            <header><h2>Chat／Workのログイン</h2></header>
+            <p>このPCのCodexにログインしたアカウントをChatとWorkで使います。</p>
+            <div class="button-row">
+              <button id="codexLoginButton" class="button button-secondary" type="button">Codexでログイン</button>
+              <button id="testBackendButton" class="button button-secondary" type="button">接続を確認</button>
+            </div>
+            <p id="codexAccountState" class="hint">アカウント状態を確認しています…</p>
+            <p id="connectionStatus" class="inline-status" role="status"></p>
+            <button type="button" class="button button-quiet" data-settings-jump="#codexLiveSettings">GPT-Liveのログインと声</button>
+          </section>
+          <section id="codexSettings" class="card settings-card">
+            <header><h2>Chatのモデル</h2></header>
+            <label>モデル<select id="codexChatModelInput"><option value="">Codex既定</option></select></label>
+            <details id="chatReasoningSettings" class="settings-disclosure">
+              <summary><strong>推論の深さ</strong></summary>
+              <div class="settings-disclosure-body">
+                <label>推論の深さ<select id="codexChatReasoningEffortSelect">
+                  <option value="">Codex既定</option><option value="none">なし</option><option value="minimal">最小</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">非常に高い</option><option value="max">最大</option><option value="ultra">Ultra</option>
+                </select></label>
+              </div>
+            </details>
+            <p id="chatModelStatus" class="inline-status settings-status" role="status"></p>
+          </section>
+        </section>
+      <section class="page" data-page-panel="desktop">
+        <nav class="page-section-nav" aria-label="画面と操作の設定内を移動">
+          <button type="button" data-settings-jump="#mascotWindowCard">表示と位置</button>
+          <button type="button" data-settings-jump="#windowSettingsCard">マウス操作</button>
+          <button type="button" data-settings-jump="#shortcutSettings">ショートカット</button>
+        </nav>
+        <section id="mascotWindowCard" class="card settings-card">
+          <header class="section-row">
+            <h2>表示と位置</h2>
+            <div class="button-row">
+              <button id="showMascotButton" class="button button-secondary" type="button">キャラクターを表示</button>
+              <button id="hideMascotButton" class="button button-quiet" type="button">一時的に隠す</button>
+            </div>
+          </header>
+          <label>表示するモニター<select id="displaySelect"><option value="">メインモニター</option></select></label>
+          <div class="window-layout-actions">
+            <div class="button-row" role="group" aria-label="ウィンドウサイズ">
+              <span class="settings-action-label">ウィンドウサイズ</span>
+              <button id="sizeDownButton" class="button button-quiet" type="button">− 小さく</button>
+              <button id="sizeUpButton" class="button button-quiet" type="button">＋ 大きく</button>
+            </div>
+            <button id="resetPositionButton" class="button button-quiet" type="button">画面右下へ戻す</button>
+          </div>
+          <label class="switch-row"><span><strong>常に最前面</strong><small>他のアプリより手前に表示</small></span><input id="alwaysOnTopToggle" type="checkbox" /><i></i></label>
+          <label class="switch-row"><span><strong>位置をロック</strong><small>誤操作でキャラクターが動くのを防止</small></span><input id="positionLockedToggle" type="checkbox" /><i></i></label>
+          <label class="switch-row"><span><strong>画面端へ吸着</strong><small>近くまで移動すると端へ揃える</small></span><input id="edgeSnapToggle" type="checkbox" /><i></i></label>
+          <p class="hint">キャラクター本体をドラッグして移動できます。クリック透過中はドラッグできません。</p>
+        </section>
+        <section id="windowSettingsCard" class="card settings-card">
+          <header><h2>マウス操作</h2></header>
+          <fieldset class="pointer-mode-picker">
+            <legend>キャラクターの操作</legend>
+            <label><input type="radio" name="mascotPointerMode" value="interactive" /><span><strong>常に操作できる</strong><small>クリック・ドラッグ・チャットをいつでも使えます</small></span></label>
+            <label><input type="radio" name="mascotPointerMode" value="auto-hide" /><span><strong>近づくと自動退避</strong><small>キャラを薄くして、背面のアプリへクリックを通します</small></span><em>おすすめ</em></label>
+            <label><input type="radio" name="mascotPointerMode" value="click-through" /><span><strong>固定して完全透過</strong><small>常に背面を操作。Ctrl＋Shift＋Lで一時的に戻せます</small></span></label>
+          </fieldset>
+          <label class="switch-row"><span><strong>マウスを目で追う</strong><small>カーソルがキャラクター上にある間だけ追従</small></span><input id="mouseFollowToggle" type="checkbox" /><i></i></label>
+          <p id="pointerSettingsStatus" class="inline-status settings-status" role="status"></p>
+        </section>
+        <details id="shortcutSettings" class="settings-disclosure card settings-disclosure-card">
+          <summary><strong>ショートカット</strong></summary>
+          <div class="settings-disclosure-body shortcut-list">
+            <div><span>どこからでも入力欄を開く</span><kbd>Ctrl＋Shift＋Enter</kbd></div>
+            <div><span>設定を開く</span><kbd>Ctrl＋Shift＋M</kbd></div>
+            <div><span>クリック透過を切替</span><kbd>Ctrl＋Shift＋L</kbd></div>
+            <div><span>キャラクター表示を切替</span><kbd>Ctrl＋Shift＋H</kbd></div>
+          </div>
+        </details>
+      </section>
+        <section class="page" data-page-panel="assist">
+          <section id="jevSettings" class="card settings-card">
+            <header><h2>判断アシスト</h2></header>
+            <label class="switch-row"><span><strong data-jev-ja="判断アシストを有効にする（任意）" data-jev-en="Enable decision assist (optional)">判断アシストを有効にする（任意）</strong></span><input id="jevEnabledToggle" type="checkbox" /><i></i></label>
+            <p data-jev-ja="有効な場合のみ、認識した指示・応答の必要最小限のテキストを選択したサービスへ送信します。" data-jev-en="Only when enabled, the minimum necessary recognized instruction and response text is sent to the selected service.">有効な場合のみ、認識した指示・応答の必要最小限のテキストを選択したサービスへ送信します。</p>
+            <details id="decisionConnection" class="settings-disclosure">
+              <summary>接続先とAPIキー</summary>
+              <div class="settings-disclosure-body">
+                <label><span data-jev-ja="判断サービス" data-jev-en="Decision service">判断サービス</span><select id="decisionProviderSelect"><option value="jev">JEV · TypeSafe</option><option value="decisions">OpenAI Decisions</option></select></label>
+                <div id="decisionJevKeySettings" class="decision-key-settings">
+                  <div class="settings-field-action">
+                    <label for="jevApiKeyInput"><span data-jev-ja="JevアプリAPIキー" data-jev-en="Jev app API key">JevアプリAPIキー</span><input id="jevApiKeyInput" type="password" autocomplete="new-password" spellcheck="false" /></label>
+                    <div class="button-row">
+                      <button id="saveJevApiKeyButton" class="button button-secondary" type="button" data-jev-ja="保存" data-jev-en="Save">保存</button>
+                      <button id="clearJevApiKeyButton" class="button button-quiet" type="button" data-jev-ja="削除" data-jev-en="Clear">削除</button>
+                    </div>
+                  </div>
+                  <p id="jevApiKeyState" class="hint" role="status"></p>
+                </div>
+                <div id="decisionOpenAIKeySettings" class="decision-key-settings" hidden>
+                  <div class="settings-field-action">
+                    <label for="apiKeyInput">OpenAI APIキー<input id="apiKeyInput" type="password" autocomplete="new-password" spellcheck="false" placeholder="sk-…" /></label>
+                    <div class="button-row">
+                      <button id="saveApiKeyButton" class="button button-secondary" type="button">保存</button>
+                      <button id="clearApiKeyButton" class="button button-quiet" type="button">削除</button>
+                    </div>
+                  </div>
+                  <p id="apiKeyState" class="hint" role="status">APIキー未設定</p>
+                  <p id="decisionOpenAIKeyNote" data-jev-ja="Decisions API専用のキーです。保存済みのOpenAI APIキーを引き継ぎます。" data-jev-en="This key is used for Decisions API. Your saved OpenAI API key carries over.">Decisions API専用のキーです。保存済みのOpenAI APIキーを引き継ぎます。</p>
+                </div>
+                <p data-jev-ja="キーはOSの暗号化ストレージで保存します。利用できない場合は今回の起動中のみ保持します。接続テストには保存済みのキーを使います。" data-jev-en="The key is saved using OS encryption. If unavailable, it is kept only for this session. Connection tests use the saved key.">キーはOSの暗号化ストレージで保存します。利用できない場合は今回の起動中のみ保持します。接続テストには保存済みのキーを使います。</p>
+                <div class="button-row">
+                  <button id="testJevConnectionButton" class="button button-secondary" type="button" disabled data-jev-ja="接続テスト" data-jev-en="Test connection">接続テスト</button>
+                </div>
+              </div>
+            </details>
+            <p id="jevStatus" class="inline-status settings-status" role="status"></p>
+          </section>
+          <section id="decisionFeaturesCard" class="card settings-card" aria-labelledby="decisionFeaturesTitle">
+            <h2 id="decisionFeaturesTitle">使う機能</h2>
+            <label class="switch-row"><span><strong data-jev-ja="メディア操作" data-jev-en="Media control">メディア操作</strong><small data-jev-ja="Liveでは話し終えた指示から、再生・一時停止・曲送りを判断します。" data-jev-en="In Live, completed requests can resume, pause or skip music.">Liveでは話し終えた指示から、再生・一時停止・曲送りを判断します。</small></span><input id="jevMediaEnabledToggle" type="checkbox" checked disabled /><i></i></label>
+            <label class="switch-row"><span><strong data-jev-ja="待ち時間のひとこと" data-jev-en="Brief waiting replies">待ち時間のひとこと</strong><small data-jev-ja="通常TTSのChatで、必要なときだけキャラに合うひとことを選びます。挨拶やLiveには追加しません。" data-jev-en="Selects a fitting short phrase during longer Chat waits with normal TTS. Skips greetings and Live.">通常TTSのChatで、必要なときだけキャラに合うひとことを選びます。挨拶やLiveには追加しません。</small></span><input id="thinkingFillerEnabledToggle" type="checkbox" checked disabled /><i></i></label>
+            <label class="switch-row"><span><strong data-jev-ja="表情の選択" data-jev-en="Expression selection">表情の選択</strong><small data-jev-ja="Liveでは話を聞いている途中や返事に合わせて、表情としぐさを変えます。" data-jev-en="In Live, expressions and supported gestures follow your words and the reply.">Liveでは話を聞いている途中や返事に合わせて、表情としぐさを変えます。</small></span><input id="jevExpressionEnabledToggle" type="checkbox" checked disabled /><i></i></label>
+            <div class="button-row">
+              <button type="button" class="button button-quiet" data-settings-jump="#characterPerformanceSettings">キャラクターの身振り</button>
+              <button type="button" class="button button-quiet" data-settings-jump="#handsFreeAddressSettings">呼びかけ判定</button>
+            </div>
+            <p id="decisionFeaturesStatus" class="inline-status settings-status" role="status"></p>
+          </section>
+        </section>
+      </section>
+
     </main>
   </div>
   <aside id="artifactPreview" class="artifact-preview" aria-labelledby="artifactPreviewTitle" hidden>
@@ -1525,12 +1534,41 @@
     <div class="onboarding-window">
       <header class="onboarding-header">
         <div><p class="eyebrow">はじめに</p><h1 id="onboardingTitle">キャラクターと始める</h1></div>
-        <button id="onboardingSkipButton" class="button button-quiet" type="button">あとで設定</button>
+        <button id="onboardingSkipButton" class="button button-quiet" type="button">先に設定を見る</button>
       </header>
-      <div class="onboarding-progress" aria-label="進行状況"><i></i><i></i><i></i></div>
+      <div class="onboarding-progress" aria-label="進行状況"><i></i><i></i></div>
       <div class="onboarding-step is-active" data-onboarding-step="0">
-        <span class="onboarding-step-icon"><span class="ui-symbol ui-symbol-connection" aria-hidden="true"></span></span>
-        <div><p class="eyebrow">1 · Codex</p><h2>仕事を任せる準備</h2><p>CharaDockは端末のCodexを使います。見つからない場合は、公式アプリまたはCLIを先に準備します。</p></div>
+        <img id="onboardingPortrait" alt="" class="onboarding-portrait" />
+        <div><h2 id="onboardingWelcomeHeading">文字で話してみよう</h2><p id="onboardingWelcomeDetail">文字での会話には、このPCのCodexを使います。</p></div>
+        <form id="onboardingChatForm" class="onboarding-chat-form" hidden>
+          <label for="onboardingMessage">最初のメッセージ</label>
+          <div class="onboarding-chat-entry">
+            <textarea id="onboardingMessage" rows="1" maxlength="12000" placeholder="話したいことを入力…"></textarea>
+            <button id="onboardingSendButton" class="button button-primary" type="submit" disabled>送信</button>
+          </div>
+          <div class="onboarding-goal-suggestions" role="group" aria-label="選んで送信">
+            <button type="button" data-conversation-starter>はじめまして！自己紹介して</button>
+            <button type="button" data-conversation-starter>今日やることを一緒に整理しよう</button>
+          </div>
+        </form>
+        <details id="firstVoice" class="settings-disclosure" hidden>
+          <summary>声で話す（任意）</summary>
+          <div class="settings-disclosure-body">
+            <div class="first-voice-row">
+              <span id="firstVoiceLabel"></span>
+              <button type="button" id="firstPreview" class="button button-quiet">試聴</button>
+              <button type="button" id="firstUseWindows" class="button button-secondary">この声を使う</button>
+            </div>
+            <p id="firstPreviewStatus" role="status" class="hint"></p>
+            <div id="firstInputRow" class="first-voice-row">
+              <span id="firstMicLabel"></span>
+              <button type="button" id="firstMic" class="button button-secondary"></button>
+            </div>
+            <p id="firstMicStatus" role="status" class="hint"></p>
+            <button type="button" id="firstMicSettings" class="button button-quiet" hidden>音声入力の設定を開く</button>
+            <div id="onboardingVoiceSetupSlot"></div>
+          </div>
+        </details>
         <div id="onboardingCodexStatus" class="onboarding-codex-status" role="status" aria-live="polite">
           <span class="onboarding-status-icon"><span class="ui-symbol ui-symbol-connection" aria-hidden="true"></span></span>
           <span><strong id="onboardingAccountState">Codexを確認しています…</strong><small id="onboardingCodexDetail">この画面で自動検出します</small></span>
@@ -1540,7 +1578,7 @@
           <article class="onboarding-install-card is-recommended">
             <span class="onboarding-recommended-badge">おすすめ</span>
             <span class="ui-symbol ui-symbol-desktop" aria-hidden="true"></span>
-            <div><strong>ChatGPT Windowsアプリ</strong><p>Microsoft Storeから公式アプリを導入します。インストール後、この画面へ戻るだけです。</p></div>
+            <div><strong>Codex Windowsアプリ</strong><p>Codexアプリを導入してログインします。インストール後、この画面へ戻るだけです。</p></div>
             <button id="onboardingInstallDesktopButton" class="button button-primary" type="button">公式アプリを入手</button>
           </article>
           <article class="onboarding-install-card">
@@ -1549,18 +1587,18 @@
             <div class="onboarding-install-actions"><button id="onboardingCopyCliButton" class="button button-secondary" type="button">コマンドをコピー</button><button id="onboardingOpenCliGuideButton" class="button button-quiet" type="button">公式ガイド</button></div>
           </article>
         </div>
-        <button id="onboardingOpenConnectionButton" class="button button-quiet" type="button">詳しい接続設定を設定</button>
+        <button id="onboardingOpenConnectionButton" class="button button-quiet" type="button">接続設定を開く</button>
       </div>
       <div class="onboarding-step" data-onboarding-step="1">
         <span class="onboarding-step-icon"><span class="ui-symbol ui-symbol-character" aria-hidden="true"></span></span>
-        <div><p class="eyebrow">2 · キャラクター</p><h2>最初のキャラクター</h2><p>同梱の5キャラから選べます。一枚絵からの追加はCodex Avatar Studioで行えます。</p></div>
+        <div><p class="eyebrow">キャラクター</p><h2>最初のキャラクター</h2><p>同梱の5キャラから選べます。一枚絵からの追加はCodex Avatar Studioで行えます。</p></div>
         <div id="onboardingCharacterGrid" class="onboarding-character-grid"></div>
         <button id="onboardingOpenGeneratorButton" class="button button-quiet" type="button">＋ 自分の画像からキャラを追加</button>
         <p class="onboarding-legal">画像を追加する場合、その画像をアップロード・加工・利用する権利が必要です。生成処理では画像がCodexへ送信されます。</p>
       </div>
       <div class="onboarding-step" data-onboarding-step="2">
         <span class="onboarding-step-icon"><span class="ui-symbol ui-symbol-sparkle" aria-hidden="true"></span></span>
-        <div><p class="eyebrow">3 · 最初の仕事</p><h2>一緒に最初の成果物を作る</h2><p>いま取り組みたいことをもとに、キャラクターホームへ自分専用のスタートボードを作ります。</p></div>
+        <div><p class="eyebrow">最初の仕事</p><h2>一緒に最初の成果物を作る</h2><p>いま取り組みたいことをもとに、キャラクターホームへ自分専用のスタートボードを作ります。</p></div>
         <div class="onboarding-first-work-card">
           <label for="onboardingFirstWorkGoal">いま取り組みたいこと</label>
           <textarea id="onboardingFirstWorkGoal" rows="3" maxlength="240" placeholder="例：個人アプリのアイデアを形にしたい"></textarea>
@@ -1575,16 +1613,18 @@
             <label><input type="radio" name="onboardingTheme" value="minimal" /><span>ミニマル</span></label>
           </fieldset>
           <fieldset class="onboarding-delivery-options"><legend>キャラクターとの進め方</legend>
-            <label><input type="radio" name="onboardingDelivery" value="live" checked /><span><strong>GPT-Liveで話しながら</strong><small>マイクとLiveの声を使います</small></span></label>
-            <label><input type="radio" name="onboardingDelivery" value="text" /><span><strong>文字だけで静かに</strong><small>読み上げは行いません</small></span></label>
+            <label><input type="radio" name="onboardingDelivery" value="live" /><span><strong>GPT-Liveで話しながら</strong><small>マイクとLiveの声を使います</small></span></label>
+            <label><input type="radio" name="onboardingDelivery" value="text" checked /><span><strong>文字だけで静かに</strong><small>読み上げは行いません</small></span></label>
           </fieldset>
-          <div class="onboarding-silent-note"><span class="ui-symbol ui-symbol-voice" aria-hidden="true"></span><span><strong id="onboardingDeliveryTitle">ローカル音声モデルは不要</strong><small id="onboardingDeliveryDetail">開始するとマイクを有効にして、キャラクターと話しながら最初の仕事を進めます。</small></span></div>
+          <div class="onboarding-silent-note"><span class="ui-symbol ui-symbol-voice" aria-hidden="true"></span><span><strong id="onboardingDeliveryTitle">最初の仕事は読み上げなし</strong><small id="onboardingDeliveryDetail">音声モデルのダウンロードや読み上げは行いません。音声は後から設定できます。</small></span></div>
         </div>
         <button id="onboardingFinishWithoutMissionButton" class="button button-quiet" type="button">今回は作らずに始める</button>
       </div>
       <footer class="onboarding-footer">
+        <span id="onboardingError" role="alert"></span>
+        <button id="onboardingCustomizeButton" class="button button-quiet" type="button" hidden>キャラクターを選ぶ</button>
         <button id="onboardingBackButton" class="button button-quiet" type="button">戻る</button>
-        <span id="onboardingStepLabel">1 / 3</span>
+        <span id="onboardingStepLabel"></span>
         <button id="onboardingNextButton" class="button button-primary" type="button">次へ</button>
       </footer>
     </div>

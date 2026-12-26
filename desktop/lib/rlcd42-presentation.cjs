@@ -19,6 +19,7 @@ function liveCaptionWindow(value, limit = 88) {
 
 function buildRlcd42Scene({
   characterName = "CharaDock",
+  characterId = "",
   interactionMode = "chat",
   turn = {},
   speechInputProvider = "",
@@ -78,6 +79,7 @@ function buildRlcd42Scene({
     // Its independent approval flag and the conversation text keep the prompt visible.
     state: manualStep && status === "approval" && listenForManualReply ? "listening" : status,
     characterName: truncateUtf8(characterName || "CharaDock", 48),
+    ...(characterId ? { characterId: truncateUtf8(characterId, 80) } : {}),
     modeLabel: workMode ? "WORK" : live ? "LIVE" : "CHAT",
     connected: true,
     live,

@@ -3,6 +3,8 @@
 // Japanese voices often spell Latin text one character at a time. Keep this
 // mapping deliberately small and predictable: known product/technical words
 // are read as words, while all-caps abbreviations are read as letter names.
+const fs = require("node:fs");
+const path = require("node:path");
 const { cmuWordToKatakana } = require("./cmu-katakana.cjs");
 
 const WORD_PRONUNCIATIONS = Object.freeze(new Map([
@@ -91,20 +93,52 @@ function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function readEnglishToken(token) {
+// Share Chibi Yomi's bundled English lexicon across engines. Keep Japanese
+// text and punctuation intact so each synthesizer can determine its own prosody.
+let yomiLexicon;
+function loadYomiLexicon() {
+  const words = new Map();
+  const phrases = [];
+  try {
+    const file = path.join(__dirname, "../chibi/chibi-yomi/words.tsv");
+    const [header, ...lines] = fs.readFileSync(file, "utf8").split(/\r?\n/);
+    if (header === "chibi-yomi-words 2") {
+      for (const line of lines) {
+        const [key, kana] = line.split("\t");
+        if (!kana || !/^[a-z]+(?: [a-z]+)*$/.test(key) || !/^[ァ-ヴー]+$/.test(kana)) continue;
+        words.set(key, kana);
+        if (key.includes(" ")) phrases.push(key);
+      }
+    }
+  } catch {
+    // The other engines can still use the original glossary and CMUdict.
+  }
+  // Match the longest whole phrase first, without consuming part of an identifier.
+  const phrase = phrases.length
+    ? new RegExp(`(?:${phrases.sort((a, b) => b.length - a.length).join("|")})(?![a-z0-9+#_'/:@-]|\\.[a-z0-9])`, "i")
+    : null;
+  const protectedToken = /https?:\/\/[^\s<>]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+|[\\/][A-Za-z0-9._\\/-]+/;
+  const word = /[A-Za-z0-9][A-Za-z0-9+#._'\/:-]*/;
+  const pattern = new RegExp([protectedToken, phrase, word].filter(Boolean).map(re => re.source).join("|"), "gi");
+  return { words, pattern };
+}
+
+function readEnglishToken(token, words) {
     const known = WORD_PRONUNCIATIONS.get(token.toLowerCase());
     if (known) return known;
     // File names, versions, hashes, and paths should remain intact rather than
     // being turned into misleading words.
     if (/[._\\/]/.test(token) || /\d/.test(token)) return token;
+    if (/^[A-Z]{2,8}$/.test(token)) return [...token].map((letter) => LETTER_NAMES[letter]).join("");
+    const reading = words.get(token.toLowerCase());
+    if (reading) return reading;
     const parts = token.replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").split(/[ -]+/);
     if (parts.length > 1) {
-      const readings = parts.map(readEnglishToken);
+      const readings = parts.map(part => readEnglishToken(part, words));
       // Unknown compounds remain intact; do not invent a partial reading.
       return readings.every((reading, index) => reading !== parts[index]) ? readings.join("") : token;
     }
-    if (/^[A-Z]{2,8}$/.test(token)) return [...token].map((letter) => LETTER_NAMES[letter]).join("");
     if (/^[A-Za-z]+(?:'[A-Za-z]+)?$/.test(token) && token.length <= 32) {
       const cmuReading = cmuWordToKatakana(token);
       if (cmuReading) return cmuReading;
@@ -114,15 +148,17 @@ function readEnglishToken(token) {
 
 function normalizeSpeechPronunciation(value, { enabled = true, userDictionary = "" } = {}) {
   const text = String(value || "");
-  if (!text || !enabled) return text;
+  if (!enabled || !/[a-z]/i.test(text)) return text;
+  yomiLexicon ??= loadYomiLexicon();
+  const { words, pattern: tokens } = yomiLexicon;
   const entries = parseUserPronunciations(userDictionary);
   const normalize = (part) => part.replace(
-    /https?:\/\/[^\s<>]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+|[\\/][A-Za-z0-9._\\/-]+|[A-Za-z0-9][A-Za-z0-9+#._'\\/:-]*/g,
+    tokens,
     (token) => {
       if (/[@\\/:]/.test(token)) return token;
       const suffix = token.match(/[.]+$/)?.[0] || "";
       const core = suffix ? token.slice(0, -suffix.length) : token;
-      return readEnglishToken(core) + suffix;
+      return readEnglishToken(core, words) + suffix;
     },
   );
   if (!entries.length) return normalize(text);

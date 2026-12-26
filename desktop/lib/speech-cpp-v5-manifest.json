@@ -1,0 +1,49 @@
+{
+  "id": "speech-cpp-v5",
+  "engine": "speech-cpp",
+  "label": "Irodori v5 Small · speech.cpp",
+  "description": "参照音声・Voice Design・演技タグに対応した日本語音声モデル。",
+  "directoryName": "speech-cpp-irodori-v5-small-v0.15.0",
+  "platforms": [
+    "win32"
+  ],
+  "sourceUrl": "https://github.com/nyosegawa/speech.cpp",
+  "licenseUrl": "https://github.com/nyosegawa/speech.cpp/blob/v0.15.0/LICENSE",
+  "runtime": {
+    "archiveName": "speech-0.15.0-windows-x64-vulkan.zip",
+    "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.15.0/speech-0.15.0-windows-x64-vulkan.zip",
+    "bytes": 30073848,
+    "sha256": "4322a98d96471169854b02666b4fe6443a7af09fca818fbb4a37425cd47947ed"
+  },
+  "files": [
+    {
+      "name": "Irodori-TTS-1.3B-v5-Q8_0.gguf",
+      "relativePath": "Irodori-TTS-1.3B-v5-Q8_0.gguf",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/2ee8d8a2446038ea34ef09d55f5c0ad51251af33/Irodori-TTS-1.3B-v5-Q8_0.gguf",
+      "bytes": 1658369632,
+      "sha256": "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7"
+    },
+    {
+      "name": "LICENSE-APACHE-2.0",
+      "relativePath": "LICENSE-APACHE-2.0",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/2ee8d8a2446038ea34ef09d55f5c0ad51251af33/LICENSE-APACHE-2.0",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "name": "LICENSE-MIT",
+      "relativePath": "LICENSE-MIT",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/2ee8d8a2446038ea34ef09d55f5c0ad51251af33/LICENSE-MIT",
+      "bytes": 1064,
+      "sha256": "dfd47cc99fd79cced8e0cab04ed81f70b3d4f2f475a75746b341671bd3991c00"
+    },
+    {
+      "name": "README.md",
+      "relativePath": "README.md",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/2ee8d8a2446038ea34ef09d55f5c0ad51251af33/README.md",
+      "bytes": 10303,
+      "sha256": "2076dbe59937d7e497ac417b7ab0982d8cfedfe58c393aeea612f5681cbd5952"
+    }
+  ],
+  "downloadBytes": 1688466205
+}

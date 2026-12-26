@@ -11,6 +11,8 @@ const SILERO_VAD_MODEL = Object.freeze({
 });
 
 const SILERO_VAD_PROFILES = Object.freeze({
+  // Let a brief pause after an opening phrase pass without ending a tapped turn.
+  tap: Object.freeze({ threshold: .45, minSpeechDuration: .1, minSilenceDuration: .86 }),
   low: Object.freeze({ threshold: .68, minSpeechDuration: .22, minSilenceDuration: 1.15 }),
   normal: Object.freeze({ threshold: .5, minSpeechDuration: .16, minSilenceDuration: .9 }),
   high: Object.freeze({ threshold: .35, minSpeechDuration: .1, minSilenceDuration: .72 }),
@@ -71,6 +73,14 @@ class EmbeddedSherpaVad {
 
   async start(sensitivity = "normal") {
     await this.ensureModel();
+    return this.startInstalled(sensitivity);
+  }
+
+  startForPc(sensitivity = "normal") {
+    return this.isInstalled() ? this.startInstalled(sensitivity) : { engine: "energy", sensitivity, installed: false };
+  }
+
+  startInstalled(sensitivity = "normal") {
     const profile = SILERO_VAD_PROFILES[sensitivity] || SILERO_VAD_PROFILES.normal;
     const { Vad } = require("sherpa-onnx-node");
     this.detector = new Vad({

@@ -14,10 +14,11 @@ test("main routes both devices through independent gates and cancels pending mod
   const profile = { captureMode: "hands-free" };
   const ctx = vm.createContext({ DeviceSpeechGate,
     codexCompanion: { state: { enabled: false } },
-    embeddedSherpaVad: { ensureModel: async () => {}, baseDirectory: "." },
+    embeddedSherpaVad: { isInstalled: () => false, ensureModel: async () => {}, baseDirectory: "." },
+    mainText: ja => ja,
     EmbeddedSherpaVad: class {
       constructor() { detectors++; }
-      async start(profile) { assert.equal(profile, "normal"); }
+      startInstalled(profile) { assert.equal(profile, "normal"); }
       accept() { return { detected: true }; }
       stop() {}
     },
@@ -40,6 +41,10 @@ test("main routes both devices through independent gates and cancels pending mod
   }
   assert.deepEqual(events, ["atom-echo", "rlcd42"]);
   assert.equal(detectors, 2);
+  ctx.preferences.data.voiceSetupSkipped = true;
+  ctx.embeddedSherpaVad.ensureModel = () => assert.fail("skipping must not start a download");
+  await assert.rejects(ctx.esp32InputStart("rlcd42"), /Silero VAD/);
+  ctx.embeddedSherpaVad.isInstalled = () => true;
   profile.microphoneEnabled = false;
   assert.equal(await ctx.esp32InputStart("rlcd42"), false);
   profile.microphoneEnabled = true;
@@ -322,4 +327,37 @@ test("rejected long noise is bounded and independent detectors do not leak state
   assert.equal(a.gate.current.buffers.length, 0);
   await b.gate.chunk(Buffer.alloc(1024)); await a.gate.end(); await b.gate.end();
   assert.deepEqual(a.events, ["suppressed"]); assert.equal(b.events[0], "start");
+});
+
+test("a head tap tolerates a late start, sends the onset and closes once on silence", async () => {
+  let frames=0, endings=0, requests=0, first;
+  const gate = new DeviceSpeechGate({
+    createVad: async ({tap}) => {
+      assert.equal(tap,true);
+      return {accept() { frames++; return {detected:frames===175,segmentComplete:frames===210}; },stop(){}};
+    },
+    onStart: ({handsfree}) => assert.equal(handsfree,false),
+    onChunk: pcm => {first ??= pcm;},
+    onEnd: () => endings++,
+    requestEnd: () => requests++,
+  });
+  await gate.begin({tap:true, localEndpoint:true,adaptiveEndpoint:true});
+  for(let i=1;i<=215;i++)await gate.chunk(Buffer.alloc(640,i));
+  assert.equal(first[0],151);
+  assert.equal(requests,1);
+  await gate.end();await gate.end();
+  assert.equal(endings,1);
+});
+
+test("an unattended tap times out without recognizing an empty turn", async () => {
+  let endings=0;
+  const {gate, events}=harness();
+  gate.requestEnd=()=>endings++;
+  await gate.begin({tap:true,localEndpoint:true});
+  for(let i=0;i<249;i++)await gate.chunk(Buffer.alloc(640));
+  assert.equal(endings,0);
+  await gate.chunk(Buffer.alloc(640));
+  await gate.end();
+  assert.equal(endings,1);
+  assert.deepEqual(events,["non-speech"]);
 });

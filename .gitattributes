@@ -25,5 +25,6 @@ LICENSE text eol=lf
 *.gif binary
 *.ico binary
 *.wasm binary
+*.gguf binary
 *.task binary
 *.purupuru binary

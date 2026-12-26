@@ -3,51 +3,74 @@ const test=require("node:test"),assert=require("node:assert/strict"),fs=require(
 const {Preferences}=require("../lib/preferences.cjs");
 const {speechCppConfiguration,normalizeSpeechCppSettings}=require("../lib/speech-cpp-settings.cjs");
 const {EmbeddedTtsModels,TTS_MODELS,requiredPaths}=require("../lib/tts-model-download.cjs");
-test("native model and per-model steps persist without changing WebGPU or character voice",t=>{
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"native-settings-"));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  const file=path.join(directory,"preferences.json"),prefs=new Preferences(file),before=prefs.publicState();
-  assert.equal(before.speechCppModelVariant,"mf");assert.equal(before.speechCppMfSteps,6);assert.equal(before.speechCppSmallSteps,16);
-  prefs.patch({speechCppMfSteps:8,speechCppSmallSteps:24,speechCppModelVariant:"small",speechCppSmallModelPath:"private-model.gguf"});
-  const state=new Preferences(file).publicState();assert.equal(state.speechCppMfSteps,8);assert.equal(state.speechCppSmallSteps,24);assert.equal(state.speechCppModelVariant,"small");
-  assert.equal(state.irodoriVersion,before.irodoriVersion);assert.equal(state.irodoriSteps,before.irodoriSteps);assert.deepEqual(state.characterTtsProfiles,before.characterTtsProfiles);
-  assert.equal(state.speechCppSmallModelPath,undefined);
-  prefs.patch({speechCppModelVariant:"mf",speechCppMfSteps:-1,speechCppSmallSteps:1000});
-  const bounded=new Preferences(file).publicState();assert.equal(bounded.speechCppMfSteps,1);assert.equal(bounded.speechCppSmallSteps,64);
-  assert.deepEqual(normalizeSpeechCppSettings({speechCppMfSteps:"invalid",speechCppSmallSteps:17.8,speechCppModelVariant:"invalid"}),{speechCppMfSteps:6,speechCppSmallSteps:18,speechCppModelVariant:"mf"});
-});
-test("native selection resolves only its own model, steps and installed executable",()=>{
-  const data={speechCppExecutablePath:"mf/speech.exe",speechCppModelPath:"mf/model.gguf",speechCppSmallModelPath:"small/model.gguf",speechCppMfSteps:8,speechCppSmallSteps:24};
-  assert.deepEqual(speechCppConfiguration(data,{executablePath:"managed/mf.exe",modelPath:"managed/mf.gguf"}),{variant:"mf",steps:8,executablePath:"mf/speech.exe",modelPath:"mf/model.gguf"});
-  assert.deepEqual(speechCppConfiguration({...data,speechCppModelVariant:"small"},{executablePath:"small/speech.exe"}),{variant:"small",steps:24,executablePath:"small/speech.exe",modelPath:"small/model.gguf"});
-  assert.equal(speechCppConfiguration({...data,speechCppModelVariant:"small",speechCppSmallModelPath:""}).modelPath,"");
-});
-test("native model installation and removal are independent for Small and MF",t=>{
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"native-models-"));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  const library=new EmbeddedTtsModels(directory,{platform:"win32"});
-  for(const id of ["speech-cpp","speech-cpp-small"]){
-    for(const file of requiredPaths(TTS_MODELS[id],path.join(directory,TTS_MODELS[id].directoryName))){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,"fixture");}
-    assert.equal(library.status(id).installed,true);assert.ok(library.installedPaths(id).modelPath.endsWith(path.normalize(TTS_MODELS[id].files[0].relativePath)));
+test("retired and invalid variants use PDD 2step, with automatic and manual runtime selection", () => {
+  const paths = { executablePath: "gpu", modelPath: "pdd.gguf" };
+  for (const variant of ["small","mf","v5-mf",undefined,"../custom","constructor"]) {
+    const data = normalizeSpeechCppSettings({speechCppModelVariant: variant});
+    assert.equal(data.speechCppModelVariant, "v5-pdd2");
+    assert.equal(speechCppConfiguration(data, paths, "cpu", false).executablePath, "cpu");
+    assert.equal(speechCppConfiguration(data, paths, "cpu", true).executablePath, "gpu");
+    assert.equal(speechCppConfiguration({...data, speechCppRuntime: "speech-cpp"}, paths, "cpu", false).executablePath, "gpu");
+    assert.equal(speechCppConfiguration(data, paths, "", false).executablePath, "gpu");
   }
-  const small=library.installedPaths("speech-cpp-small");library.remove("speech-cpp");
-  assert.equal(library.status("speech-cpp").installed,false);assert.equal(library.status("speech-cpp-small").installed,true);assert.deepEqual(library.installedPaths("speech-cpp-small"),small);
 });
 
-test("managed native runtime upgrade migrates only known installed paths", t => {
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"native-upgrade-"));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  const library=new EmbeddedTtsModels(directory,{platform:"win32"});
-  for(const id of ["speech-cpp","speech-cpp-small"]) for(const file of requiredPaths(TTS_MODELS[id],path.join(directory,TTS_MODELS[id].directoryName))){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,"fixture");}
-  const mf=TTS_MODELS['speech-cpp'],small=TTS_MODELS['speech-cpp-small'];
-  const oldMf=path.join(directory,mf.reuseDirectoryNames[0]),oldSmall=path.join(directory,small.reuseDirectoryNames[0]);
-  const patch=library.upgradedSpeechCppPaths({executablePath:path.join(oldMf,'runtime','speech.exe'),modelPath:path.join(oldMf,mf.files[0].relativePath),smallModelPath:path.join(oldSmall,small.files[0].relativePath)});
-  assert.equal(patch.speechCppExecutablePath,library.installedPaths('speech-cpp').executablePath);
-  assert.equal(patch.speechCppModelPath,library.installedPaths('speech-cpp').modelPath);
-  assert.equal(patch.speechCppSmallModelPath,library.installedPaths('speech-cpp-small').modelPath);
-  assert.deepEqual(library.upgradedSpeechCppPaths({executablePath:'custom/speech.exe',modelPath:'custom/model.gguf',smallModelPath:'custom/small.gguf'}),{});
-});
 test("noise reduction preference persists and rejects non-boolean settings", t => {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),"enhancement-settings-"));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
   const file=path.join(directory,'preferences.json'),prefs=new Preferences(file);
   assert.equal(prefs.publicState().speechEnhancementEnabled,false);
   prefs.patch({speechEnhancementEnabled:true});prefs.patch({speechEnhancementEnabled:'false'});
   assert.equal(new Preferences(file).publicState().speechEnhancementEnabled,true);
+});
+test("v5 keeps its own steps and requires its matching downloaded runtime", () => {
+  const data = { speechCppModelVariant: "v5", speechCppExecutablePath: "old.exe", speechCppModelPath: "mf.gguf", speechCppV5Steps: 24 };
+  assert.deepEqual(speechCppConfiguration(data), { variant: "v5", steps: 24, executablePath: "", modelPath: "" });
+  assert.deepEqual(speechCppConfiguration(data, { executablePath: "v5.exe", modelPath: "v5.gguf" }),
+    { variant: "v5", steps: 24, executablePath: "v5.exe", modelPath: "v5.gguf" });
+});
+
+test("PDD shares a decoder preference and keeps each fixed checkpoint separate from v5", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pdd-settings-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "preferences.json");
+  const library = new EmbeddedTtsModels(dir, {platform:"win32"});
+  const prefs = new Preferences(file);
+  for (const steps of [4, 2]) {
+    const variant = "v5-pdd" + steps, id = "speech-cpp-" + variant;
+    prefs.patch({speechCppModelVariant: variant, speechCppPddDecoder:"w384-48k", speechCppV5Steps:29});
+    const saved = new Preferences(file).publicState();
+    assert.equal(saved.speechCppModelVariant, variant);
+    assert.equal(saved.speechCppV5Steps, 29);
+    assert.equal(library.isInstalled(id), false);
+    const paths = requiredPaths(TTS_MODELS[id], path.join(dir,TTS_MODELS[id].directoryName));
+    for (const p of paths) { fs.mkdirSync(path.dirname(p), {recursive:true}); fs.writeFileSync(p, "fixture"); }
+    const cfg = speechCppConfiguration(saved, library.installedPaths(id));
+    assert.equal(cfg.codecDecoder, "w384-48k");
+    assert.equal(cfg.steps, steps);
+    assert.ok(cfg.modelPath.endsWith(`PDD-${steps}step-v5-Q8_0.gguf`));
+    fs.unlinkSync(paths.find(p => p.endsWith("ggml-base.dll")));
+    assert.equal(library.isInstalled(id), false);
+  }
+  prefs.patch({ speechCppPddDecoder:"unexpected" });
+  assert.equal(prefs.publicState().speechCppPddDecoder, "w768-48k");
+});
+
+test("CPU runtime supports automatic selection, persists and reuses only managed v5 models", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "irodori-cpu-settings-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "preferences.json");
+  const prefs = new Preferences(file);
+  assert.equal(prefs.publicState().speechCppRuntime, "auto");
+  prefs.patch({ speechCppRuntime: "irodori-cpu" });
+  assert.equal(new Preferences(file).publicState().speechCppRuntime, "irodori-cpu");
+  const paths = { modelPath: "shared.gguf", executablePath: "speech.exe" };
+  for (const variant of ["v5", "v5-pdd2", "v5-pdd4"]) {
+    const opts = { speechCppModelVariant: variant, speechCppRuntime: "irodori-cpu" };
+    const normal = speechCppConfiguration(opts, paths);
+    assert.equal(normal.executablePath, paths.executablePath);
+    const selected = speechCppConfiguration(opts, paths, "irodori-cpu.exe");
+    assert.deepEqual(selected, { ...normal, runtime: "irodori-cpu", executablePath: "irodori-cpu.exe" });
+  }
+  prefs.patch({ speechCppRuntime: "fake.exe" });
+  assert.equal(new Preferences(file).publicState().speechCppRuntime, "auto");
 });

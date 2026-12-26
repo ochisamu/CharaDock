@@ -57,7 +57,7 @@ class SpeechEnhancement {
           try {
             const m = JSON.parse(line);
             if (!loaded) {
-              if (m.type !== 'ready' || m.protocol !== 4 || !['0.10.1', '0.11.0'].includes(m.version)
+              if (m.type !== 'ready' || m.protocol !== 4 || !['0.10.1', '0.11.0', '0.12.0'].includes(m.version)
                 || m.model?.task !== 'enhancement' || m.model?.architecture !== 'semamba') {
                 throw new Error('ノイズ低減エンジンまたはモデルが対応していません。');
               }

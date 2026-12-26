@@ -220,7 +220,7 @@ test("Irodori prefetch preserves the text belonging to the returned audio", asyn
     synthesizeIrodoriSegment: async (text) => `wav:${text}`,
   });
   vm.runInContext(main.slice(main.indexOf("function beginIrodoriStreamChunk("), main.indexOf("function cancelIrodoriTtsStream(")), ctx);
-  const stream = { ownerId: 12, chunks: ["前半。", "後半。"], nextIndex: 0 };
+  const stream = { ownerId: 12, render: ctx.synthesizeIrodoriSegment, chunks: ["前半。", "後半。"], nextIndex: 0 };
   streams.set("id", stream);
   ctx.beginIrodoriStreamChunk("id", stream);
   const first = await ctx.nextIrodoriTtsChunk("id", 12);

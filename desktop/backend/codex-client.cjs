@@ -186,7 +186,6 @@ class CodexAppServerClient {
     command = process.env.CODEX_CLI_PATH || "codex",
     commandArgs = [],
     configOverrides = [],
-    accessTokenProvider = null,
     authMode = "codex",
     pathMapper = null,
     model = "",
@@ -212,10 +211,8 @@ class CodexAppServerClient {
     this.command = command;
     this.commandArgs = Array.isArray(commandArgs) ? commandArgs : [];
     this.configOverrides = Array.isArray(configOverrides) ? [...configOverrides] : [];
-    this.accessTokenProvider = accessTokenProvider;
     this.authMode = authMode;
     this.persistThread = persistThread;
-    this.authPreparation = null;
     this.resumeThreadId = null;
     this.pathMapper = typeof pathMapper === "function" ? pathMapper : (value) => value;
     this.model = model;
@@ -234,7 +231,6 @@ class CodexAppServerClient {
     this.environment = environment && typeof environment === "object" && !Array.isArray(environment) ? { ...environment } : {};
     // Codex Desktop exports an originator override. SIWC attribution must use
     // CharaDock's registered name even when launched from another Codex process.
-    if (this.authMode === "chatgpt") this.environment.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = "CharaDock";
     this.mcpServers = Array.isArray(mcpServers) ? mcpServers.map((server) => ({ ...server })) : [];
     this.mcpSignature = String(mcpSignature || "");
     this.persona = "";
@@ -334,7 +330,6 @@ class CodexAppServerClient {
 
   async ensureStarted() {
     const signal = this.conversationController.signal;
-    if (this.accessTokenProvider) await this.prepareAuthentication();
     if (signal.aborted || signal !== this.conversationController.signal) throw signal.reason || new Error("Codex conversation changed");
     if (this.startPromise) return this.startPromise;
     if (this.proc && !this.proc.killed) return;
@@ -343,32 +338,6 @@ class CodexAppServerClient {
     });
     this.startPromise = starting;
     return this.startPromise;
-  }
-
-  async prepareAuthentication() {
-    if (!this.authPreparation) {
-      const signal = this.conversationController.signal;
-      this.authPreparation = (async () => {
-        const token = await this.accessTokenProvider();
-        if (signal.aborted || signal !== this.conversationController.signal) throw signal.reason || new Error("Codex conversation changed");
-        if (!token) throw new Error("ChatGPT sign-in is required");
-        if (this.environment.CHARADOCK_CHATGPT_ACCESS_TOKEN === token) return;
-        if (this.proc && (this.activeTurnId || this.realtimeHandlers.size || this.pending.size || this.startPromise)) return;
-        const child = this.proc;
-        const threadId = this.threadId || this.resumeThreadId;
-        if (child) {
-          // Rotate credentials between turns without aborting the queued submit.
-          // The old child's exit must not cancel the resumed conversation.
-          this.proc = null;
-          this.readline?.close(); this.readline = null;
-          this.startPromise = null; this.mcpReadyPromise = null;
-          child.kill();
-          this.invalidateThread(); this.resumeThreadId = threadId;
-        }
-        this.environment.CHARADOCK_CHATGPT_ACCESS_TOKEN = token;
-      })().finally(() => { this.authPreparation = null; });
-    }
-    return this.authPreparation;
   }
 
   async start() {
@@ -400,19 +369,14 @@ class CodexAppServerClient {
       });
       if (this.proc !== child) throw new Error("Codex app-server startup cancelled");
       child.stderr.on("data", (chunk) => {
-        let text = String(chunk || "").trim();
-        if (this.accessTokenProvider) {
-          const token = this.environment.CHARADOCK_CHATGPT_ACCESS_TOKEN;
-          if (token) text = text.split(token).join("[redacted]");
-          text = text.replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]");
-        }
+        const text = String(chunk || "").trim().replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]");
         if (text && !isBenignCodexStderr(text)) console.warn("codex app-server:", text);
       });
       this.readline = readline.createInterface({ input: child.stdout });
       this.readline.on("line", (line) => { if (this.proc === child) this.handleLine(line); });
       await this.request("initialize", {
         clientInfo: {
-          name: this.authMode === "chatgpt" ? "CharaDock" : "charadock",
+          name: "charadock",
           title: "CharaDock",
           version: "0.1.0",
         },
@@ -675,7 +639,7 @@ class CodexAppServerClient {
       cwd: this.cwd,
       approvalPolicy: this.approvalPolicy,
       personality: this.personality,
-      ephemeral: !this.persistThread && !this.accessTokenProvider,
+      ephemeral: !this.persistThread,
       serviceName: this.serviceName,
       developerInstructions: [this.developerInstructions, this.persona].filter(Boolean).join("\n\n"),
     };
@@ -902,7 +866,6 @@ class CodexAppServerClient {
     requireMcpReady = false,
     onEvent,
   } = {}) {
-    if (this.authMode === "chatgpt") throw new Error("LiveにはCodexのログインが必要です。 / Live requires a Codex sign-in.");
     const normalizedSdp = String(sdp || "");
     if (!normalizedSdp.startsWith("v=0")) throw new Error("WebRTCの音声接続情報が正しくありません。");
     const signal = this.conversationController.signal;

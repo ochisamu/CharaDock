@@ -63,3 +63,26 @@ test("user dictionary parser accepts equals or tab lines and ignores invalid lin
     [["foo", "フー"], ["bar", "バー"]],
   );
 });
+
+test("Chibi Yomi corrects English words without changing Japanese text or pauses", () => {
+  assert.equal(normalizeSpeechPronunciation("変更をpushして、コードをreviewしてください。"),
+    "変更をプッシュして、コードをレビューしてください。");
+  assert.equal(normalizeSpeechPronunciation("明日の朝、Pull Requestを確認するね。"),
+    "明日の朝、プル リクエストを確認するね。");
+  assert.equal(normalizeSpeechPronunciation("今日は12月1日。箸を持って、橋を渡る。"),
+    "今日は12月1日。箸を持って、橋を渡る。");
+});
+
+test("Chibi Yomi matches whole phrases with user overrides and CMUdict fallback", () => {
+  assert.equal(normalizeSpeechPronunciation("Thank you for coming. Face IDとlighthouse"),
+    "サンキューフォーカミング. フェイスアイディーとライトハウス");
+  assert.equal(normalizeSpeechPronunciation("CharaDockのAPIをreview。Face ID", {
+    userDictionary: "review=再確認\nFace ID=顔認証",
+  }), "キャラドックのエーピーアイを再確認。顔認証");
+  assert.equal(normalizeSpeechPronunciation("reviewとFace ID", {enabled: false}), "reviewとFace ID");
+});
+
+test("Chibi Yomi skips paths, emails and identifiers with dictionary words", () => {
+  const s = "https://push.org/review review@example.com /review/push review.js push_12 review-Xqzvpt";
+  assert.equal(normalizeSpeechPronunciation(s), s);
+});

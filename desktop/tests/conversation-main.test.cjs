@@ -631,6 +631,8 @@ test("StackChan arms the local end detector for hands-free standard TTS and Live
   const negotiations = [];
   const audio = { captureFinalize: true, captureHostEndpoint: true };
   const ctx = vm.createContext({
+    preferences: { data: { maaiVapEnabled: true } },
+    maaiVap: { status: () => ({ installed: true }) },
     rlcd42Profile: () => ({ microphoneEnabled: true }),
     stackchanProfile: () => true,
     rlcd42CaptureModeForDevice: () => "hands-free",
@@ -657,6 +659,18 @@ test("StackChan arms the local end detector for hands-free standard TTS and Live
     [[false, true, true, true], [false, true, true, false], [true, false, false, false], [false, true, true, false]]);
   assert.equal(await begun[0].negotiateEndpoint(), true);
   assert.deepEqual(negotiations, [1024]);
+  assert.equal(begun[0].turnEngine, ctx.maaiVap);
+  assert.ok(begun.slice(1).every(options => !options.turnEngine));
+  audio.tapHostVad = true;
+  ctx.diagnosticLog = null;
+  await ctx.esp32InputStart("rlcd42", { tap: true, manual: true });
+  assert.equal(begun.at(-1).turnEngine, ctx.maaiVap);
+  ctx.stackchanProfile = () => false;
+  const commands = [];
+  await ctx.esp32InputStart("rlcd42", { captureControl: async op => commands.push(op) });
+  assert.equal(begun.at(-1).turnEngine, ctx.maaiVap);
+  await begun.at(-1).negotiateEndpoint();
+  assert.deepEqual(commands, [2]);
 });
 
 test("a missed StackChan display state ACK does not abort an accepted capture", async () => {

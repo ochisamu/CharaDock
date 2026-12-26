@@ -36,11 +36,11 @@ const guard=setTimeout(()=>{fs.writeFileSync(path.join(output,"ui-error.txt"),"V
  await wait(()=>{control=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes("/control.html")&&!w.webContents.isLoading());mascot=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes("mode=obs")&&!w.webContents.isLoading());return control&&mascot;});
  const js=code=>control.webContents.executeJavaScript(code);await sleep(500);
  const before=await js("window.mascotDesktop.getState()");assert.equal(before.speechCpp.sampleModel.installed,true);assert.equal(before.speechCpp.ready,true);
- // Compare both engines through the same production IPC, voice, text and MF settings.
+ // Compare available runtimes with the same v5 checkpoint, voice and seed.
  const benchmark=[];
  const benchmarkText="新しい音声エンジンでも、いつもの声で話せるよ。";
- if (!process.argv.includes("--skip-benchmark")) for (const provider of ["speech-cpp","irodori-webgpu"]) {
-   await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:${JSON.stringify(provider)},irodoriVersion:'v4-mf',irodoriPrecision:'fp16',irodoriMode:'reference',irodoriAutoEmotion:false,irodoriSpeed:1,irodoriSeed:42})`);
+ if (!process.argv.includes("--skip-benchmark")) for (const provider of before.speechCpp.cpuAvailable ? ["speech-cpp","irodori-cpu"] : ["speech-cpp"]) {
+   await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:'speech-cpp',speechCppRuntime:${JSON.stringify(provider)},irodoriMode:'reference',irodoriAutoEmotion:false,irodoriSpeed:1,irodoriSeed:42})`);
    const rows=[];
    for(let run=0;run<4;run++) {
      const started=performance.now();const first=await js(`window.mascotDesktop.synthesizeTts(${JSON.stringify(benchmarkText)})`);
@@ -52,16 +52,17 @@ const guard=setTimeout(()=>{fs.writeFileSync(path.join(output,"ui-error.txt"),"V
      fs.writeFileSync(path.join(output,`${provider}-${run}.wav`),Buffer.from(waveDataUrl(pcm.toString('base64'),48000).split(',')[1],'base64'));
      rows.push({run,cold:run===0,firstAudioMs,generationMs,durationSeconds,chunks});console.log('BENCHMARK',provider,JSON.stringify(rows.at(-1)));
    }
-   benchmark.push({provider,rows});fs.writeFileSync(path.join(output,'benchmark.json'),JSON.stringify({hardware:'NVIDIA GeForce RTX 5060 Ti 16 GB',text:benchmarkText,model:'Irodori v4.1 Small MF FP16',voiceId:before.characterTts.irodoriVoiceId,seed:42,speed:1,autoEmotion:false,benchmark},null,2));
+   benchmark.push({provider,rows});fs.writeFileSync(path.join(output,'benchmark.json'),JSON.stringify({text:benchmarkText,model:before.speechCppModelVariant,voiceId:before.characterTts.irodoriVoiceId,seed:42,speed:1,autoEmotion:false,benchmark},null,2));
  }
  await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:'speech-cpp'})`);
  control.showInactive();await js(`document.querySelector('[data-page="voice"]').click();document.querySelector('#ttsProviderSelect').value='speech-cpp';document.querySelector('#ttsProviderSelect').dispatchEvent(new Event('change',{bubbles:true}));`);
  await wait(async()=> (await js("window.mascotDesktop.getState()")).ttsProvider==="speech-cpp");
  await js("document.querySelector('#ttsProviderSelect').scrollIntoView({block:'start'})");await sleep(300);
- assert.equal(await js("document.querySelector('#speechCppSettings').hidden"),false);assert.equal(await js("getComputedStyle(document.querySelector('#irodoriVersionSelect').parentElement).display"),"none");
+ assert.equal(await js("document.querySelector('#speechCppSettings').hidden"),false);
+ assert.equal(await js("document.querySelector('#speechCppModelSelect').options.length"),3);
  assert.ok((await js("document.querySelector('#speechCppModelDownloadStatus').textContent")).includes("導入済み"));
  console.log("STAGE settings");fs.writeFileSync(path.join(output,"settings-native.png"),(await control.capturePage()).toPNG());
- // Use the actual button with both native models and distinct saved step values.
+ // Verify the current voice, then any additional installed v5 checkpoints.
  async function button(stem) {
    const begin=Date.now(),offset=settingsPcm.length;capturingSettings=true;
    await js("document.querySelector('#ttsTestButton').click()");
@@ -74,27 +75,15 @@ const guard=setTimeout(()=>{fs.writeFileSync(path.join(output,"ui-error.txt"),"V
  }
  const settingsLevels=await button("settings-button");
  assert.equal(await js("document.querySelector('#speechCppModelSelect').value"),before.speechCppModelVariant);
- const mfSteps=before.speechCppMfSteps||6,smallSteps=before.speechCppSmallSteps||16;
- await js("document.querySelector('#speechCppStepsInput').value=8;document.querySelector('#speechCppStepsInput').dispatchEvent(new Event('change',{bubbles:true}))");
- await wait(async()=> (await js("window.mascotDesktop.getState()")).speechCppMfSteps===8);
- await js("document.querySelector('#speechCppModelSelect').value='small';document.querySelector('#speechCppModelSelect').dispatchEvent(new Event('change',{bubbles:true}))");
- await wait(async()=> (await js("window.mascotDesktop.getState()")).speechCppModelVariant==="small");
- assert.equal(Number(await js("document.querySelector('#speechCppStepsInput').value")),smallSteps);
- assert.equal((await js("window.mascotDesktop.getState()")).speechCpp.sampleModel.provider,"speech-cpp-small");
- assert.equal((await js("window.mascotDesktop.getState()")).speechCpp.ready,true);
- await js("document.querySelector('#speechCppStepsInput').value=24;document.querySelector('#speechCppStepsInput').dispatchEvent(new Event('change',{bubbles:true}))");
- await wait(async()=> (await js("window.mascotDesktop.getState()")).speechCppSmallSteps===24);
- await button("settings-small-24");
- const rfRequests=nativeRequests.filter(x=>!x.keep_tail&&x.modelPath.includes("859M"));assert.ok(rfRequests.length>=2);assert.ok(rfRequests.every(x=>x.steps===24));
- assert.equal(await js("document.querySelector('#irodoriModelDownloadButton').closest('.local-model-download').hidden"),true);
- await js("document.querySelector('#speechCppSettings').scrollIntoView({block:'center'})");await sleep(300);
- fs.writeFileSync(path.join(output,"settings-small.png"),(await control.capturePage()).toPNG());
- await js("document.querySelector('#speechCppModelSelect').value='mf';document.querySelector('#speechCppModelSelect').dispatchEvent(new Event('change',{bubbles:true}))");
- await wait(async()=> (await js("window.mascotDesktop.getState()")).speechCppModelVariant==="mf");
- assert.equal(Number(await js("document.querySelector('#speechCppStepsInput').value")),8);
- await button("settings-mf-8");
- assert.ok(nativeRequests.some(x=>!x.keep_tail&&x.modelPath.includes("866M")&&x.steps===8));
- await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:'speech-cpp',speechCppModelVariant:'mf',speechCppMfSteps:${mfSteps},speechCppSmallSteps:${smallSteps}})`);
+ for (const [variant,key] of [["v5-pdd2","v5Pdd2SampleModel"],["v5-pdd4","v5Pdd4SampleModel"],["v5","v5SampleModel"]]) {
+   if(!before.speechCpp[key].installed)continue;
+   await js(`document.querySelector('#speechCppModelSelect').value='${variant}';document.querySelector('#speechCppModelSelect').dispatchEvent(new Event('change',{bubbles:true}))`);
+   await wait(async()=> (await js("window.mascotDesktop.getState()")).speechCppModelVariant===variant);
+   assert.equal((await js("window.mascotDesktop.getState()")).speechCpp.sampleModel.provider,"speech-cpp-"+variant);
+   assert.equal(await js("document.querySelector('#speechCppQualitySettings').hidden"),variant!=="v5");
+   await button("settings-"+variant);
+ }
+ await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:'speech-cpp'})`);
  console.log("STAGE mascot");
  // Actual sandboxed mascot preload, captions and mouth updates.
  const mascotBegin=Date.now();mascot.webContents.send("mascot:speech",{text:"いつもの声で話せるよ。新しい音声エンジンも選べるようになったよ。",durationMs:12000,ttsEnabled:true,ttsProvider:"speech-cpp",speechLanguage:"ja-JP"});
@@ -111,7 +100,7 @@ const guard=setTimeout(()=>{fs.writeFileSync(path.join(output,"ui-error.txt"),"V
  const {RemoteCompanionServer}=require(path.join(source,"desktop/lib/remote-server.cjs"));
  const files={backHair:"back-hair.png",frontHair:"front-hair.png"};for(const e of ["open","closed"])for(const m of ["closed","half","open"])files[`eyes${e[0].toUpperCase()+e.slice(1)}Mouth${m[0].toUpperCase()+m.slice(1)}`]=`eyes-${e}-mouth-${m}.png`;
  const text="音声テストです。これからよろしくね。";let linkTurn=0;
- const expectedLinkCaptions=require(path.join(source,"desktop/lib/irodori-webgpu.cjs")).splitIrodoriText(text);
+ const expectedLinkCaptions=require(path.join(source,"desktop/lib/irodori-text.cjs")).splitIrodoriText(text);
  const state={language:"ja",character:{id:before.characterId,name:before.characters.find(x=>x.id===before.characterId)?.name||"キャラクター",assetKeys:Object.keys(files),motion:{}},characters:before.characters,voice:{responseMode:"tts"},mobileTtsAllowed:true,workAllowed:false,conversationHistory:[],workHistory:{runs:[]}};
  const invoke=async(channel,...args)=>{console.log("LINK_IPC",channel);const value=await ipcMain._invokeHandlers.get(channel)({sender:control.webContents,senderFrame:control.webContents.mainFrame},...args);console.log("LINK_RESULT",channel,Boolean(value?.pcmChunk),value?.done,value?.error||"");return value;};
  const server=new RemoteCompanionServer({rootDir:path.join(source,"desktop/remote"),address:"127.0.0.1",port:0,allowLoopbackForTests:true,callbacks:{getState:()=>state,
@@ -136,19 +125,20 @@ const guard=setTimeout(()=>{fs.writeFileSync(path.join(output,"ui-error.txt"),"V
  await mobile("window.nativeQa={peak:0,captions:[],done:false};document.querySelector('#audioButton').click();document.querySelector('#messageInput').value='再生確認';document.querySelector('#sendButton').click()");
  await wait(()=>mobile("window.nativeQa.done && window.nativeQa.peak>.1"));
  assert.deepEqual(await mobile("window.nativeQa.captions"),expectedLinkCaptions);
- // The same paired Link route also synthesizes the selected Small model.
+ if (before.speechCpp.v5SampleModel.installed) {
  const beforeRfLink=nativeRequests.length;
- await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:'speech-cpp',speechCppModelVariant:'small'})`);
+ await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:'speech-cpp',speechCppModelVariant:'v5'})`);
  await mobile("window.nativeQa={peak:0,captions:[],done:false};document.querySelector('#messageInput').value='Smallの再生確認';document.querySelector('#sendButton').click()");
  await wait(()=>mobile("window.nativeQa.done && window.nativeQa.peak>.1"));
  assert.deepEqual(await mobile("window.nativeQa.captions"),expectedLinkCaptions);
- assert.ok(nativeRequests.slice(beforeRfLink).some(x=>!x.keep_tail&&x.modelPath.includes("859M")&&x.steps===smallSteps));
+ assert.ok(nativeRequests.slice(beforeRfLink).some(x=>x.steps===before.speechCppV5Steps));
  await js(`window.mascotDesktop.saveSettings({...${JSON.stringify(before)},ttsProvider:'speech-cpp'})`);
+ }
  link.destroy();await server.stop();
  console.log("STAGE switching");
  // Selecting the existing engine remains available; return to the new one.
- await js(`document.querySelector('#ttsProviderSelect').value='irodori-webgpu';document.querySelector('#ttsProviderSelect').dispatchEvent(new Event('change',{bubbles:true}));`);
- await wait(async()=> (await js("window.mascotDesktop.getState()")).ttsProvider==="irodori-webgpu");
+ await js(`document.querySelector('#ttsProviderSelect').value='chibi-tts';document.querySelector('#ttsProviderSelect').dispatchEvent(new Event('change',{bubbles:true}));`);
+ await wait(async()=> (await js("window.mascotDesktop.getState()")).ttsProvider==="chibi-tts");
  await js(`document.querySelector('#ttsProviderSelect').value='speech-cpp';document.querySelector('#ttsProviderSelect').dispatchEvent(new Event('change',{bubbles:true}));`);
  await wait(async()=> (await js("window.mascotDesktop.getState()")).ttsProvider==="speech-cpp");
  const after=await js("window.mascotDesktop.getState()");assert.deepEqual(after.characterProfiles,before.characterProfiles);assert.deepEqual(after.conversationHistory,before.conversationHistory);assert.deepEqual(after.avatarAppearance,before.avatarAppearance);

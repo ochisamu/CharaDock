@@ -14,11 +14,11 @@ npm run desktop
 
 起動時は透明なキャラクターだけが表示されます。右下の `✦` へマウスを重ねるかクリックすると小さな会話欄が開き、離れると自動で収納されます。返答は顔へテールを向けた短いバブルへストリーミング表示されます。キャラクターへマウスを重ねている間は視線がカーソルを追い、離れると呼吸・揺れ・視線移動の待機モーションへ戻ります。顔付近をクリックするとキャラごとの短い反応が表示され、読み上げが有効なら選択中の音声でも再生されます。
 
-小さな会話欄の左端にある `会話` を押すと、設定画面を開かずに `作業` モードへ切り替えられます。初回だけWindowsのフォルダー選択が開き、選択した作業先は細いチップで表示されます。チップを押すと作業先を変更でき、`作業` を押すと会話モードへ戻ります。作業モードはCodex app-server接続時のみ利用でき、選択フォルダーだけを書き込み可能なworkspace-writeセッションとして動作します。
+小さな会話欄の「＋作業」を押すと、現在の作業先が表示されます。作業先を押すと別のフォルダーを選択でき、「×」で会話に戻ります。設定画面の「会話」でも、入力欄で作業先を選べます。「会話から引用」で選んだ発言を下書きに追加できます。作業先を選ぶとCodexがそのフォルダーで作業できるようになります。PC・ブラウザーとコマンド操作の許可は「作業と権限」で管理します。
 
 キャラクター画面では、画像から想定した初期性格・話し方をキャラごとに編集できます。名前、性格、吹き出し位置は保存され、Chat/Workへ反映されます。追加キャラ3人には通常差分に加え、嬉しい・驚き・やさしく心配する表情PNGを収録しています。
 
-「Codexのログイン」を選択した場合、キャラクター画面の「一枚絵からキャラクターを追加」からPNG・JPEG・WebPを選べます。同梱の `$build-purupuru-avatar` Skillを隔離されたworkspace-writeジョブで実行し、標準の目2段階×口3段階、前髪レイヤー、推定した性格・話し方・触れ合い文を検証してからライブラリへ追加します。この機能はログインと画像生成対応モデルが必要です。CharaDock専用のChatGPT接続では画像生成は利用できません。
+「Codexのログイン」を選択した場合、キャラクター画面の「一枚絵からキャラクターを追加」からPNG・JPEG・WebPを選べます。同梱の `$build-purupuru-avatar` Skillを隔離されたworkspace-writeジョブで実行し、標準の目2段階×口3段階、前髪レイヤー、推定した性格・話し方・触れ合い文を検証してからライブラリへ追加します。この機能はログインと画像生成対応モデルが必要です。
 
 Global shortcuts:
 
@@ -31,7 +31,7 @@ Global shortcuts:
 
 ### Codex app-server
 
-Choose **ChatGPTでサインイン** or **Codexのログイン** in AI Connection. The app launches the locally
+Use the Codex account on this computer. The app launches the locally
 installed `codex app-server --stdio`, performs the required JSON-RPC
 initialization, and creates an ephemeral read-only conversation. It uses the
 existing Codex login. Set `CODEX_CLI_PATH` if `codex` is not on `PATH`.
@@ -39,23 +39,15 @@ On Windows, the app also detects the Microsoft Store Codex installation. Its
 protected CLI binary is copied into this app's user-data cache before launch so
 that Windows permits app-server child-process execution.
 
-未ログインの場合は設定の **会話と作業 → ログインとChat** で **ChatGPTでログイン** を押します。app-serverの
+初回起動時は、Codexにログイン済みなら **会話を始める** を押して入力できます。キャラクターや最初の作業は任意で選べます。
+
+未ログインの場合は設定の **アプリ → ログインとAI** で **Codexでログイン** を押します。app-serverの
 managed ChatGPT OAuthを開始し、既定ブラウザでログインした後、画面が
-`ChatGPTログイン済み` へ自動更新されます。認証トークンの保存・更新はCodex側が
+`Codexにログイン済み` へ自動更新されます。認証トークンの保存・更新はCodex側が
 担当し、このアプリはトークンを受け取りません。
 Codex設定では、app-serverから取得したプルダウンを使い、会話と作業それぞれに
 モデルと推論の深さを指定できます。Codex既定を選ぶとCodex側の既定値を使い、
 深い推論ほど応答に時間がかかる場合があります。
-
-### CharaDock専用のChatGPT接続
-
-**ChatGPTでサインイン → Continue with ChatGPT** を押し、ブラウザでログインとChatGPTプラン利用許可を完了します。APIキーは不要です。ローカルapp-serverへのResponsesプロバイダー設定とトークン受け渡しはCharaDockが行います。動的クライアント登録、PKCE・state・nonce、署名・issuer・audience・期限・アカウントの検証を行い、OSの暗号化で資格情報を保存します。安全な暗号化が使えない場合は起動中だけ保持します。
-
-更新トークンのローテーションを直列化し、app-serverを次のターン開始前に再起動して同じスレッドを再開します。ログアウトはCharaDock専用接続だけを解除します。既存プロフィールは従来のCodex接続を維持し、新規プロフィールはこの方式を既定にします。
-
-**Liveの接続** はCodexログインを使います。専用接続のトークンはCodex Liveエンドポイントに渡しません。APIキーによる会話とOpenAI文字起こしは廃止しました。
-
-参照: [Sign in with ChatGPT](https://developers.openai.com/siwc/quickstart)、[app-server](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)、[preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 
 ## Remote audio on variable networks
 
@@ -65,7 +57,7 @@ CharaDock Linkの音声は、通常TTSの次の音声を再生中に先読みし
 
 ## Decision assist
 
-設定の **会話と作業 → 判断アシスト → 判断サービス** で **JEV · TypeSafe** と
+設定の **アプリ → 判断アシスト → 判断サービス** で **JEV · TypeSafe** と
 **OpenAI Decisions** を切り替えられます。有効化と各機能の設定は共通です。
 Decisionsは **判断アシスト** 内の専用入力欄からOpenAI APIキーを管理します。保存済みのキーは引き継ぎ、会話と文字起こしには使用しません。キーを変更しても会話・Workはリセットしません。
 JEVは専用のアプリAPIキーを使います。既存プロフィールの既定はJEVです。
@@ -91,6 +83,16 @@ LiveではCodexの音声接続を維持したまま、聞き取り途中の意�
 - `scripts/verify-live-decisions-profile.cjs`: プロフィールのコピーで実Codex Live・Decisionsと本番の文字起こし処理を検証します。音楽の実行先だけを記録用に差し替え、Windowsのプレイヤーは操作しません。`--activate` は通常プロフィールをDecisionsに切り替えて接続・設定保持を確認し、アプリを開いたままにします。
 
 ## Voice and animation
+
+- **Chibi TTS** is the default for new profiles and speaks Japanese on the CPU.
+  Saved voice settings and Live voices are preserved. In the character voice
+  settings, choose Mio or Yamato and adjust speed (0.7–1.4×). Each
+  character remembers its voice and speed. The app bundles both voices and
+  the reading dictionary. A worker generates 24 kHz mono audio offline, and
+  CharaDock Link and the external speakers use the PC-generated audio.
+  A developer can add the experimental Kohaku voice by placing its converted
+  chibi-runtime checkpoint in `tts-models/chibi-tts/kohaku-int4.gguf` under
+  the profile directory and restarting. Keep that model and its credits together.
 
 - **Mic link** continuously measures microphone volume locally and sends only a
   numeric level to the mascot renderer for three-stage lip sync.
@@ -180,8 +182,21 @@ synthesize reference-conditioned speech. A matching zero-shot model and encoder
 must be obtained separately. Reference-conditioned end-to-end synthesis has
 not been validated; the settings UI alone does not establish voice cloning.
 
-### Haru 4Bのローカル音声会話（Windows）
 
-設定 → 音声 → Haru 4BからQ8_0モデル（約6.7 GB）を導入し、「Haruの会話画面を開く」からTalkを開始します。speech.cpp v0.11.0のWindows Vulkan版を使い、モデル・マイク入力・応答音声はPC内で処理します。ヘッドホンを使うとスピーカー音の回り込みを防げます。
+### Windows ローカル音声
 
-選択中のキャラクターの名前と性格を会話の初期設定に使います。「Haruの応答音声」でBeatrice 2を選ぶと、同じキャラクターのBeatriceモデル・声質設定で返答音声を変換します。切り替えるときは会話画面を開き直します。録音から声を作る場合はTalk画面で利用権のある音声を選べます。Haruの会話は専用ウィンドウ内で行い、ウィンドウを閉じるとエンジンを終了します。Chat／Workの履歴、Codex Live、CharaDock Link、キャラクターの口パクとの連携は今後の範囲です。
+「音声合成」で SBV2 の AIVMX モデルを選び、処理方式を AivisSpeech にすると、最初の発話でエンジンと辞書などを取得します。次回以降はインストール済みのエンジンを起動します。AIVMX は AivisSpeech Engine のユーザー用モデルフォルダーにも登録されます。AivisSpeech のエディターを開く必要はありません。
+
+「声とマイク → 認識方法とハンズフリー」の Inworld SAVA は Windows x64 のハンズフリーで発話区間を検出します。初回に必要なモデルを取得します。音声モデル取得用のプロキシは「アプリ設定」で変更できます。
+
+#### 会話の間合い（MaAI VAP・試験版）
+
+Windows x64 の「声とマイク → 認識方法とハンズフリー → 会話の間合い」で「自然な会話」を選ぶと、初回に Silero VAD、MaAI VAP v3 Medium MC（Kyoto 日本語版）、専用の speech.cpp v0.20.1 を取得します。合計約258 MBです。ファイルはプロファイルごとに保存し、音声合成のランタイムとは別に管理します。標準に戻してもファイルは残り、同じ画面で削除できます。
+
+PC ではローカル認識のハンズフリーで Silero が話し始めを検出します。VAP は直近の音声から発話の続きを予測し、途中の認識文や音量と合わせて録音を終える時刻を調整します。SAVA の設定は保持し、標準に戻したときに再び適用します。自動送信のカウントダウンは独立した設定です。
+
+- Link はストリーミング音声認識で PC の予測を利用します。通信が遅れた場合はスマホ側の無音判定を使います。
+- スタックチャンはホスト制御対応のハンズフリーと頭タップで利用できます。RLCD 4.2 と ATOM Echo は録音終了制御対応ファームのハンズフリーで利用できます。旧ファームの端末は今までの終了条件を使います。
+- Live と押し続けて録音する操作は対象外です。言語モデルの推論や音声合成そのものの所要時間には影響しません。
+
+予測は PC の CPU で処理し、VAP 用の外部サービスには送信しません。予測が遅れたとき、ワーカーが起動できないとき、別の端末が予測を使用しているときは各入力経路の通常の判定を使います。

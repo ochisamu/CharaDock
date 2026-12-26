@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-const SHELL_CACHE = "charadock-link-keshin-v25";
+const SHELL_CACHE = "charadock-link-keshin-v26";
 const SHELL_ASSETS = ["/", "/remote.css", "/audio-envelope.js", "/pcm-speech-player.js", "/live-capture-worklet.js", "/realtime-turn-detection.js", "/speech-endpoint.js", "/mcp-app-host.js", "/drawn-pose-runtime.js", "/remote-authored-avatar.js", "/remote-speech-caption.js", "/remote.js", "/livliv.js", "/livliv-avatar-runtime.js", "/livliv-controls.js", "/livliv-controls-ui.js", "/livliv-controls.css", "/mesh-avatar.js", "/mesh-avatar-runtime.js", "/remote-mesh-avatar.js", "/desktop/keshin-avatar-runtime.js", "/vendor/keshin2d/speech.js", "/manifest.webmanifest", "/app-icon.png"];
 
 self.addEventListener("install", (event) => {

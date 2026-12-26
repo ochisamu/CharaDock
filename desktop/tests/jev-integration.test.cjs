@@ -4,10 +4,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8");
-function conversation({ enabled = true, action = "next", ok = true } = {}) {
+function conversation({ enabled = true, action = "next", ok = true, infraredId = null } = {}) {
   const calls = [];
   const context = {
     retainedControlSession: null,
+    stackchanInfrared: { actions: infraredId ? [infraredId] : [] },
+    matchInfrared: async () => infraredId,
+    transmitInfrared: async id => { calls.push(["infrared", id]); return { text: "信号を送ったよ" }; },
     stackchanVoiceMotion: require("../lib/stackchan-voice-motion.cjs").stackchanVoiceMotion,
     process: { platform: "win32" }, preferences: { data: { backend: "openai" } },
     jevEnabled: () => enabled, classifyJevMedia: async text => { calls.push(["classify", text]); return action; },
@@ -23,6 +26,12 @@ function conversation({ enabled = true, action = "next", ok = true } = {}) {
   vm.createContext(context); vm.runInContext(source.slice(start, end), context);
   return { run: context.handleMascotConversation, calls };
 }
+test("registered household commands use a single local receipt before music or model routing", async () => {
+  const {run, calls} = conversation({infraredId:"light"});
+  const answer = await run("電気をつけて", {stackchanVoice:true});
+  assert.equal(answer.text, "信号を送ったよ");
+  assert.deepEqual(calls.map(([type])=>type), ["infrared","history"]);
+});
 test("normal conversation fast path returns actual operation receipt without model call", async () => {
   const { run, calls } = conversation(); const result = await run("次の曲にして");
   assert.equal(result.provider, "local"); assert.match(result.text, /次の曲/);

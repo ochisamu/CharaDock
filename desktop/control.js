@@ -23,6 +23,8 @@
   function renderCodexCompanion(snapshot = state?.codexCompanion || {}) {
     const labels = { idle: "待機中", unknown: "状態未確認", running: "作業中", "needs-input": "入力待ち", completed: "完了", interrupted: "中断", error: "エラー" };
     $("#companionBadge").textContent = snapshot.enabled ? snapshot.stale ? "更新待ち" : labels[snapshot.status] || "状態未確認" : "停止中";
+    $("#companionActivityCard").hidden = !snapshot.enabled && !snapshot.error;
+    $("#companionResultCard").hidden = !snapshot.result && !snapshot.lastResult?.text;
     $("#companionTitle").textContent = snapshot.title || "";
     $("#companionActivity").textContent = snapshot.error || (snapshot.stale ? "更新がありません。現在も動作中かはCodex側で確認してください。" : snapshot.activity || "開始すると自動で作業を見つけます。");
     $("#companionScope").textContent = snapshot.enabled ? `${snapshot.watchingMode === "pinned" ? "会話を固定中" : "自動見守り"} · ${snapshot.watchedCount || 0}件` : "";
@@ -46,6 +48,7 @@
       select.value = snapshot.pinnedKey || "";
     }
     $("#chatInput").disabled = snapshot.enabled === true;
+    $("#chatCompanionSettings").hidden = !snapshot.enabled;
     if (snapshot.enabled) $("#sendButton").disabled = true;
     else if (!chatBusy) $("#sendButton").disabled = false;
   }
@@ -116,6 +119,7 @@
   const speechEnvelope = window.CharaDockAudioEnvelope.createAdaptiveSpeechEnvelope();
   let speechTtsStreamId = "";
   let speechPlaybackToken = 0;
+  let previewButton = null;
   let streamingMessage = null;
   let streamingMessageMode = "";
   let activeStreamMode = "";
@@ -147,13 +151,23 @@
   let chatSelectedMcpServerIds = [];
   let chatSkillPickerIndex = 0;
   let chatSkillTrigger = null;
-  let chatHistoryView = "conversation";
+  let chatHistoryView = "timeline";
+  let viewedWorkspace = "";
+  let viewedHistory = null;
+  let historyEpoch = 0;
+  let historyOwner = "";
+  let draftOwner = "";
+  const composerDrafts = new Map();
   let workHistoryState = { activeWorkRunId: null, runs: [] };
   let activeArtifactPreview = null;
   let activeArtifactPreviewData = null;
   let generatorFile = null;
   let generatorBusy = false;
   let codexAccount = null;
+  let accountChecked = false;
+  let accountCheckError = "";
+  let onboardingLoginPending = false;
+  let onboardingLoginStarting = false;
   let liveAccount = null;
   let loginPollEpoch = 0;
   let codexModels = [];
@@ -170,12 +184,17 @@
     spruce: { impression: "男性寄り", description: "穏やかで肯定的" },
     vale: { impression: "女性寄り", description: "明るく好奇心旺盛" },
   });
-  let onboardingStep = 0;
+  const setupReturnStepKey = "charadock.setupReturnStep";
+  let onboardingStep = Number(sessionStorage.getItem(setupReturnStepKey)) || 0;
   let onboardingWasOpen = false;
+  let onboardingInSettings = false;
   let onboardingFocusReturn = null;
+  let onboardingFinishing = false;
+  let vapPending = false;
+  let vadDownloadPending = false;
+  let vadDownloadError = "";
   let onboardingMissionStarting = false;
-  let onboardingDeliveryTouched = false;
-  const CODEX_WINDOWS_APP_URL = "https://get.microsoft.com/installer/download/9PLM9XGG6VKS?cid=website_cta_psi";
+  const CODEX_WINDOWS_APP_URL = "https://openai.com/codex/";
   const CODEX_CLI_GUIDE_URL = "https://learn.chatgpt.com/docs/codex/cli";
   const CODEX_CLI_INSTALL_COMMAND = "npm install --global @openai/codex";
   let lastDiagnostics = null;
@@ -197,26 +216,36 @@
     { target: "#characterAddDetails", ja: "キャラクターを追加", en: "Add a character", keywords: "import image generator purupuru 画像" },
     { target: "#characterManagement", ja: "キャラクターの初期化・削除", en: "Reset or delete a character", keywords: "delete remove reset 元に戻す" },
     { target: "#voiceInputCard", ja: "マイクと音声認識", en: "Microphone and speech recognition", keywords: "stt sherpa vad realtime 音声入力", popular: true },
+    { target: "#testMic", ja: "マイクの入力テスト", en: "Test microphone input", keywords: "音量 マイクチェック level" },
+    { target: "#voiceRoute", ja: "通常の会話とLiveの切り替え", en: "Standard or Live voice", keywords: "GPT-Live リアルタイム 認識方式" },
+    { target: "#streamingSpeechModelSelect", fallback: "#speechInputProviderSelect", ja: "ストリーミング認識モデル", en: "Streaming recognition model", keywords: "chibi asr ちび 軽量 精度優先 音声認識 reazonspeech accuracy" },
     { target: "#voiceCaptureDetails", fallback: "#speechInputProviderSelect", ja: "マイク感度と自動送信の待ち時間", en: "Microphone sensitivity and auto-send delay", keywords: "vad countdown threshold カウントダウン" },
+    { target: "#maaiVapSettings", ja: "会話の間合い（MaAI VAP）", en: "Conversation timing (MaAI VAP)", keywords: "vap 話し終わり 待ち時間 ハンズフリー 発話 turn taking" },
+    { target: "#sileroVadSettings", ja: "音声区間の検出（Silero VAD）", en: "Speech detection (Silero VAD)", keywords: "vad 発話検出 マイク ハンズフリー モデル ダウンロード microphone hands-free model download" },
     { target: "#speechNoiseDetails", ja: "音声入力のノイズ低減", en: "Microphone noise reduction", keywords: "re-use reuse denoise ノイズオフ" },
     { target: "#modelDownloadProxySettings", ja: "音声モデルのダウンロード用プロキシ", en: "Speech model download proxy", keywords: "network http https socks proxy download silero stackchan 接続 ネットワーク" },
     { target: "#handsFreeAddressSettings", ja: "ハンズフリーの呼びかけ判定", en: "Hands-free address detection", keywords: "vad jev decisions リビング 独り言" },
     { target: "#characterVoiceCard", ja: "キャラクターの声", en: "Character voice", keywords: "tts live realtime speaker voice 読み上げ", popular: true },
-    { target: "#haruSettings", ja: "Haru 4Bでローカル音声会話", en: "Local voice chat with Haru 4B", keywords: "haru speech.cpp duplex local ハル 音声会話 ローカル" },
     { target: "#codexLiveSettings", ja: "Liveのログインと声", en: "Live sign-in and voice", keywords: "codex gpt-live realtime chatgpt sign-in 接続 音声" },
     { target: "#liveAutoStartDetails", ja: "PCでのLive自動開始", en: "Auto-start Live on the PC", keywords: "auto start microphone text tap マイク テキスト タップ" },
     { target: "#beatriceLibraryDetails", ja: "Beatrice 2の本体とモデル", en: "Beatrice 2 runtime and models", keywords: "vst voice conversion 声変換" },
-    { target: "#standardVoiceDetails", ja: "通常TTSと音声モデル", en: "Standard TTS and voice models", keywords: "irodori sbv2 kokoro piper supertonic style bert model 読み上げ" },
-    { target: "#speechCppQualitySettings", fallback: "#ttsProviderSelect", ja: "speech.cppのStep数", en: "speech.cpp inference steps", keywords: "irodori mf model step steps ステップ 音質" },
+    { target: "#voiceStorage", ja: "ダウンロード済みの音声モデル", en: "Downloaded voice models", keywords: "旧モデル 容量 整理 削除 cleanup storage" },
+    { target: "#standardVoiceDetails", ja: "通常TTSと音声モデル", en: "Standard TTS and voice models", keywords: "irodori sbv2 chibi ちび supertonic style bert model 読み上げ" },
+    { target: "#sbv2DeviceSelect", fallback: "#ttsProviderSelect", ja: "AivisSpeech（Style-Bert-VITS2 JP-Extra）", en: "AivisSpeech (Style-Bert-VITS2 JP-Extra)", keywords: "aivmx sbv2 処理方法 読み上げ" },
+    { target: "#speechCppRuntimeSelect", fallback: "#speechCppModelSelect", ja: "Irodori v5 実行エンジン", en: "Irodori v5 runtime", keywords: "irodori-cpu speech.cpp GPU CPU専用" },
+    { target: "#speechCppPddDecoderSelect", fallback: "#speechCppModelSelect", ja: "PDDの音声デコーダー", en: "PDD audio decoder", keywords: "irodori speech.cpp pdd 2step 4step w768 w384 デコーダー 高速" },
+    { target: "#speechCppQualitySettings", fallback: "#ttsProviderSelect", ja: "speech.cppのStep数", en: "speech.cpp inference steps", keywords: "irodori v5 model step steps ステップ 音質" },
     { target: "#pronunciationSettings", ja: "発音辞書", en: "Pronunciation dictionary", keywords: "english pronunciation dictionary 読み方 英単語" },
-    { target: ".backend-grid", ja: "ChatGPT・Codexログイン", en: "ChatGPT and Codex sign-in", keywords: "backend provider login ai connection 接続 api", popular: true },
-    { target: "#codexSettings", ja: "Chatのモデルと推論", en: "Chat model and reasoning", keywords: "app server model effort thinking 推論" },
+    { target: "#chatWorkSignInCard", ja: "Codexログイン", en: "Codex sign-in", keywords: "backend provider login ai connection 接続 api", popular: true },
+    { target: "#codexChatModelInput", ja: "Chatのモデル", en: "Chat model", keywords: "app server model" },
+    { target: "#codexChatReasoningEffortSelect", ja: "Chatの推論の深さ", en: "Chat reasoning effort", keywords: "thinking reasoning effort" },
     { target: "#characterWorkspaceCard", ja: "Workの作業先プロジェクト", en: "Work project folder", keywords: "directory folder project home output 成果物 担当 ホーム", popular: true },
     { target: "#characterContinuation", ja: "作業の続きと起動時の声かけ", en: "Work continuation and startup greeting", keywords: "continuation resume summary 継続 再開 前回 次の一手" },
-    { target: "#codexWorkSettings", ja: "Workのモデルと推論", en: "Work model and reasoning", keywords: "model effort thinking 推論" },
+    { target: "#codexWorkModelInput", ja: "Workのモデル", en: "Work model", keywords: "model" },
+    { target: "#codexWorkReasoningEffortSelect", ja: "Workの推論の深さ", en: "Work reasoning effort", keywords: "thinking reasoning effort" },
     { target: "#codexWorkNetworkAccessToggle", ja: "Workの外部ネットワーク接続", en: "Work network access", keywords: "network api permissions 権限 ネットワーク" },
-    { target: "#jevSettings", ja: "判断サービスとAPIキー", en: "Decision service and API key", keywords: "key decisions jev 判断アシスト", popular: true },
-    { target: "#decisionFeaturesTitle", ja: "判断アシストで使う機能", en: "Decision Assist features", keywords: "music media expression fillers 音楽 メディア 表情 フィラー" },
+    { target: "#decisionConnection", ja: "判断サービスとAPIキー", en: "Decision service and API key", keywords: "key decisions jev 判断アシスト", popular: true },
+    { target: "#decisionFeaturesTitle", fallback: "#jevEnabledToggle", ja: "判断アシストで使う機能", en: "Decision Assist features", keywords: "music media expression fillers 音楽 メディア 表情 フィラー" },
     { target: "#companionSetupCard", ja: "Codex Companion", en: "Codex Companion", keywords: "codex desktop companion コンパニオン" },
     { target: "#remoteAccessCard", ja: "スマートフォンをペアリング", en: "Pair a smartphone", keywords: "remote mobile lan qr smartphone リモート スマホ Link", popular: true },
     { target: "#remoteNetworkDetails", fallback: "#remoteAccessToggle", ja: "LinkのネットワークとTailscale", en: "Link network and Tailscale", keywords: "vpn https port lan wi-fi wifi ポート ネットワーク リモート" },
@@ -233,9 +262,15 @@
     { target: "#faceMotionSettings", ja: "顔が向く範囲", en: "Head movement range", keywords: "motion tracking left right up down 視線 左右 上下" },
     { target: "#motionTextureSettings", ja: "追従・呼吸・髪揺れ", en: "Tracking, breathing, and hair motion", keywords: "motion spring animation hair 揺れ しなり 体 弾み" },
     { target: "#bubbleLayoutSettings", ja: "吹き出しの位置と幅", en: "Speech bubble position and width", keywords: "speech bubble position layout 左 上" },
+    { target: "#computerBrowserControlEnabledToggle", ja: "PC・ブラウザー操作を許可", en: "Allow computer and browser control", keywords: "権限 承認 ブラウザ computer use browser use permissions Chrome", popular: true },
+    { target: "#controlShellEnabledToggle", ja: "コマンドライン操作の許可", en: "Allow command-line control", keywords: "ターミナル powershell shell permissions 権限" },
+    { target: "#controlBrowserHosts", ja: "ブラウザー操作の対象サイト", en: "Sites for browser control", keywords: "サイト ドメイン 許可 chrome browser hosts" },
+    { target: "#controlWindowsApps", ja: "画面操作の対象アプリ", en: "Apps for desktop control", keywords: "許可 アプリ windows desktop" },
+    { target: "#personalTabsToggle", ja: "開いているChromeタブを使う", en: "Use existing Chrome tabs", keywords: "ブラウザ 拡張機能 タブ personal tabs" },
+    { target: "#inworldSavaToggle", ja: "ハンズフリーの発話検出", en: "Hands-free speech detection", keywords: "マイク 音声認識 SAVA vad" },
     { target: "#shortcutSettings", ja: "キーボードショートカット", en: "Keyboard shortcuts", keywords: "keyboard hotkey ctrl key" },
     { target: "#languageSettingsCard", ja: "表示言語と起動設定", en: "Language and startup", keywords: "language english japanese boot 日本語 英語 自動起動" },
-    { target: "#reopenOnboardingButton", ja: "初回セットアップ", en: "Initial setup", keywords: "onboarding wizard reset setup" },
+    { target: "#reopenOnboardingButton", ja: "初回セットアップ", en: "Initial setup", keywords: "チュートリアル ガイド やり直す はじめに tutorial guide onboarding wizard reset setup" },
     { target: "#appUpdateCard", ja: "アプリのアップデート", en: "App updates", keywords: "update release version beta 最新 バージョン チャンネル" },
     { target: ".support-diagnostics-card", ja: "診断とログ", en: "Diagnostics and logs", keywords: "support log zip gpu error サポート" },
     { target: "#licenseDetails", ja: "ライセンス", en: "Licenses", keywords: "license legal privacy terms プライバシー 利用規約" },
@@ -244,6 +279,10 @@
   let settingsSearchActiveIndex = -1;
 
   function setStatus(element, message, error = false) {
+    if (element.id === "chatStatus") {
+      $("#chatRecovery").hidden = true;
+      $("#chatRecovery").onclick = null;
+    }
     element.textContent = String(message || "");
     element.classList.toggle("is-error", Boolean(error));
   }
@@ -284,27 +323,45 @@
     );
   }
 
-  function friendlyConversationErrorMessage(error) {
+  function showConversationError(error) {
     const detail = String(error?.message || error || "")
       .replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, "")
       .replace(/^Error:\s*/i, "")
       .split(/\r?\n/, 1)[0]
       .trim();
+    function offer(message, label, target) {
+      setStatus($("#chatStatus"), message, true);
+      const action = $("#chatRecovery");
+      action.hidden = false;
+      action.textContent = label;
+      action.onclick = () => {
+        if (target === "#chatInput") $("#chatInput").focus();
+        else jumpToSettingsTarget($(target));
+      };
+    }
+    if (/sign[ -]?in|log[ -]?in|unauthorized|authentication|ログイン|認証|\b401\b/i.test(detail) && !/\bMCP\b|Realtime|\bLive\b/i.test(detail)) {
+      return offer(localized("Codexのログイン状態を確認してください。", "Check your Codex sign-in."),
+        localized("ログイン設定", "Sign-in settings"), "#chatWorkSignInCard");
+    }
     if (/ENOENT|No such file or directory|chdir|cwd=|作業先.*(?:ありません|見つかりません)|フォルダー.*(?:ありません|見つかりません)/i.test(detail)) {
-      return localized("作業先フォルダーを開けません。作業先を選び直してください。", "The Work folder is unavailable. Choose it again.");
+      return offer(localized("作業先フォルダーを開けません。作業先を選び直してください。", "The Work folder is unavailable. Choose it again."),
+        localized("作業先を選ぶ", "Choose workspace"), "#chatWorkProjectSelect");
     }
     if (/\bMCP\b/i.test(detail)) {
-      return localized("選択したMCPへ接続できません。MCP設定で接続を確認してください。", "The selected MCP connection is unavailable. Test it in MCP settings.");
+      return offer(localized("選択したMCPへ接続できません。MCP設定で接続を確認してください。", "The selected MCP connection is unavailable. Test it in MCP settings."),
+        localized("MCP設定", "MCP settings"), "#mcpServersCard");
     }
     if (/Realtime|\bLive\b/i.test(detail)) {
-      return localized("Liveの処理を続けられませんでした。接続し直すか、通常のChatを利用してください。", "Live could not continue. Reconnect or use standard Chat.");
+      return offer(localized("Liveの処理を続けられませんでした。接続し直すか、通常のChatを利用してください。", "Live could not continue. Reconnect or use standard Chat."),
+        localized("会話方式を選ぶ", "Voice mode"), "#voiceRoute");
     }
     if (/fetch failed|接続できません|connection|ECONN|network|timed?\s*out|timeout|app-server/i.test(detail)) {
-      return localized("AIへ接続できません。接続を確認して、もう一度試してください。", "Could not connect to the AI. Check the connection and try again.");
+      return offer(localized("AIへ接続できません。接続を確認して、もう一度試してください。", "Could not connect to the AI. Check the connection and try again."),
+        localized("接続を確認", "Check connection"), "#chatWorkSignInCard");
     }
     const technical = /Error invoking|remote method|(?:^|\s)at\s+\S|[A-Z]:\\|\/home\/|AppData|\.cjs:\d|\.js:\d|CreateProcess|stack/i.test(detail);
-    if (detail && !technical && detail.length <= 180) return detail;
-    return localized("処理を完了できませんでした。もう一度試してください。", "The request could not be completed. Please try again.");
+    const message = detail && !technical && detail.length <= 180 ? detail : localized("処理を完了できませんでした。もう一度試してください。", "The request could not be completed. Please try again.");
+    offer(message, localized("入力に戻る", "Review draft"), "#chatInput");
   }
 
   function mcpSettingsBusy() {
@@ -1021,44 +1078,11 @@
     hint.textContent = `${model.description || "日本語音声認識モデル"}。初回ダウンロード約${downloadMb}MB。認識処理と音声データは端末内で完結します。`;
   }
 
-  let haruBusy = false;
-  function syncHaruUi(model = state?.haru || {}) {
-    const voice = $("#haruOutputVoiceSelect");
-    voice.value = state?.haruOutputVoice === "beatrice-v2" ? "beatrice-v2" : "original";
-    const convert = voice.value === "beatrice-v2";
-    const beatrice = state?.beatrice;
-    const setupRequired = convert && !beatrice?.ready;
-    const label = beatrice?.models?.find(model => model.id === beatrice.selectedModelId);
-    const speaker = label?.voices?.find(voice => voice.id === beatrice.selectedVoiceId);
-    const voiceStatus = $("#haruBeatriceStatus");
-    voiceStatus.hidden = !convert;
-    voiceStatus.textContent = setupRequired
-      ? localized("先にBeatrice 2の本体とモデルを設定してください。", "Set up the Beatrice 2 runtime and model first.")
-      : [label?.name, speaker?.name].filter(Boolean).join(" · ") || localized("キャラクターのBeatrice設定を使います。", "Uses this character's Beatrice settings.");
-    $("#haruBeatriceSetup").hidden = !setupRequired;
-    voice.disabled = haruBusy;
-    const progress = $("#haruProgress");
-    progress.hidden = !model.downloading;
-    if (model.progress?.phase === "downloading") {
-      progress.value = Math.min(100, 100 * model.progress.receivedBytes / model.downloadBytes);
-    } else {
-      progress.removeAttribute("value");
-    }
-    $("#haruDownloadButton").hidden = model.supported !== true || Boolean(model.installed);
-    $("#haruOpenButton").hidden = !model.installed;
-    $("#haruRemoveButton").hidden = !model.installed;
-    for (const button of $$("#haruSettings button")) button.disabled = haruBusy || Boolean(model.downloading);
-    $("#haruOpenButton").disabled ||= setupRequired;
-    $("#speechInputProviderSelect").querySelector('[value="haru"]').disabled = !model.installed;
-    setStatus($("#haruStatus"), model.downloading
-      ? localized("Haru 4Bを準備しています…", "Preparing Haru 4B…")
-      : model.installed ? localized("Haru 4B Q8_0を使えます。", "Haru 4B Q8_0 is ready.")
-      : model.supported === false ? localized("自動導入はWindows版で使えます。", "Automatic setup is available on Windows.") : "");
-  }
-
   function syncSpeechEnhancementUi(model = state?.speechEnhancement || {}) {
     const local = ["streaming-local", "sherpa-onnx"].includes($("#speechInputProviderSelect").value);
     const toggle = $("#speechEnhancementToggle");
+    $("#inworldSavaToggle").checked = state?.inworldSavaEnabled === true;
+    $("#inworldSavaToggle").disabled = !local || state?.platform !== "win32" || Boolean(state?.maaiVapEnabled && state?.maaiVap?.installed);
     toggle.checked = state?.speechEnhancementEnabled === true;
     const progress = model.progress;
     const usable = model.installed || model.upgradeAvailable;
@@ -1066,7 +1090,7 @@
     $("#speechEnhancementStatus").textContent = model.downloading
       ? localized("ノイズ低減モデルを準備しています…", "Preparing the noise reduction model…")
       : model.installed ? localized("RE-USEを使えます", "RE-USE is ready")
-      : model.upgradeAvailable ? localized("モデルを再利用してspeech.cpp v0.11.0へ更新できます。", "Update to speech.cpp v0.11.0 using the existing model.")
+      : model.upgradeAvailable ? localized("モデルを再利用してspeech.cpp v0.12.0へ更新できます。", "Update to speech.cpp v0.12.0 using the existing model.")
       : localized("モデルと音声エンジンを追加します（約68MB）", "Add the model and speech engine (about 68 MB)");
     $("#speechEnhancementProgress").hidden = !model.downloading;
     $("#speechEnhancementProgress").value = Math.min(100, 100 * (progress?.receivedBytes || 0) / (progress?.totalBytes || model.downloadBytes || 1));
@@ -1090,11 +1114,15 @@
     const models = Array.isArray(model.models) ? model.models : [];
     const displayLabel = (item) => state?.language === "en" ? (item.labelEn || item.label) : item.label;
     const displayDescription = (item) => state?.language === "en" ? (item.descriptionEn || item.description) : item.description;
+    const modelSize = item => Math.round(item.downloadBytes / 1_000_000) + " MB";
     if (models.length) {
-      select.replaceChildren(...models.map((item) => new Option(
-        `${displayLabel(item)}${item.recommended ? localized("（推奨）", " (recommended)") : ""}${item.experimental ? localized(" · 実験的", " · experimental") : ""}${item.installed ? localized(" · 導入済み", " · installed") : ""}`,
-        item.modelId,
-      )));
+      select.replaceChildren(...models.map(item => {
+        let label = displayLabel(item);
+        if (item.experimental) label += localized(" · 実験的", " · experimental");
+        if (!item.bundled && item.installed) label += localized(" · 導入済み", " · installed");
+        else if (!item.bundled && item.downloadBytes) label += localized(" · 初回約", " · download ~") + modelSize(item);
+        return new Option(label, item.modelId);
+      }));
       select.value = model.modelId || models[0].modelId;
     }
     const selected = models.find((item) => item.modelId === select.value) || model;
@@ -1119,17 +1147,26 @@
         : selected.installed ? `${displayLabel(selected) || localized("ストリーミング音声モデル", "Streaming speech model")} · ${localized("利用できます", "Ready")}`
           : "選択したモデルはまだダウンロードされていません。";
     }
-    download.hidden = Boolean(selected.installed) || selected.supported === false;
+    if (selected.bundled && !selected.installed) {
+      status.textContent = localized("同梱モデルが見つかりません。アプリを再インストールしてください。", "Bundled model missing. Reinstall the app.");
+    }
+    download.hidden = selected.bundled || Boolean(selected.installed) || selected.supported === false;
     download.disabled = Boolean(model.downloading);
-    remove.hidden = !selected.installed;
+    remove.hidden = selected.bundled || !selected.installed;
     remove.disabled = Boolean(model.downloading);
     select.disabled = Boolean(model.downloading);
-    const size = downloadSizeLabel(selected.downloadBytes);
-    download.textContent = `ダウンロード（約${size}）`;
+    if (selected.bundled) {
+      hint.textContent = displayDescription(selected) + localized("。追加ダウンロードは不要です。音声は端末内で処理します。", ". No download required. Audio stays on this device.");
+      return;
+    }
+    const size = modelSize(selected);
+    download.textContent = localized(`ダウンロード（約${size}）`, `Download (about ${size})`);
     const sharedNote = selected.shared
       ? localized(" 従来のsherpa-onnx設定とモデルを共用し、削除も両方へ反映されます。", " It shares the model with the existing sherpa-onnx option; deleting it affects both.")
       : "";
-    hint.textContent = `${displayDescription(selected) || localized("話している途中から認識結果を表示します", "Shows interim results while you speak")}${localized(`。初回ダウンロード約${size}。認識処理と音声データは端末内で完結します。`, `. First download: about ${size}. Recognition and audio stay on this device.`)}${sharedNote}`;
+    const downloadNote = selected.installed ? "" : localized("初回ダウンロード約" + size + "。", "First download about " + size + ". ");
+    hint.textContent = displayDescription(selected) + localized("。", ". ") + downloadNote +
+      localized("音声は端末内で処理します。", "Audio stays on this device.") + sharedNote;
   }
 
   function downloadSizeLabel(bytes) {
@@ -1174,10 +1211,7 @@
       progress.value = 0;
       if (model.supported === false) setStatus(status, "このサンプルの自動導入はWindows版で利用できます。");
       else if (model.installed) setStatus(status, `${model.label || "サンプルモデル"} · 導入済み`);
-      else if (model.upgradeAvailable) setStatus(status, model.provider === "piper-plus"
-        ? localized("旧版が導入されています。Piper Plus v2.0.0へ更新できます。", "An older runtime is installed. Update to Piper Plus v2.0.0.")
-        : model.provider?.startsWith("speech-cpp") ? localized("モデルを再利用してspeech.cppを更新できます。", "Update speech.cpp using the existing model.")
-        : localized("旧V4モデルが導入されています。V4.1へ差分更新できます。", "An older V4 model is installed. You can update it to V4.1."));
+      else if (model.upgradeAvailable) setStatus(status, localized("新しいバージョンを利用できます。", "An update is available."));
       else setStatus(status, "サンプルモデルはまだダウンロードされていません。");
     }
     download.hidden = Boolean(model.installed);
@@ -1185,7 +1219,7 @@
     remove.hidden = !model.installed && !model.upgradeAvailable;
     remove.disabled = Boolean(model.downloading);
     const incrementalSize = downloadSizeLabel(model.incrementalDownloadBytes);
-    const upgradeVersion = model.provider === "piper-plus" ? "v2.0.0" : model.provider?.startsWith("speech-cpp") ? "v0.11.0" : "V4.1";
+    const upgradeVersion = model.version || model.label;
     download.textContent = model.upgradeAvailable
       ? localized(`${upgradeVersion}へ更新（通常約${incrementalSize}）`, `Update to ${upgradeVersion} (usually about ${incrementalSize})`)
       : `ダウンロード（約${size}）`;
@@ -1208,7 +1242,7 @@
     }
     // Older Codex installations may omit newly released models from model/list.
     // Keep the explicit ID selectable without silently changing saved defaults.
-    for (const [id, label] of Object.entries(state?.codexAuthMode === "chatgpt" ? {} : knownModels)) {
+    for (const [id, label] of Object.entries(knownModels)) {
       if ([...select.options].some((option) => option.value === id)) continue;
       const option = new Option(label, id);
       option.title = localized("利用にはCodex側のモデルアクセス権が必要です。", "Requires model access in your Codex account.");
@@ -1222,10 +1256,9 @@
 
   async function refreshCodexModels() {
     const epoch = ++codexModelsRefreshEpoch;
-    const authMode = state.codexAuthMode;
     const loginEpoch = loginPollEpoch;
     const statuses = [$("#chatModelStatus"), $("#workModelStatus")];
-    const isCurrent = () => epoch === codexModelsRefreshEpoch && authMode === state.codexAuthMode && loginEpoch === loginPollEpoch;
+    const isCurrent = () => epoch === codexModelsRefreshEpoch && loginEpoch === loginPollEpoch;
     const render = () => {
       for (const [selector, saved] of [["#codexChatModelInput", state.codexChatModel], ["#codexWorkModelInput", state.codexWorkModel]]) {
         const select = $(selector);
@@ -1485,19 +1518,46 @@
     else setStatus($("#beatriceStatus"), localized("必要な場合だけBeatrice 2でRealtime音声を変換できます。", "Use Beatrice 2 only when you want to convert Realtime audio."));
   }
 
+  function syncLiveBadge() {
+    if (state?.speechInputProvider !== "realtime") {
+      $("#voiceRoutingBadge").textContent = localized("通常", "Standard");
+      return;
+    }
+    const status = realtimePeerConnection?.connectionState === "connected" ? localized("接続中", "Connected")
+      : realtimeStarting || realtimePeerConnection?.connectionState === "connecting" ? localized("接続しています…", "Connecting…")
+      : liveAccount?.signedIn ? localized("待機中", "Idle") : localized("未接続", "Offline");
+    $("#voiceRoutingBadge").textContent = "Live · " + status;
+  }
+
+  function syncCharacterOverview(live, issue) {
+    const character = currentCharacter();
+    $("#overviewName").textContent = character?.name || "";
+    const personality = character?.personality || localized("標準プロフィール", "Default profile");
+    $("#overviewPersonality").textContent = personality;
+    $("#overviewPersonality").title = personality;
+    const appearance = $("#characterAppearanceSelect").selectedOptions[0]?.textContent;
+    $("#overviewAppearance").textContent = appearance || localized("標準の見た目", "Original appearance");
+    const count = state.memories?.length || 0;
+    $("#overviewMemories").textContent = count
+      ? localized(count + "件を確認", count + (count === 1 ? " memory" : " memories"))
+      : localized("まだありません", "No memories yet");
+    $("#overviewVoice").textContent = $("#voiceRoutingTitle").textContent + (live ? ""
+      : !state.ttsEnabled ? localized(" · 読み上げオフ", " · Read aloud off")
+      : issue ? localized(" · 要準備", " · Setup needed") : "");
+  }
+
   function syncVoiceRoutingUi() {
     const live = state.backend === "codex" && state.speechInputProvider === "realtime";
     const standardPanel = $("#standardTtsSettings");
     const providerNames = {
-      system: "Windows標準",
+      system: localized("Windows標準", "Windows system voice"),
       "style-bert-vits2": "Style-Bert-VITS2",
-      "piper-plus": "piper-plus",
       "supertonic-3": "Supertonic 3",
-      kokoro: "Kokoro",
-      "irodori-webgpu": "Irodori TTS", "speech-cpp": "Irodori TTS · speech.cpp",
+      "chibi-tts": "Chibi TTS",
+      "speech-cpp": nativeTtsLabel(),
       "sbv2-jp-extra": "Style-Bert-VITS2 JP-Extra",
     };
-    $("#voiceRoutingBadge").textContent = live ? "LIVE" : localized("通常TTS", "Standard TTS");
+    syncLiveBadge();
     $("#voiceRoutingTitle").textContent = live
       ? `GPT-Live · ${(state.realtimeVoice || "cove").replace(/^./, (value) => value.toUpperCase())}${state.realtimeVoiceConversion === "beatrice-v2" ? " → Beatrice 2" : ""}`
       : `${providerNames[state.ttsProvider] || "通常TTS"}${state.ttsEnabled ? " · 読み上げON" : " · 読み上げOFF"}`;
@@ -1518,17 +1578,63 @@
     const inactiveDetails = live ? standardDetails : liveDetails;
     const route = live ? "live" : "standard";
     const voiceCard = $("#characterVoiceCard");
-    const alternate = $("#alternateVoiceSettingsButton");
-    alternate.dataset.settingsJump = "#" + inactiveDetails.id;
-    alternate.textContent = live ? localized("通常TTSの設定を見る", "View standard TTS") : localized("GPT-Liveを設定", "GPT-Live settings");
+    $("#standardRoute").setAttribute("aria-pressed", String(!live));
+    $("#liveRoute").setAttribute("aria-pressed", String(live));
+    $("#ttsTestButton").hidden = live;
+    $("#ttsToggle").closest("label").hidden = live;
+    $("#voiceChoices").hidden = live;
+    const issue = state.voicePreviewIssue || state.ttsSetupIssue;
+    $("#voicePreparation").hidden = live || !issue;
+    $("#ttsTestButton").disabled = Boolean(issue);
+    $("#continueText").hidden = state.voiceSetupSkipped || !state.ttsEnabled;
+    const model = selectedNativeModel();
+    const sample = state.speechCpp?.[model.sample];
+    const size = sample?.installed ? localized("導入済み", "Installed") : sample?.downloadBytes ? downloadSizeLabel(sample.downloadBytes) : "";
+    const chibiName = state.chibiVoice === "kohaku" ? localized("コハク（試作）", "Kohaku (experimental)")
+      : state.chibiVoice === "yamato" ? "Yamato" : "Mio";
+    $("#chibiVoiceInfo").textContent = "Chibi TTS · " + chibiName + localized(" · 日本語・追加取得なし", " · Japanese, no download");
+    const name = state.ttsProvider === "chibi-tts" ? "Chibi TTS · " + chibiName
+      : state.ttsProvider === "speech-cpp" ? model.label + (state.speechCpp?.runtime === "irodori-cpu" ? " · irodori-cpu" : "") : providerNames[state.ttsProvider];
+    const voiceKey = JSON.stringify([state.characterId, route, state.ttsProvider, state.chibiVoice, state.chibiSpeed, state.speechCppModelVariant, state.speechCppRuntime, state.irodoriMode, state.irodoriVoiceId]);
+    if (voiceCard.dataset.voiceKey !== voiceKey) {
+      if (previewButton) stopSpeechPlayback({ stopDevice: false });
+      setStatus($("#ttsStatus"), "");
+      setStatus($("#firstPreviewStatus"), "");
+      voiceCard.dataset.voiceKey = voiceKey;
+    }
+    const ready = state.speechCpp?.modelReady && state.speechCpp?.referenceReady;
+    const referenceStatus = !state.speechCpp?.modelReady ? size
+      : !state.speechCpp.referenceReady ? localized("参照音声が必要です", "Add a reference recording")
+      : localized("準備完了", "Ready");
+    $("#referenceVoiceInfo").textContent = ["Irodori v5", referenceStatus].filter(Boolean).join(" · ");
+    $("#referenceVoicePreview").disabled = !ready;
+    $("#referenceVoicePreview").title = ready ? "" : referenceStatus;
+    const isReference = state.ttsProvider === "speech-cpp" && state.speechCpp?.referenceRequired !== false;
+    for (const [id, selected] of [["chibiVoiceChoice", state.ttsProvider === "chibi-tts"], ["referenceVoiceChoice", isReference]]) {
+      const needsSetup = id === "referenceVoiceChoice" && !ready;
+      const button = $("#" + id);
+      button.disabled = selected && !needsSetup;
+      button.textContent = needsSetup && !selected ? localized("切り替えて準備", "Switch and set up")
+        : needsSetup ? localized("準備する", "Set up") : selected
+        ? localized("使用中", "In use") : localized("この声を使う", "Use voice");
+    }
+    if (!live) {
+      $("#voiceRoutingTitle").textContent = name;
+      $("#voiceRoutingDescription").textContent = issue?.message || (state.ttsEnabled
+        ? localized("読み上げオン", "Read aloud on") : localized("読み上げオフ · 試聴できます", "Read aloud off · Preview available"));
+    }
+    syncCharacterOverview(live, issue);
     $("#liveVoiceEnableHint").hidden = live;
     $("#standardVoiceEnableHint").hidden = !live;
     if (voiceCard.dataset.route !== route) {
       if (inactiveDetails.nextElementSibling === activeDetails) inactiveDetails.before(activeDetails);
-      activeDetails.open = true;
+      activeDetails.open = false;
+      $("#voiceChoices").open = false;
       inactiveDetails.open = false;
       voiceCard.dataset.route = route;
     }
+    inactiveDetails.hidden = true;
+    activeDetails.hidden = false;
     liveDetails.classList.toggle("is-active", live);
     standardDetails.classList.toggle("is-active", !live);
     standardPanel.disabled = live;
@@ -1566,6 +1672,27 @@
     return secondary ? [primary, secondary].join(" › ") : primary || page;
   }
 
+  // Read labels once, before forms acquire user-entered data or dynamic choices.
+  const settingsFieldLabels = new Map();
+  for (const label of $$("[data-page-panel]:not([data-page-panel='chat']) label")) {
+    const field = label.control;
+    if (!field?.id || field.type === "hidden") continue;
+    const title = label.querySelector("strong")?.textContent.trim()
+      || [...label.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE)
+        .map((node) => node.textContent.trim()).filter(Boolean).join(" ");
+    if (!title) continue;
+    const choices = [...(field.options || [])].flatMap((option) => {
+      const choice = option.textContent.trim();
+      return [choice, i18n.translateText(choice, "en")];
+    });
+    settingsFieldLabels.set("#" + CSS.escape(field.id), { ja: title, en: i18n.translateText(title, "en"), choices: choices.join(" ") });
+  }
+  const searchIndex = settingsSearchItems.map((item) => {
+    const label = settingsFieldLabels.get(item.target);
+    settingsFieldLabels.delete(item.target);
+    return { ...item, label };
+  }).concat([...settingsFieldLabels].map(([target, label]) => ({ target, ...label, field: true })));
+
   function closeSettingsSearch({ clear = false } = {}) {
     const input = $("#settingsSearchInput");
     if (clear) input.value = "";
@@ -1594,8 +1721,12 @@
   function jumpToSettingsTarget(source, fallback) {
     const panel = source.closest("[data-page-panel]");
     if (!panel || !showPage(panel.dataset.pagePanel)) return;
+    if (source.closest("#standardVoiceDetails[hidden], #liveVoiceDetails[hidden]")) source = $("#voiceRoute");
     const hidden = source.closest("[hidden]");
-    const target = hidden ? fallback || hidden.closest(".card") || panel : source;
+    let target = hidden ? fallback || hidden.closest(".card") || panel : source;
+    if (target.matches(":disabled") && target.closest("#standardTtsSettings:disabled")) {
+      target = $("#standardVoiceEnableHint button");
+    }
     if (target.matches("details")) target.open = true;
     for (let details = target.parentElement?.closest("details"); details; details = details.parentElement?.closest("details")) {
       details.open = true;
@@ -1603,7 +1734,7 @@
     const heading = target.matches("details") ? target.querySelector(":scope > summary")
       : target.matches(".card, section, .backend-grid, .character-section-heading") ? target.querySelector("h2, h3, h4, legend")
       : null;
-    const control = heading || target;
+    const control = heading || (target.disabled ? target.closest("label") : null) || target;
     if (control.tabIndex < 0) control.tabIndex = -1;
     control.focus({ preventScroll: true });
     const destination = target.closest(".switch-row") || target;
@@ -1633,16 +1764,18 @@
     const results = $("#settingsSearchResults");
     const input = $("#settingsSearchInput");
     const terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const matching = settingsSearchItems.flatMap((item) => {
+    const matching = searchIndex.flatMap((item) => {
       if (!terms.length && !item.popular) return [];
       const source = $(item.target);
       const panel = source?.closest("[data-page-panel]");
-      if (!panel) return [];
+      if (!panel || (item.field && (panel.contains(source.closest("[hidden]")) || source.matches(":disabled")))) return [];
       const page = settingsPageLabel(panel);
-      const title = [item.ja, item.en].join(" ").normalize("NFKC").toLowerCase();
-      const text = [title, item.keywords, page].join(" ").normalize("NFKC").toLowerCase();
+      const titles = [item.ja, item.en, item.label?.ja, item.label?.en].filter(Boolean)
+        .map((title) => title.normalize("NFKC").toLowerCase());
+      const title = titles.join(" ");
+      const text = [title, item.keywords, item.choices, item.label?.choices, page].join(" ").normalize("NFKC").toLowerCase();
       if (!terms.every((term) => text.includes(term))) return [];
-      const rank = terms.filter((term) => title.includes(term)).length;
+      const rank = (titles.includes(terms.join(" ")) ? 2 : 0) + terms.filter((term) => title.includes(term)).length;
       return [{ ...item, source, page, rank }];
     });
     settingsSearchMatches = matching.sort((first, second) => second.rank - first.rank).slice(0, 8);
@@ -1679,6 +1812,14 @@
   }
 
   function showPage(name) {
+    if (name === "voice-input") {
+      jumpToSettingsTarget($("#recognitionDetails"));
+      return true;
+    }
+    if (name !== "voice") {
+      stopMicTest();
+      $("#micResult").textContent = "";
+    }
     const panel = settingsPanel(name);
     if (!panel) return false;
     const scroller = $(".main-panel");
@@ -1687,7 +1828,6 @@
     const category = group?.dataset.settingsGroup || name;
     if (previous && previous !== name) sessionStorage.setItem("charadock.pageScroll." + previous, String(scroller.scrollTop));
     sessionStorage.setItem("charadock.activePage", name);
-    if (group) sessionStorage.setItem("charadock.groupPage." + category, name);
     $$("[data-settings-group]").forEach((element) => { element.hidden = element !== group; });
     $$(".nav-tab, .settings-subnav button").forEach((button) => {
       const active = button.dataset.page === (button.classList.contains("nav-tab") ? category : name);
@@ -1708,7 +1848,7 @@
     return true;
   }
 
-  function appendMessage(role, text, thinking = false) {
+  function appendMessage(role, text, thinking = false, scroll = true) {
     const article = document.createElement("article");
     article.className = `message is-${role}${thinking ? " is-thinking" : ""}`;
     const avatar = document.createElement("span");
@@ -1723,16 +1863,17 @@
     content.append(label, paragraph);
     article.append(avatar, content);
     $("#chatLog").appendChild(article);
-    $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
+    if (scroll) $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
     return article;
   }
 
   function renderConversationHistory(entries = []) {
     const log = $("#chatLog");
+    log.historyKey = "";
     log.replaceChildren();
     const history = Array.isArray(entries) ? entries : [];
     if (!history.length) {
-      appendMessage("assistant", "こんにちは。今日は何をしようか？");
+      appendMessage("assistant", localized("こんにちは。今日は何をしようか？", "Hi! What would you like to do today?"));
       return;
     }
     for (const entry of history) {
@@ -2148,10 +2289,20 @@
   }
 
   function renderWorkHistory(payload = workHistoryState) {
-    workHistoryState = payload && Array.isArray(payload.runs) ? payload : { activeWorkRunId: null, runs: [] };
+    const runs = viewedHistory?.runs || payload.runs;
+    const combined = chatHistoryView === "timeline";
     const log = $("#chatLog");
+    const key = JSON.stringify([historyOwner, viewedWorkspace, chatHistoryView, state.language, runs,
+      combined && state.conversationHistory, state.companionEnabled, chatBusy, workHistoryState.activeWorkRunId]);
+    if (log.historyKey === key && log.childElementCount) return;
+    log.historyKey = key;
     log.replaceChildren();
-    if (!workHistoryState.runs.length) {
+    if (combined && !runs.length) {
+      renderConversationHistory(state.conversationHistory);
+      log.historyKey = key;
+      return;
+    }
+    if (!runs.length) {
       const empty = document.createElement("article");
       empty.className = "work-history-entry";
       const title = document.createElement("h3");
@@ -2162,7 +2313,17 @@
       log.appendChild(empty);
       return;
     }
-    for (const run of workHistoryState.runs) {
+    const items = runs.map(run => ({run, at: Date.parse(run.startedAt) || 0}));
+    if (combined) {
+      for (const message of state.conversationHistory || []) items.push({message, at: Date.parse(message.createdAt) || 0});
+      items.sort((a,b) => a.at - b.at);
+    }
+    const projectId = viewedWorkspace || state.characterWorkspace?.activeProjectId || "home";
+    for (const {run, message} of items) {
+      if (message) {
+        appendMessage(message.role, message.text, false, false);
+        continue;
+      }
       const item = document.createElement("article");
       item.className = `work-history-entry is-${run.status || "failed"}`;
       const head = document.createElement("header");
@@ -2188,6 +2349,35 @@
         });
         head.appendChild(stop);
       }
+      if (!["running","stopping"].includes(run.status)) {
+        const resume = document.createElement("button");
+        resume.type = "button";
+        resume.className = "button button-quiet work-history-resume";
+        resume.textContent = localized("ここで続ける", "Continue here");
+        resume.disabled = Boolean(chatBusy || state.companionEnabled || workHistoryState.activeWorkRunId);
+        resume.addEventListener("click", async () => {
+          resume.disabled = true;
+          try {
+            state = await api.continueWork(projectId, run.id);
+            closeArtifactPreview();
+            resetHistoryFilter();
+            syncUi();
+            setChatHistoryView("work");
+            const input = $("#chatInput");
+            const note = localized("続きの作業", "Continue work") + " · " + run.request.slice(0, 500)
+              + (run.result ? "\n" + localized("前回の結果", "Previous result") + " · " + run.result.slice(-800) : "");
+            const quote = note.replace(/^/gm, "> ") + "\n";
+            if (!input.value.includes(quote)) {
+              if (quote.length + input.value.length > input.maxLength) {
+                setStatus($("#chatStatus"), localized("下書きが長いため、前回の内容を引用できませんでした。", "Draft too long to quote the previous task."), true);
+              } else input.value = quote + input.value;
+            }
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+          } catch (error) { setStatus($("#chatStatus"), error.message, true); resume.disabled = false; }
+        });
+        head.appendChild(resume);
+      }
       const title = document.createElement("h3");
       title.textContent = String(run.request || "");
       item.append(head, title);
@@ -2197,7 +2387,7 @@
         text.textContent = result;
         item.appendChild(text);
       }
-      appendWorkArtifactActions(item, run.artifacts, run.id);
+      if (!viewedWorkspace) appendWorkArtifactActions(item, run.artifacts, run.id);
       if (Array.isArray(run.activities) && run.activities.length) {
         const details = document.createElement("details");
         const summary = document.createElement("summary");
@@ -2213,14 +2403,17 @@
       }
       log.appendChild(item);
     }
-    log.scrollTop = 0;
+    log.scrollTop = combined ? log.scrollHeight : 0;
   }
 
-  function setChatHistoryView(view) {
-    chatHistoryView = view === "work" ? "work" : "conversation";
+  function setChatHistoryView(view, followSend = false) {
+    if (followSend) resetHistoryFilter();
+    chatHistoryView = view;
+    syncHistoryDestination();
+    $("#timelineTab").setAttribute("aria-selected", String(view === "timeline"));
     $("#conversationHistoryTab").setAttribute("aria-selected", String(chatHistoryView === "conversation"));
     $("#workHistoryTab").setAttribute("aria-selected", String(chatHistoryView === "work"));
-    if (chatHistoryView === "work") renderWorkHistory(workHistoryState);
+    if (chatHistoryView !== "conversation") renderWorkHistory(workHistoryState);
     else renderConversationHistory(state?.conversationHistory || []);
     if (streamingMessage && !streamingMessage.isConnected) {
       streamingMessage = null;
@@ -2248,6 +2441,9 @@
   function syncCharacterSwitchAvailability() {
     const workRunning = Boolean(workHistoryState.activeWorkRunId);
     const interactionBusy = Boolean(chatBusy || workRunning || realtimeStarting);
+    for (const field of $$("#chatWorkProjectSelect, #leaveWorkspace, .work-history-resume")) {
+      field.disabled = interactionBusy || Boolean(state?.companionEnabled) || state?.backend !== "codex";
+    }
     for (const button of $$("#characterGrid .character-card")) {
       button.disabled = interactionBusy;
       button.title = interactionBusy
@@ -3111,22 +3307,29 @@
     const modal = $(".onboarding-window");
     modal.dataset.stepDirection = nextStep < onboardingStep ? "back" : "forward";
     onboardingStep = nextStep;
+    syncFirstVoice();
+    sessionStorage.setItem(setupReturnStepKey, String(onboardingStep));
+    modal.classList.toggle("is-welcome", nextStep === 0);
+    $("#onboardingBackButton").hidden = nextStep === 0;
     $$("[data-onboarding-step]").forEach((panel) => panel.classList.toggle("is-active", Number(panel.dataset.onboardingStep) === onboardingStep));
     $$(".onboarding-progress i").forEach((item, index) => {
-      item.classList.toggle("is-active", index <= onboardingStep);
-      if (index === onboardingStep) item.setAttribute("aria-current", "step");
+      item.classList.toggle("is-active", index < onboardingStep);
+      if (index === onboardingStep - 1) item.setAttribute("aria-current", "step");
       else item.removeAttribute("aria-current");
     });
     $("#onboardingBackButton").disabled = onboardingStep === 0;
-    $("#onboardingStepLabel").textContent = `${onboardingStep + 1} / 3`;
+    $("#onboardingCustomizeButton").textContent = onboardingStep === 0
+      ? localized("キャラクターを選ぶ", "Choose a character") : localized("最初の作業を試す", "Try a first task");
+    $("#onboardingStepLabel").textContent = `${onboardingStep} / 2`;
     $("#onboardingNextButton").textContent = onboardingStep === 2
       ? localized("最初の仕事を始める", "Start the first task")
-      : localized("次へ", "Next");
+      : localized("会話を始める", "Start chatting");
     syncOnboardingStepAvailability();
     requestAnimationFrame(() => {
       const heading = $(`[data-onboarding-step="${onboardingStep}"] h2`);
       heading?.setAttribute("tabindex", "-1");
-      heading?.focus({ preventScroll: true });
+      const focusTarget = onboardingStep === 0 && !$("#onboardingChatForm").hidden ? $("#onboardingMessage") : heading;
+      focusTarget?.focus({ preventScroll: true });
     });
   }
 
@@ -3135,8 +3338,15 @@
     if (!next) return;
     const signedIn = Boolean(state?.codexAvailable && codexAccount?.signedIn);
     const goalReady = Boolean($("#onboardingFirstWorkGoal")?.value.trim());
+    const quickStart = onboardingStep === 0 && !$("#onboardingChatForm").hidden;
+    $("#onboarding").setAttribute("aria-labelledby", quickStart ? "onboardingWelcomeHeading" : "onboardingTitle");
+    if (onboardingStep === 0) next.textContent = quickStart
+      ? localized("Chatを開く", "Open Chat") : localized("会話を始める", "Start chatting");
+    $("#onboardingSkipButton").hidden = signedIn;
+    next.hidden = onboardingStep === 0 && !signedIn;
+    $("#onboardingCustomizeButton").hidden = onboardingStep === 2 || !signedIn;
     next.disabled = onboardingMissionStarting
-      || (onboardingStep === 0 && !signedIn)
+      || !signedIn
       || (onboardingStep === 2 && (!signedIn || !goalReady));
   }
 
@@ -3148,8 +3358,6 @@
     if (!liveAvailable && liveInput.checked) {
       const textInput = $("input[name='onboardingDelivery'][value='text']");
       if (textInput) textInput.checked = true;
-    } else if (liveAvailable && !onboardingDeliveryTouched) {
-      liveInput.checked = true;
     }
     const delivery = $("input[name='onboardingDelivery']:checked")?.value || "text";
     const live = delivery === "live";
@@ -3168,22 +3376,52 @@
     const status = $("#onboardingCodexStatus");
     const button = $("#onboardingLoginButton");
     const detail = $("#onboardingCodexDetail");
-    $("#onboardingInstallChoices").hidden = available;
+    const firstChat = $("#onboardingChatForm");
+    const offerFirstChat = signedIn && canStartFirstChat();
+    const justReady = firstChat.hidden && offerFirstChat;
+    firstChat.hidden = !offerFirstChat;
+    status.hidden = offerFirstChat;
+    $("#onboardingWelcomeDetail").textContent = offerFirstChat
+      ? localized("メッセージを入力するか、下の会話例を選んで送ってみよう。", "Type your own message or choose one below to send it.")
+      : signedIn ? localized("「会話を始める」でChatが開きます。キャラクターや声はあとから選べます。", "Select Start chatting to open Chat. You can choose a character or voice later.")
+      : localized("文字での会話には、このPCのCodexを使います。", "Text chat uses Codex on this PC.");
+    if (justReady && onboardingStep === 0 && !$("#onboarding").hidden &&
+        [document.body, $("#onboardingWelcomeHeading"), button].includes(document.activeElement)) {
+      $("#onboardingMessage").focus({ preventScroll: true });
+    }
+    $("#onboardingInstallChoices").hidden = available || !accountChecked || Boolean(accountCheckError);
+    $("#onboardingOpenConnectionButton").hidden = signedIn || !accountChecked;
+    button.hidden = signedIn || !accountChecked;
+    const character = currentCharacter();
+    if (character) {
+      $("#onboardingPortrait").src = character.thumbnailUrl;
+      $("#onboardingWelcomeHeading").textContent = localized(character.name + "と話してみよう", "Chat with " + character.name);
+    }
     status.classList.toggle("is-ready", signedIn);
     status.classList.toggle("is-warning", !available);
-    if (signedIn) {
-      $("#onboardingAccountState").textContent = localized(
-        `ChatGPTログイン済み${codexAccount.planType ? ` · ${codexAccount.planType}` : ""}`,
-        `Signed in to ChatGPT${codexAccount.planType ? ` · ${codexAccount.planType}` : ""}`,
-      );
-      detail.textContent = localized("Codexを使う準備ができました。", "Codex is ready to use.");
+    if (!accountChecked) {
+      $("#onboardingAccountState").textContent = localized("Codexを確認しています…", "Checking Codex…");
+      detail.textContent = "";
+    } else if (accountCheckError) {
+      $("#onboardingAccountState").textContent = localized("ログイン状態を確認できませんでした", "Could not check sign-in");
+      detail.textContent = accountCheckError;
+      button.textContent = localized("再確認", "Check again");
+      button.disabled = false;
+    } else if (onboardingLoginPending && !signedIn) {
+      $("#onboardingAccountState").textContent = localized("ブラウザーでログインしてください", "Finish signing in in your browser");
+      detail.textContent = localized("ログインが完了すると自動で確認します。", "Sign-in is checked automatically when you finish.");
+      button.textContent = localized("ログインに戻る", "Back to sign-in");
+      button.disabled = false;
+    } else if (signedIn) {
+      $("#onboardingAccountState").textContent = localized("Codexにログイン済み", "Signed in to Codex");
+      detail.textContent = "";
       button.textContent = localized("接続済み", "Connected");
       button.disabled = true;
     } else if (available) {
       $("#onboardingAccountState").textContent = localized("Codexを確認しました", "Codex detected");
-      detail.textContent = localized("続けるにはChatGPTへログインしてください。", "Sign in to ChatGPT to continue.");
-      button.textContent = state.codexAuthMode === "chatgpt" ? "Continue with ChatGPT" : localized("ChatGPTでログイン", "Sign in with ChatGPT");
-      button.disabled = Boolean(codexAccount?.pending);
+      detail.textContent = localized("続けるにはCodexにログインしてください。", "Sign in to Codex to continue.");
+      button.textContent = localized("Codexでログイン", "Sign in with Codex");
+      button.disabled = onboardingLoginStarting || Boolean(codexAccount?.pending);
     } else {
       $("#onboardingAccountState").textContent = localized("Codexが見つかりません", "Codex was not found");
       detail.textContent = localized("下から公式アプリまたはCLIを導入し、再確認してください。", "Install the official app or CLI below, then check again.");
@@ -3192,13 +3430,13 @@
     }
     syncOnboardingDelivery();
     syncOnboardingStepAvailability();
+    syncMissingVoiceNotice();
   }
 
   function syncSupportSummary() {
     if (!state) return;
     const inputNames = {
       realtime: "GPT-Live / Codex Voice",
-      haru: "Haru 4B",
       "streaming-local": localized("ストリーミング音声認識", "Streaming speech recognition"),
       "sherpa-onnx": "sherpa-onnx",
       browser: localized("端末音声認識", "System speech recognition"),
@@ -3206,13 +3444,12 @@
     const ttsNames = {
       system: localized("Windows標準", "Windows system voice"),
       "style-bert-vits2": "Style-Bert-VITS2",
-      "piper-plus": "piper-plus",
       "supertonic-3": "Supertonic 3",
-      kokoro: "Kokoro",
-      "irodori-webgpu": "Irodori TTS", "speech-cpp": "Irodori TTS · speech.cpp",
+      "chibi-tts": "Chibi TTS",
+      "speech-cpp": nativeTtsLabel(),
       "sbv2-jp-extra": "Style-Bert-VITS2 JP-Extra",
     };
-    $("#supportBackendSummary").textContent = `${state.codexAuthMode === "chatgpt" ? "ChatGPT" : "Codex"} · ${codexAccount?.signedIn ? localized("接続済み", "Connected") : localized("未接続", "Disconnected")}`;
+    $("#supportBackendSummary").textContent = `${"Codex"} · ${codexAccount?.signedIn ? localized("接続済み", "Connected") : localized("未接続", "Disconnected")}`;
     $("#supportInputSummary").textContent = inputNames[state.speechInputProvider] || state.speechInputProvider || localized("未選択", "Not selected");
     $("#supportTtsSummary").textContent = state.ttsEnabled ? (ttsNames[state.ttsProvider] || state.ttsProvider) : localized("読み上げOFF", "Read-aloud off");
   }
@@ -3312,8 +3549,235 @@
     }
   }
 
+  // The welcome screen records one short, editable draft. It never auto-sends.
+  let firstRecording = null;
+  let firstMicPreparing = false;
+
+  function firstInputModel() {
+    return state.speechInputProvider === "sherpa-onnx" ? state.sherpaModel : state.streamingSpeechModel;
+  }
+
+  function syncFirstVoice() {
+    const panel = $("#firstVoice");
+    panel.hidden = $("#onboarding").hidden || $("#onboardingChatForm").hidden || onboardingStep !== 0;
+    if (panel.hidden) {
+      stopFirstVoice();
+      return;
+    }
+    const system = Boolean(state.ttsSetupIssue && !$("#useSystemVoice").hidden);
+    const ready = !state.voicePreviewIssue || system;
+    $("#firstPreview").hidden = !ready;
+    $("#firstPreview").dataset.system = String(system);
+    $("#firstUseWindows").hidden = !system;
+    $("#firstUseWindows").disabled = Boolean(firstRecording || $("#useSystemVoice").disabled);
+    $("#firstVoiceLabel").textContent = system ? localized("Windows標準の声 · 追加取得なし", "Windows voice · No download")
+      : !ready ? localized("声の準備が必要です", "Voice setup needed")
+      : $("#voiceRoutingTitle").textContent + (state.ttsEnabled ? "" : localized(" · 読み上げオフ", " · Read aloud off"));
+    const model = firstInputModel();
+    const live = state.speechInputProvider === "realtime";
+    const busy = firstMicPreparing || model?.downloading;
+    const progress = model?.progress;
+    const percent = progress?.totalBytes ? " " + Math.min(100, Math.round(progress.receivedBytes * 100 / progress.totalBytes)) + "%" : "";
+    const mic = $("#firstMic");
+    $("#firstInputRow").hidden = live;
+    $("#firstPreview").disabled = Boolean(firstRecording);
+    $("#onboardingChatForm").inert = Boolean(firstRecording);
+    mic.disabled = busy || firstRecording?.phase === "recognizing";
+    const enable = state.speechInputProvider === "browser";
+    $("#firstMicLabel").textContent = firstRecording?.phase === "recording"
+      ? localized("録音中 · 最長25秒", "Recording · Up to 25 seconds")
+      : firstRecording?.phase === "opening" ? localized("マイクを開いています…", "Opening microphone…")
+      : enable ? localized("マイク入力 · 日本語をPCで認識", "Microphone · Local Japanese recognition")
+      : localized("マイクで入力 · 送信前に確認", "Dictate and check before sending");
+    mic.textContent = busy ? localized("準備中…", "Preparing…") + percent
+      : firstRecording?.phase === "recognizing" ? localized("認識中…", "Transcribing…")
+      : firstRecording ? localized("停止", "Stop")
+      : !model?.installed ? localized("モデル取得", "Download") + (model?.downloadBytes ? " · " + downloadSizeLabel(model.downloadBytes) : "")
+      : enable ? localized("有効にする", "Enable") : localized("録音する", "Record");
+  }
+
+  function releaseFirstRecording(recording) {
+    clearTimeout(recording.timer);
+    recording.stream?.getTracks().forEach(track => track.stop());
+  }
+
+  function stopFirstVoice() {
+    if (previewButton?.id === "firstPreview") stopSpeechPlayback({ stopDevice: false });
+    const recording = firstRecording;
+    firstRecording = null;
+    $("#onboardingChatForm").inert = false;
+    if (!recording) return;
+    if (recording.recorder?.state === "recording") recording.recorder.stop();
+    releaseFirstRecording(recording);
+    $("#firstMicStatus").textContent = "";
+  }
+
+  function firstInputError(error) {
+    if (error?.name === "NotAllowedError") return localized("Windowsの設定でマイクへのアクセスを許可し、もう一度お試しください。", "Allow microphone access in Windows settings, then retry.");
+    if (error?.name === "NotFoundError") return localized("マイクが見つかりません。接続を確認してください。", "No microphone found. Check its connection.");
+    if (error?.name === "NotReadableError") return localized("マイクを開けません。他のアプリで使用中か確認してください。", "Check whether another app is using your microphone.");
+    return localized("音声入力を開始できません。マイクと認識モデルを確認してください。", "Check your microphone and recognition model.");
+  }
+
+  async function toggleFirstMic() {
+    const feedback = $("#firstMicStatus");
+    if (firstRecording) {
+      if (firstRecording.recorder?.state === "recording") firstRecording.recorder.stop();
+      else stopFirstVoice();
+      syncFirstVoice();
+      return;
+    }
+    if (firstMicPreparing || !$("#firstVoice").open || $("#firstVoice").hidden) return;
+    const provider = state.speechInputProvider;
+    if (provider === "realtime") return;
+    const model = firstInputModel();
+    $("#firstMicSettings").hidden = true;
+    setStatus(feedback, "");
+    if (!model?.installed || provider === "browser") {
+      firstMicPreparing = true;
+      syncFirstVoice();
+      try {
+        if (!model?.installed) {
+          if (provider === "sherpa-onnx") await api.downloadSherpaModel(model?.modelId);
+          else await api.downloadStreamingSpeechModel(model?.modelId);
+          state = await api.getState();
+        } else {
+          state = await api.enableLocalInput();
+        }
+        syncUi();
+        setStatus(feedback, state.speechInputProvider === "browser"
+          ? localized("取得しました。「有効にする」で通常の会話にも使えます。", "Downloaded. Enable it to use it for regular conversations.")
+          : localized("「録音する」で話し、終わったら停止してください。", "Select Record, speak, then stop."));
+      } catch {
+        state = await api.getState().catch(() => state);
+        setStatus(feedback, localized("準備できませんでした。接続と空き容量を確認して再試行してください。文字でも続けられます。", "Check your connection and free space, then retry or continue by text."), true);
+        $("#firstMicSettings").hidden = false;
+      } finally {
+        firstMicPreparing = false;
+        syncFirstVoice();
+      }
+      return;
+    }
+    if (previewButton) stopSpeechPlayback({ stopDevice: false });
+    const recording = firstRecording = { phase: "opening" };
+    syncFirstVoice();
+    try {
+      recording.stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      if (recording !== firstRecording) return;
+      const recorder = recording.recorder = new MediaRecorder(recording.stream);
+      const chunks = [];
+      const audio = new Promise((resolve, reject) => {
+        recorder.ondataavailable = event => chunks.push(event.data);
+        recorder.onerror = event => reject(event.error);
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType }));
+        recorder.start();
+      });
+      recording.phase = "recording";
+      recording.timer = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, 25000);
+      syncFirstVoice();
+      const blob = await audio;
+      releaseFirstRecording(recording);
+      if (recording !== firstRecording) return;
+      recording.phase = "recognizing";
+      syncFirstVoice();
+      const text = provider === "sherpa-onnx" ? await transcribeWithSherpaOnnx(blob)
+        : await api.transcribeStreamingSpeech({ ...await decodeRecordedAudio(blob), modelId: model.modelId });
+      if (recording !== firstRecording) return;
+      const input = $("#onboardingMessage");
+      if (!text?.trim()) {
+        setStatus(feedback, localized("聞き取れませんでした。マイクに近づいてもう一度どうぞ。", "No speech detected. Move closer and try again."), true);
+        return;
+      }
+      const combined = [input.value, text.trim()].filter(Boolean).join("\n");
+      if (combined.length > input.maxLength) {
+        setStatus(feedback, localized("文字数の上限です。入力欄を短くして再度お試しください。", "Shorten your message and try again."), true);
+        return;
+      }
+      input.value = combined;
+      $("#onboardingChatForm").inert = false;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+      setStatus(feedback, localized("入力しました。内容を確認して送信してください。", "Check the text before sending."));
+    } catch (error) {
+      if (recording !== firstRecording) return;
+      setStatus(feedback, firstInputError(error), true);
+      $("#firstMicSettings").hidden = false;
+    } finally {
+      releaseFirstRecording(recording);
+      if (recording === firstRecording) {
+        firstRecording = null;
+        syncFirstVoice();
+      }
+    }
+  }
+
+  function syncVap() {
+    const model = state?.maaiVap;
+    $("#maaiVapSettings").hidden = !model?.supported;
+    if (!model?.supported) return;
+    const select = $("#maaiVapSelect");
+    const busy = vapPending || model.downloading;
+    select.disabled = busy;
+    $("#maaiVapRemove").hidden = busy || !model.installed;
+    $("#maaiVapHint").textContent = localized(
+      "言い切ったときは早めに応答し、言いよどみでは続きを待ちます。PC・Link・対応ESP32のローカル音声入力用です。有効時はSAVAより優先します。Live・手動停止は対象外です。",
+      "Respond sooner at the end of a sentence and wait through hesitations. For local hands-free input on PC, Link and compatible ESP32 devices. Takes priority over SAVA. Excludes Live and manual stop.");
+    if (busy) return;
+    select.value = state.maaiVapEnabled && model.installed ? "on" : "off";
+    $("#inworldSavaToggle").disabled = select.value === "on" || !["streaming-local", "sherpa-onnx"].includes($("#speechInputProviderSelect").value);
+    $("#maaiVapStatus").textContent = !model.installed
+      ? localized("初回選択時に約258 MBを取得します（Silero VADを含む）。", "First use downloads about 258 MB including Silero VAD.")
+      : state.maaiVapEnabled ? localized("有効・PCのCPUで処理します。", "Enabled · runs on your PC’s CPU.")
+        : localized("取得済み・標準の判定を使用中", "Installed · standard timing active");
+  }
+
+  function syncMissingVoiceNotice() {
+    if (!state) return;
+    syncVap();
+    const installed = state.sileroVad?.installed === true;
+    const vadStatus = installed ? localized("取得済み", "Installed") : vadDownloadPending
+      ? localized("取得中…", "Downloading…") : vadDownloadError || localized("未取得", "Not installed");
+    $("#sileroVadStatus").textContent = vadStatus;
+    $("#guideVadStatus").textContent = vadDownloadPending || vadDownloadError ? vadStatus : "";
+    $("#settingsDownloadVad").hidden = installed;
+    $("#settingsDownloadVad").disabled = vadDownloadPending;
+    $("#onboardingDownloadVad").disabled = vadDownloadPending;
+    const notice = $("#missingVoiceSetup");
+    const inGuide = !$("#onboarding").hidden;
+    const slot = $(inGuide ? "#onboardingVoiceSetupSlot" : "#chatVoiceSetupSlot");
+    if (notice.parentElement !== slot) slot.append(notice);
+    const usesLive = realtimeStarting || realtimePeerConnection
+      || (state?.backend === "codex" && state.speechInputProvider === "realtime" && state.realtimeAutoStartOnText !== false);
+    const issue = state?.ttsSetupIssue;
+    const offerVad = inGuide && (state.sileroVad?.usedByPc || state.sileroVad?.usedByDevice) && !installed;
+    notice.hidden = state.voiceSetupSkipped === true || (!issue && !offerVad) || Boolean(usesLive) || (inGuide && !codexAccount?.signedIn);
+    $("#voiceSetupVadActions").hidden = !offerVad;
+    $("#guidePcVadHint").hidden = !state.sileroVad?.usedByPc;
+    $("#guideDeviceVadHint").hidden = !state.sileroVad?.usedByDevice;
+    $("#voiceSetupTtsActions").hidden = !issue;
+    $("#missingVoiceReason").hidden = !issue;
+    $("#missingVoiceReason").textContent = issue?.message || "";
+    const language = (state.speechLanguage || "ja-JP").split("-")[0].toLowerCase();
+    const hasVoice = window.speechSynthesis?.getVoices().some((voice) =>
+      voice.localService && voice.lang.toLowerCase().split(/[-_]/)[0] === language);
+    $("#useSystemVoice").hidden = !issue?.systemVoiceAvailable || !hasVoice;
+    const quickVoice = inGuide && !$("#useSystemVoice").hidden && !$("#onboardingChatForm").hidden;
+    $("#voiceSetupTtsActions").classList.toggle("has-quick-voice", quickVoice);
+    if (quickVoice) $("#missingVoiceReason").hidden = true;
+    $("#openMissingVoiceSetting").textContent = quickVoice
+      ? localized("キャラ専用の声を設定", "Set up a character voice") : localized("声を準備する", "Set up voice");
+    $("#skipVoiceSetup").textContent = inGuide
+      ? localized("あとで", "Later") : localized("音声の準備をスキップ", "Skip voice setup");
+    syncFirstVoice();
+  }
+
   function syncOnboarding() {
-    const open = !state.onboardingComplete;
+    if (state.onboardingComplete) {
+      onboardingInSettings = false;
+      sessionStorage.removeItem(setupReturnStepKey);
+    }
+    const open = !state.onboardingComplete && !onboardingInSettings;
+    $("#resumeOnboardingButton").hidden = !onboardingInSettings;
     const opening = open && !onboardingWasOpen;
     const onboarding = $("#onboarding");
     if (opening) onboardingFocusReturn = document.activeElement;
@@ -3321,16 +3785,65 @@
     $(".app-shell").inert = open;
     if (!open && onboardingWasOpen && onboardingFocusReturn?.focus) onboardingFocusReturn.focus({ preventScroll: true });
     onboardingWasOpen = open;
-    renderOnboardingCharacters();
-    syncOnboardingReadiness();
+    if (open) {
+      renderOnboardingCharacters();
+      syncOnboardingReadiness();
+    } else syncMissingVoiceNotice();
     syncSupportSummary();
     if (opening) setOnboardingStep(onboardingStep);
   }
 
-  async function finishOnboarding() {
-    state = await api.completeOnboarding(true);
+  function canStartFirstChat(draft = "") {
+    return state?.interactionMode === "chat" && !(state.speechInputProvider === "realtime" && state.realtimeAutoStartOnText !== false)
+      && !chatBusy && !localChatSendPending && !realtimeStarting && !realtimePeerConnection
+      && !selectedControlWindow && !chatAttachments.length && !chatSelectedSkillIds.length && !chatSelectedMcpServerIds.length
+      && !$("#chatInput").disabled && $("#chatInput").value === draft;
+  }
+
+  async function finishOnboarding(page = "chat", message = "") {
+    if (onboardingFinishing || $("#onboarding").hidden) return;
+    const input = $("#chatInput");
+    if (message) {
+      if (!codexAccount?.signedIn || !canStartFirstChat()) {
+        syncOnboardingReadiness();
+        $("#onboardingError").textContent = localized("Chatの状態が変わりました。「会話を始める」から続きを開いてください。", "Chat has changed. Select Start chatting to continue.");
+        return;
+      }
+      input.value = message;
+    }
+    onboardingFinishing = true;
+    $("#onboarding").inert = true;
+    try {
+      state = await api.completeOnboarding(true);
+    } catch (error) {
+      if (message && input.value === message) input.value = "";
+      $("#onboardingError").textContent = error.message;
+      return;
+    } finally {
+      onboardingFinishing = false;
+      $("#onboarding").inert = false;
+    }
+    $("#onboardingError").textContent = "";
     syncUi();
+    if (page === "connection") {
+      jumpToSettingsTarget($("#chatWorkSignInCard"));
+      return;
+    }
     showPage("chat");
+    setChatHistoryView("conversation");
+    const welcomeDraft = $("#onboardingMessage").value;
+    if (message) {
+      if (canStartFirstChat(message)) input.form.requestSubmit();
+      else setStatus($("#chatStatus"), localized("Chatの状態が変わりました。入力欄を確認して送信してください。", "Chat has changed. Review the composer before sending."), true);
+    } else if (!input.value && welcomeDraft) {
+      input.value = welcomeDraft;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (!welcomeDraft || message || input.value === welcomeDraft) {
+      $("#onboardingChatForm").reset();
+      $("#onboardingSendButton").disabled = true;
+      $("#onboardingChatForm [role='group']").hidden = false;
+    }
     requestAnimationFrame(() => $("#chatInput")?.focus({ preventScroll: true }));
   }
 
@@ -3363,22 +3876,6 @@
     $("#generateCharacterButton").disabled = !available || !generatorFile || !$("#avatarRightsConfirm").checked || generatorBusy;
   }
 
-  function syncPiperPlusUi(info = state?.piperPlus || {}) {
-    $("#piperPlusExecutableName").textContent = info.runtimeName || "未選択";
-    $("#piperPlusModelName").textContent = info.modelName || "未選択";
-    $("#piperPlusReferenceName").textContent = info.referenceName || "未選択";
-    $("#piperPlusEncoderName").textContent = info.encoderName || "未選択";
-    $("#piperPlusReferenceEnabledInput").checked = info.referenceEnabled === true;
-    $("#piperPlusReferenceSettings").hidden = info.referenceEnabled !== true;
-    $("#piperPlusReferenceClearButton").disabled = !info.referenceName;
-    const status = $("#piperPlusStatus");
-    if (!info.runtimeReady) setStatus(status, "piper-plusの実行ファイルを選択してください。");
-    else if (!info.modelReady) setStatus(status, "音声モデルは未導入です。後から選択できます。");
-    else if (!info.configReady) setStatus(status, "モデルの設定JSONが同じフォルダーに見つかりません。", true);
-    else if (info.referenceIssue) setStatus(status, info.referenceIssue, true);
-    else setStatus(status, info.referenceEnabled ? "参照音声を使う準備ができています。" : "ローカル音声合成の準備ができています。");
-    syncTtsSampleModelUi("piperPlus", info.sampleModel);
-  }
 
   function syncSupertonicUi(info = state?.supertonic || {}) {
     $("#supertonicModelName").textContent = info.directoryName || "未選択";
@@ -3389,74 +3886,45 @@
     syncTtsSampleModelUi("supertonic", info.sampleModel);
   }
 
-  function syncKokoroUi(info = state?.kokoro || {}) {
-    const status = $("#kokoroStatus");
-    if (!info.ready) setStatus(status, "Kokoroの日本語モデルは未導入です。");
-    else if ($("#kokoroDeviceSelect").value === "webgpu" && info.webgpuAvailable === false) {
-      setStatus(status, "このPCではWebGPUを利用できません。自動またはCPUを選んでください。", true);
-    } else if (info.webgpuAvailable === true && $("#kokoroDeviceSelect").value !== "wasm") {
-      setStatus(status, "KokoroをWebGPUで利用できます。初回生成時にモデルをGPUへ読み込みます。");
-    } else if ($("#kokoroDeviceSelect").value === "auto") {
-      setStatus(status, "Kokoroを利用できます。WebGPUが使えない場合はCPUへ自動で切り替わります。");
-    } else setStatus(status, "KokoroをCPUで利用できます。");
-    syncTtsSampleModelUi("kokoro", info.sampleModel);
-  }
 
-  function selectedSpeechCppProvider() { return $("#speechCppModelSelect").value === "small" ? "speech-cpp-small" : "speech-cpp"; }
+  const nativeModels = {
+    "v5-pdd4": { provider: "speech-cpp-v5-pdd4", sample: "v5Pdd4SampleModel", pdd: true, initial: 4, label: "v5 Small PDD 4step" },
+    "v5-pdd2": { provider: "speech-cpp-v5-pdd2", sample: "v5Pdd2SampleModel", pdd: true, initial: 2, label: "v5 Small PDD 2step" },
+    v5: { provider: "speech-cpp-v5", sample: "v5SampleModel", steps: "speechCppV5Steps", initial: 40, label: "v5 Small" },
+  };
+  const nativeSampleKeys = Object.fromEntries(Object.values(nativeModels).map(model => [model.provider, model.sample]));
+  function nativeTtsLabel() {
+    return state?.speechCpp?.runtime === "irodori-cpu" ? "Irodori TTS · irodori-cpu" : "Irodori TTS · speech.cpp";
+  }
+  function selectedNativeModel() { return nativeModels[$("#speechCppModelSelect").value] || nativeModels["v5-pdd2"]; }
+  function selectedSpeechCppProvider() { return selectedNativeModel().provider; }
 
   function syncIrodoriUi(info = state?.irodori || {}) {
-    const native = $("#ttsProviderSelect").value === "speech-cpp";
-    if (native) info = { ...info, ...state.speechCpp, webgpuAvailable: null, modelOutdated: false };
-    $("#speechCppSettings").hidden = !native;
-    $("#irodoriVersionSelect").parentElement.hidden = native;
-    $("#irodoriPrecisionSelect").parentElement.hidden = native;
-    $("#irodoriV4Title").parentElement.hidden = native;
-    $("#irodoriV4GenerationProfile").hidden = native;
-    $("#irodoriModelButton").closest("details").hidden = native;
-    const nativeSmall = $("#speechCppModelSelect").value === "small";
-    syncTtsSampleModelUi("speechCpp", state.speechCpp?.[nativeSmall ? "smallSampleModel" : "mfSampleModel"] || state.speechCpp?.sampleModel);
-    $("#speechCppStepsHint").textContent = nativeSmall
-      ? localized("Smallの初期値は16。増やすと生成に時間がかかります。モデルごとに保存します。", "Small defaults to 16 steps. More steps take longer. Saved separately for each model.")
-      : localized("MFの初期値は6。少ないStep数では余計な発話や音の乱れが出る場合があります。モデルごとに保存します。", "MF defaults to 6 steps. Low step counts can produce extra speech or unstable audio. Saved separately for each model.");
-    const version = native ? (nativeSmall ? "v4-small" : "v4-mf") : ["500m-v3", "v4-anime", "v4-mf"].includes($("#irodoriVersionSelect").value) ? $("#irodoriVersionSelect").value : "v4-small";
-    const legacy = version === "500m-v3";
-    const anime = version === "v4-anime";
-    const mf = version === "v4-mf";
-    if (anime) $("#irodoriPrecisionSelect").value = "int4";
-    if (mf && !native) $("#irodoriPrecisionSelect").value = "fp16";
-    $("#irodoriPrecisionSelect").disabled = anime || mf;
-    $("#irodoriPrecisionSelect option[value=int4]").textContent = anime
-      ? localized("INT4（軽量・約854MB）", "INT4 (lightweight, about 854 MB)")
-      : localized("INT4（軽量・約853MB）", "INT4 (lightweight, about 853 MB)");
-    $("#irodoriV4Title").textContent = mf ? localized("Irodori TTS v4.1 Small MF · 実験用・4ステップ", "Irodori TTS v4.1 Small MF · Experimental, 4 steps") : `Irodori TTS v4.1 ${anime ? "Anime" : "Small"} · WebGPU`;
-    $("#irodoriV4GenerationProfile strong").textContent = mf ? localized("実験用の高速生成", "Experimental fast generation") : localized("安定性優先の生成設定", "Stability-first generation settings");
-    $("#irodoriV4GenerationProfile small").textContent = mf
-      ? localized("MF専用モデルを4ステップで生成します。読み間違いや音質の乱れが出る場合があります。", "Uses the dedicated MF model with 4 steps. Pronunciation or audio quality may be unstable.")
-      : localized("FP16とINT4は、末尾の余分な発話を抑えるため検証済みの設定で生成します。", "FP16 and INT4 use validated settings to reduce extra trailing speech.");
-    $("#irodoriV4GenerationProfile b").textContent = mf ? localized("Linear・4ステップ固定", "Linear · Fixed 4 steps") : localized("Linear・16ステップ以上・逐次処理", "Linear · At least 16 steps · Sequential");
-    const precision = native ? "fp16" : $("#irodoriPrecisionSelect").value === "int4" ? "int4" : "fp16";
-    const quantized = !legacy && precision === "int4";
-    const generationMode = $("#irodoriSamplingModeSelect");
-    const generationSteps = $("#irodoriStepsInput");
-    generationMode.value = state.irodoriSamplingMode || "sway";
-    generationSteps.value = Number(state.irodoriSteps) || 8;
-    $("#irodoriCfgExecutionSelect").value = "sequential";
-    $("#irodoriGenerationHint").textContent = localized(
-      "500M-v3ではSwayによる高速生成を選べます。音質が合わない場合はステップ数を増やすかLinearへ戻してください。",
-      "500M-v3 can use accelerated Sway generation. Increase the steps or switch to Linear if quality is unstable.",
-    );
-    $("#irodoriV4Panel").hidden = legacy;
-    $("#irodoriV3Panel").hidden = !legacy;
-    $("#irodoriManualModelLabel").textContent = mf ? "V4.1 Small MF FP16モデル" : legacy ? "500M-v3 FP16モデル" : `V4.1 ${anime ? "Anime" : "Small"} ${quantized ? "INT4" : "FP16"}モデル`;
-    $("#irodoriManualModelHint").textContent = mf
-      ? localized("MF専用の変換済みモデルを選択してください（FP16・4ステップ固定）。実験用のため、読み間違いや音質の乱れが出る場合があります。モデルの自動ダウンロードには未対応です。", "Choose a converted MF model (FP16, fixed 4 steps). Experimental: pronunciation or audio quality may be unstable. Automatic model download is not available yet.")
-      : legacy
-      ? "irodori-tts-webgpuのルート、onnx_fp16フォルダー、または同じ配置の変換済み500M-v3モデルを選択できます。"
-      : "irodori-tts-webgpuのルート、v4-small-unifiedフォルダー、または同じ配置の変換済みV4モデルを選択できます。";
-    $("#irodoriReferenceHint").textContent = legacy
-      ? "音声ファイルを48kHz WAVへ変換してアプリ内へコピーします。500M-v3では最大60秒まで利用できます。"
-      : "音声ファイルを48kHz WAVへ変換してアプリ内へコピーします。v4では最大120秒まで利用できます。";
-    $("#irodoriModelName").textContent = info.directoryName || "未選択";
+    // Keep hidden reference controls in sync when switching between characters.
+    info = { ...info, ...state.speechCpp };
+    const nativeModel = selectedNativeModel();
+    const pdd = Boolean(nativeModel.pdd);
+    $("#speechCppQualitySettings").hidden = pdd;
+    $("#speechCppPddSettings").hidden = !pdd;
+    $("#speechCppDecoderLabel").textContent = localized("音声デコーダー", "Audio decoder");
+    const decoder = $("#speechCppPddDecoderSelect");
+    decoder.options[0].textContent = localized("バランス（W768）", "Balanced (W768)");
+    decoder.options[1].textContent = localized("速度優先（W384）", "Fast (W384)");
+    decoder.options[2].textContent = localized("オリジナル", "Original");
+    $("#speechCppPddHint").textContent = nativeModel.initial === 2
+      ? localized("2ステップ固定。短い返答向けです。長文で発音が崩れる場合は4stepを選んでください。", "Fixed at 2 steps for short replies. For longer passages, choose 4step.")
+      : localized("4ステップ固定。会話や長文におすすめです。速度を優先する場合はW384を選んでください。", "Fixed at 4 steps for conversations and longer text. Choose W384 for speed.");
+    const runtime = $("#speechCppRuntimeSelect");
+    $("#speechCppRuntimeRow").hidden = !state.speechCpp?.cpuAvailable;
+    $("#speechCppRuntimeLabel").textContent = localized("実行エンジン", "Runtime");
+    runtime.options[0].textContent = localized("自動（推奨）", "Automatic (recommended)");
+    runtime.options[1].textContent = localized("speech.cpp（GPU優先）", "speech.cpp (prefer GPU)");
+    runtime.options[2].textContent = localized("irodori-cpu（CPU専用）", "irodori-cpu (CPU only)");
+    $("#speechCppHeading").textContent = "Irodori TTS v5";
+    $("#speechCppRuntimeHint").textContent = localized("現在の実行エンジン", "Active runtime") + " · " + state.speechCpp.runtime;
+    syncTtsSampleModelUi("speechCpp", state.speechCpp?.[nativeModel.sample]);
+    $("#speechCppStepsHint").textContent = localized("v5 Small の標準は40ステップです。", "v5 Small defaults to 40 steps.");
+    $("#irodoriReferenceHint").textContent = localized("使用許可のある音声を選んでください。最大120秒。", "Choose a recording you may use, up to 120 seconds.");
     const select = $("#irodoriVoiceSelect");
     const voices = Array.isArray(info.voices) ? info.voices : [];
     select.replaceChildren();
@@ -3468,26 +3936,12 @@
     $("#irodoriVoiceRenameButton").disabled = !selectedVoice || selectedVoice.builtIn;
     $("#irodoriVoiceRemoveButton").disabled = !selectedVoice || selectedVoice.builtIn;
     const status = $("#irodoriStatus");
-    if (info.webgpuAvailable === false) setStatus(status, "WebGPUを利用できません。GPUドライバーを確認してください。", true);
-    else if (!info.modelReady) setStatus(status, `${legacy ? "Irodori TTS 500M-v3 FP16" : `Irodori TTS v4.1 Small ${quantized ? "INT4" : "FP16"}`}モデルを導入または選択してください。`);
-    else if (!legacy && info.modelOutdated) setStatus(status, localized("旧V4モデルを使用中です。末尾発話を改善したV4.1へ更新してください。", "An older V4 model is in use. Update to V4.1 for the trailing-speech fix."));
+    if (!info.modelReady) setStatus(status, localized(`上の「ダウンロード」から${nativeModel.label}を導入してください。`, `Download ${nativeModel.label} above.`));
     else if (info.referenceRequired && !info.referenceReady) setStatus(status, "本人の許可がある参照音声を追加してください。");
-    else if (native) setStatus(status, localized(`${nativeSmall ? "Small" : "Small MF"}モデルの準備ができています。初回はエンジンを起動します。`, `The ${nativeSmall ? "Small" : "Small MF"} model is ready. The engine starts on first use.`));
-    else if (mf) setStatus(status, localized("MFを4ステップで使用します。実験用のため、読み間違いや音質の乱れが出る場合があります。", "MF uses 4 steps. Experimental: pronunciation or audio quality may be unstable."));
-    else if (info.webgpuAvailable === true) setStatus(status, `${legacy ? "Irodori TTS 500M-v3" : "Irodori TTS v4.1 Small"}のWebGPU音声合成を利用できます。`);
-    else setStatus(status, `${legacy ? "500M-v3" : "V4"}モデルと音声設定を確認しました。初回生成時にWebGPUを確認します。`);
-    $("#irodoriReferenceSettings").hidden = !legacy && $("#irodoriModeSelect").value === "design";
+    else setStatus(status, localized(`${nativeModel.label}モデルの準備ができています。初回はエンジンを起動します。`, `The ${nativeModel.label} model is ready. The engine starts on first use.`));
+    $("#irodoriReferenceSettings").hidden = $("#irodoriModeSelect").value === "design";
     $("#irodoriEmotionStrengthSettings").classList.toggle("is-disabled", !$("#irodoriAutoEmotionToggle").checked);
     $("#irodoriEmotionStrengthSelect").disabled = !$("#irodoriAutoEmotionToggle").checked;
-    const selectedV4Model = anime ? info.animeSampleModel : quantized ? info.int4SampleModel : info.fp16SampleModel;
-    syncTtsSampleModelUi("irodori", selectedV4Model || info.sampleModel);
-    $("#irodoriModelDownloadButton").closest(".local-model-download").hidden = native || mf;
-    $("#irodoriModelDownloadHint").textContent = anime
-      ? localized("アニメ調の声で学習した約854MBのINT4モデル。声の説明・感情指定の効き方はSmallと異なる場合があります。", "An approximately 854 MB INT4 model trained on anime-style speech. Voice descriptions and emotion controls may behave differently from Small.")
-      : quantized
-      ? "約853MBのWebGPU向けW4A16モデルを初回だけ取得し、SHA-256を検証して端末へ保存します。"
-      : "約1.7GBのFP16モデルを初回だけ取得し、SHA-256を検証して端末へ保存します。";
-    syncTtsSampleModelUi("irodoriV3", info.v3SampleModel);
   }
 
   function syncSbv2Ui(info = state?.sbv2 || {}) {
@@ -3512,13 +3966,21 @@
     styleSelect.disabled = !model;
     const progress = info.runtimeProgress;
     const progressElement = $("#sbv2Progress");
-    if (progress && ["dictionary", "deberta"].includes(progress.phase) && Number(progress.total) > 0) {
+    if (progress && ["dictionary", "deberta", "aivis-download"].includes(progress.phase) && Number(progress.total) > 0) {
       progressElement.hidden = false;
       progressElement.value = Math.min(100, Math.round((Number(progress.loaded) / Number(progress.total)) * 100));
     } else progressElement.hidden = true;
     const status = $("#sbv2Status");
     if (!model) setStatus(status, localized("JP-ExtraのAIVMXモデルを追加してください。", "Add a JP-Extra AIVMX model."));
     else if (!model.ready) setStatus(status, localized("保存したモデルファイルが見つかりません。再度追加してください。", "The saved model file is missing. Add it again."), true);
+    else if (info.device === "aivis") {
+      const messages = {
+        "aivis-download": localized("AivisSpeechをダウンロードしています…", "Downloading AivisSpeech…"),
+        "aivis-start": localized("AivisSpeechを起動しています。初回は辞書などの取得に時間がかかります。", "Starting AivisSpeech. The first launch also downloads language resources."),
+        "aivis-ready": localized("AivisSpeechを利用できます。", "AivisSpeech is ready."),
+      };
+      setStatus(status, messages[progress?.phase] || localized("初回の発話時にAivisSpeechを準備します。", "AivisSpeech will be prepared on first use."));
+    }
     else if (progress?.phase === "dictionary") setStatus(status, localized("日本語辞書を初回ダウンロードしています…", "Downloading the Japanese dictionary for first use…"));
     else if (progress?.phase === "deberta") setStatus(status, localized("日本語DeBERTaを初回ダウンロードしています…", "Downloading Japanese DeBERTa for first use…"));
     else if (progress?.phase === "loading") setStatus(status, `${progress.device === "webgpu" ? "WebGPU" : "CPU"}${localized("へモデルを読み込んでいます…", " is loading the model…")}`);
@@ -3534,6 +3996,77 @@
     if (payload.message) $("#generatorStatus").textContent = payload.message;
   }
 
+  // Drafts only live in this window. Window tokens expire and must never follow a draft.
+  function switchComposerDraft(next) {
+    if (next === draftOwner) return;
+    if (!draftOwner) { draftOwner = next; return; }
+    const input = $("#chatInput");
+    if (pendingChatFollowUp) {
+      restoreChatFollowUp(pendingChatFollowUp);
+      pendingChatFollowUp = null;
+    }
+    if (input.value || chatAttachments.length || chatSelectedSkillIds.length || chatSelectedMcpServerIds.length) {
+      composerDrafts.set(draftOwner, {
+        text: input.value, attachments: chatAttachments, skills: chatSelectedSkillIds, servers: chatSelectedMcpServerIds,
+      });
+    }
+    const saved = composerDrafts.get(next);
+    composerDrafts.delete(next);
+    draftOwner = next;
+    setStatus($("#chatStatus"), "");
+    input.value = saved?.text || "";
+    chatAttachments = saved?.attachments || [];
+    chatSelectedSkillIds = saved?.skills || [];
+    chatSelectedMcpServerIds = saved?.servers || [];
+    setControlWindow(null);
+    closeChatAddPopover();
+    renderChatAttachments();
+    renderChatSelectedSkills();
+  }
+
+  function syncHistoryDestination() {
+    const filter = $("#historyWorkspace");
+    const notice = $("#historyNotice");
+    const projects = state.characterWorkspace?.projects || [];
+    filter.hidden = chatHistoryView === "conversation" || projects.length < 2;
+    notice.hidden = filter.hidden || !viewedWorkspace;
+    if (notice.hidden) return;
+    const source = projects.find(project => project.id === viewedWorkspace)?.name;
+    const destination = state.interactionMode === "work"
+      ? state.characterWorkspace.activeProjectName : localized("会話", "Chat");
+    $("#historyNotice span").textContent = localized(
+      "表示中の履歴　" + source + "　／　送信先　" + destination,
+      "Viewing " + source + " · Sending to " + destination);
+  }
+
+  function resetHistoryFilter() {
+    historyEpoch++;
+    viewedWorkspace = "";
+    viewedHistory = null;
+    $("#historyWorkspace").value = "";
+  }
+
+  function renderContextPicker() {
+    const messages = state.conversationHistory || [];
+    const picker = $("#contextPicker");
+    picker.hidden = !messages.length || state.interactionMode !== "work" || state.companionEnabled;
+    const list = $("#contextMessages");
+    const key = JSON.stringify([state.characterId, state.characterWorkspace?.activeProjectId, messages]);
+    if (list.contextKey === key && !picker.hidden) return;
+    list.contextKey = key;
+    picker.open = false;
+    list.replaceChildren();
+    if (picker.hidden) { list.contextKey = ""; return; }
+    for (const message of messages) {
+      const label = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.value = message.text;
+      label.append(check, document.createTextNode(message.text));
+      list.append(label);
+    }
+  }
+
   function renderCharacterWorkspace() {
     const workspace = state.characterWorkspace || { activeProjectId: "home", projects: [] };
     const projects = Array.isArray(workspace.projects) ? workspace.projects : [];
@@ -3546,7 +4079,30 @@
       option.disabled = project.available === false;
       select.appendChild(option);
     }
-    select.value = workspace.activeProjectId || "home";
+    const work = state.interactionMode === "work";
+    switchComposerDraft(JSON.stringify([state.characterId, work ? workspace.activeProjectId || "home" : null]));
+    const owner = [state.characterId, workspace.activeProjectId].join("/");
+    if (historyOwner !== owner || (viewedWorkspace && !projects.some(p => p.id === viewedWorkspace && p.available !== false))) resetHistoryFilter();
+    historyOwner = owner;
+    const filter = $("#historyWorkspace");
+    const historyLabel = work ? localized("現在の作業先", "Current workspace") : localized("作業履歴", "Work history");
+    filter.replaceChildren(new Option(historyLabel + " · " + (workspace.activeProjectName || ""), ""));
+    for (const option of select.options) if (option.value !== workspace.activeProjectId) filter.append(option.cloneNode(true));
+    filter.value = viewedWorkspace;
+    syncHistoryDestination();
+    select.add(new Option(localized("別のフォルダーを選ぶ…", "Choose another folder…"), "browse"));
+    if (!work) {
+      const add = new Option(localized("＋ 作業先を追加", "+ Add workspace"), "");
+      add.disabled = true;
+      select.prepend(add);
+    }
+    $("#workspaceLabel").hidden = !work;
+    $(".work-settings-link").hidden = !work;
+    select.value = work ? workspace.activeProjectId || "home" : "";
+    $("#openChatWorkDirectoryButton").hidden = !work;
+    $("#leaveWorkspace").hidden = !work;
+    $("#interactionModeBadge").hidden = !work && !state.companionEnabled;
+    renderContextPicker();
     select.disabled = state.backend !== "codex" || projects.length === 0;
     $("#addCharacterProjectButton").disabled = state.backend !== "codex";
 
@@ -3984,7 +4540,7 @@
     } else if (rlcd.captureMode === "camera-hands-free" && !rlcd.cameraHandsFreeReady) {
       message = localized("顔と声で会話を始めるには対応ファームウェアが必要です。", "Camera-assisted conversation requires compatible firmware.");
     } else if (!handsFree) message = rlcd.boardType === "m5stack-stackchan-k151"
-      ? localized("頭に触れている間だけ録音します。", "Recording runs while you hold the head sensor.")
+      ? rlcd.headTapReady ? localized("タップして話すか、長押しして話せます。", "Tap to talk or hold while speaking.") : localized("頭に触れている間だけ録音します。", "Recording runs while you hold the head sensor.")
       : localized("KEYを押している間だけ録音します。", "Recording runs only while KEY is held.");
     else if (status?.calibrationChunks) message = localized("周囲の音を確認しています…", "Measuring ambient sound…");
     else if (status?.monitoring || status?.active) {
@@ -3998,6 +4554,71 @@
 
   function activeCharacterDeviceName() {
     return state?.rlcd42?.boardType === "m5stack-stackchan-k151" ? "StackChan" : "RLCD 4.2";
+  }
+
+  let infraredBusy = false;
+  let infraredLearning = false;
+  let infraredView = "";
+  function syncInfrared(rlcd, stackchan) {
+    $("#stackchanInfrared").hidden = !stackchan;
+    if (!stackchan) return;
+    $("#infraredHelp").textContent = rlcd.infraredReady
+      ? "操作名を入力して学習を開始し、15秒以内に頭の上面中央（IR）に向けてボタンを一度押し、そのまま1秒保ってください。エアコンは「冷房26度」のように状態ごとに登録できます。"
+      : "赤外線対応ファームウェアのStackChanを接続すると、信号の学習とテストができます。";
+    $("#infraredLearn").disabled = !rlcd.infraredReady || infraredBusy || !$("#infraredName").value.trim();
+    $("#infraredDiagnose").hidden = !rlcd.infraredOpticalCheck;
+    $("#infraredDiagnose").disabled = infraredBusy;
+    $("#infraredCancel").hidden = !infraredLearning;
+    for (const selector of ["#infraredName", "#infraredAlias"]) $(selector).disabled = infraredBusy;
+    const rows = rlcd.infraredActions || [];
+    const view = JSON.stringify([rows, rlcd.deviceId, rlcd.infraredReady, infraredBusy, localized("ja", "en")]);
+    if (view === infraredView) return;
+    infraredView = view;
+    const list = $("#infraredList");
+    list.replaceChildren();
+    for (const row of rows) {
+      const item = document.createElement("div");
+      item.className = "button-row";
+      const label = document.createElement("span");
+      label.textContent = row.alias ? row.name + "　「" + row.alias + "」" : row.name;
+      item.append(label);
+      for (const [cmd, title] of [["test", "送信テスト"], ["relearn", "再学習"], ["delete", "削除"]]) {
+        const button = document.createElement("button");
+        button.type = "button"; button.textContent = localized(title, {test: "Test signal", relearn: "Learn again", delete: "Delete"}[cmd]);
+        button.setAttribute("aria-label", row.name + " " + button.textContent);
+        button.disabled = infraredBusy || (cmd !== "delete" && (!rlcd.infraredReady || row.deviceId !== rlcd.deviceId));
+        button.onclick = () => cmd === "relearn" ? runInfrared("learn", row, row.name) : runInfrared(cmd, row.id, row.name);
+        item.append(button);
+      }
+      list.append(item);
+    }
+  }
+  async function runInfrared(command, input, name) {
+    if (infraredBusy) return;
+    infraredBusy = true;
+    infraredLearning = command === "learn";
+    const status = $("#infraredStatus");
+    status.textContent = infraredLearning ? "StackChanに接続しています…" : command === "test" ? "送信中…" : "";
+    syncRlcd42Ui();
+    try {
+      const result = await api.stackchanInfrared(command, input);
+      if (command === "diagnose") {
+        status.textContent = result.detected ? "頭から送った試験信号を、本体の受光部で確認できました。"
+          : "反射光を確認できませんでした。白い紙を頭の上面から2〜5cmの位置にかざし、もう一度試してください。";
+        return;
+      }
+      if (command === "learn") {
+        $("#infraredName").value = ""; $("#infraredAlias").value = "";
+        status.textContent = localized(`「${name}」を登録しました。頭の上面中央（IR）を家電の受光部に向けて送信テストを試せます。`,
+          `Saved “${name}”. Point the IR window on top of the head toward the appliance and test the signal.`);
+      } else status.textContent = command === "test" ? localized(`「${name}」の信号を送信しました。`, `Sent the signal for “${name}”.`)
+        : localized(`「${name}」を削除しました。`, `Deleted “${name}”.`);
+    } catch (error) {
+      status.textContent = String(error.message || error).replace(/^.*?Error: /, "");
+    } finally {
+      infraredBusy = infraredLearning = false;
+      syncRlcd42Ui();
+    }
   }
 
   function syncRlcd42Ui() {
@@ -4014,6 +4635,7 @@
       return device.name + " " + status;
     }).join("　·　");
     $("#rlcd42Title").textContent = activeCharacterDeviceName();
+    syncInfrared(rlcd, stackchan);
     $("#stackchanFeatureNote").hidden = !stackchan;
     $("#stackchanMotionControls").hidden = !stackchan;
     $("#stackchanMotionEnable").disabled = !rlcd.connected;
@@ -4060,7 +4682,7 @@
       "Detects face position on the device while idle. Requires head movement and camera access.");
     $("#stackchanTrackFaceToggle").checked = rlcd.faceTrackingEnabled === true;
     $("#stackchanTrackFaceToggle").disabled = privacyMuted || !rlcd.cameraControlsReady || rlcd.cameraEnabled === false;
-    $("#rlcd42CaptureModeSelect").querySelector('[value="push-to-talk"]').textContent = stackchan ? "頭に触れたまま話す" : "KEYを押して話す";
+    $("#rlcd42CaptureModeSelect").querySelector('[value="push-to-talk"]').textContent = rlcd.headTapReady ? localized("頭をタップ・長押しして話す", "Tap or hold to speak") : stackchan ? "頭に触れたまま話す" : "KEYを押して話す";
     $("#rlcd42EnabledToggle").checked = enabled;
     $("#rlcd42EnabledSettings").hidden = !enabled;
     $("#rlcd42LiveIdleTimeoutToggle").checked = rlcd.liveIdleTimeoutEnabled === true;
@@ -4086,7 +4708,9 @@
     for (const option of addressMode.options) option.textContent = localized(...addressOptions[option.value]);
     const cameraConversation = rlcd.captureMode === "camera-hands-free";
     const handsFree = rlcd.captureMode === "hands-free" || cameraConversation;
-    $("#stackchanFeatureNote").textContent = cameraConversation && rlcd.cameraTapReady
+    $("#stackchanFeatureNote").textContent = rlcd.headTapReady
+      ? localized("頭を一度タップして話しかけてください。話し終えると送信します。長押しで話したり、もう一度タップして録音を終えたりできます。", "Tap once and speak. Pause to send, tap again to finish, or hold to talk.")
+      : cameraConversation && rlcd.cameraTapReady
       ? localized("顔と声で会話を始められます。頭を一度タップして話すこともできます。話し終えると録音が止まります。",
         "Start a conversation with your face and voice, or tap the head once and speak. Recording stops when you finish.")
       : localized("頭に触れたまま話し、再生中のタッチで割り込みます。話す声に口が合い、動きを有効にすると相づちや返事に首の仕草が加わります。",
@@ -4195,12 +4819,12 @@
         ? rlcd.beatriceActive ? "GPT-Live · Beatrice 2" : "GPT-Live"
         : rlcd.interactionMode === "work" ? "Work · キャラクターTTS" : "Chat · キャラクターTTS";
       message = localized(
-        `${rlcd.wifiSsid || "Wi-Fi"}から無線接続中 · ${route} · ${cameraConversation ? "本体に顔を向けて話してください。" : handsFree ? "そのまま話しかけられます。" : stackchan ? "頭に触れたまま話してください。" : "KEYを押したまま話してください。"}`,
+        `${rlcd.wifiSsid || "Wi-Fi"}から無線接続中 · ${route} · ${cameraConversation ? "本体に顔を向けて話してください。" : handsFree ? "そのまま話しかけられます。" : rlcd.headTapReady ? "頭をタップして話してください。" : stackchan ? "頭に触れたまま話してください。" : "KEYを押したまま話してください。"}`,
         `Connected wirelessly through ${rlcd.wifiSsid || "Wi-Fi"} · ${route} · ${cameraConversation ? "Face StackChan and speak." : handsFree ? "Just start speaking." : stackchan ? "Hold the head sensor while speaking." : "Hold KEY while speaking."}`,
       );
     } else if (!message && rlcd.connected) {
       message = localized(
-        `${rlcd.port || "USB"}で接続中です。${cameraConversation ? "本体に顔を向けて話してください。" : handsFree ? "そのまま話しかけられます。" : stackchan ? "頭に触れたまま話してください。" : "KEYを押したまま話してください。"}`,
+        `${rlcd.port || "USB"}で接続中です。${cameraConversation ? "本体に顔を向けて話してください。" : handsFree ? "そのまま話しかけられます。" : rlcd.headTapReady ? "頭をタップして話してください。" : stackchan ? "頭に触れたまま話してください。" : "KEYを押したまま話してください。"}`,
         `Connected through ${rlcd.port || "USB"}. ${cameraConversation ? "Face StackChan and speak." : handsFree ? "Just start speaking." : stackchan ? "Hold the head sensor while speaking." : "Hold KEY while speaking."}`,
       );
     } else if (!message && rlcd.paired) {
@@ -4293,6 +4917,12 @@
     $("#saveApiKeyButton").disabled = jevBusy || !$("#apiKeyInput").value.trim();
     $("#clearApiKeyButton").disabled = jevBusy || !state?.hasApiKey;
     const enabled = state?.jevEnabled === true;
+    $("#decisionFeaturesCard").hidden = !enabled;
+    const connection = $("#decisionConnection");
+    if (connection.dataset.enabled !== String(enabled)) {
+      connection.open = enabled && !decisionKeyConfigured();
+      connection.dataset.enabled = String(enabled);
+    }
     $("#jevEnabledToggle").checked = enabled;
     $("#jevEnabledToggle").disabled = jevBusy;
     $("#jevMediaEnabledToggle").checked = state?.jevMediaEnabled !== false;
@@ -4406,9 +5036,11 @@
     $("#chatComposerHint").textContent = state.companionEnabled
       ? localized("Companionは閲覧専用 · 会話するにはCompanionを停止", "Companion is read-only · Stop it to chat")
       : state.interactionMode === "work"
-      ? localized("Work · 選択フォルダー内へ書き込みできます", "Work · Can write inside the selected folder")
-      : localized("設定画面では文字入力のみ", "Text input only in Settings");
-    if (chatHistoryView === "work") renderWorkHistory(workHistoryState);
+      ? localized("この作業先のファイルを変更できます", "Can edit files in this workspace")
+      : state.speechInputProvider === "streaming-local" && state.streamingSpeechModel?.installed
+        ? localized("音声入力はキャラ横のマイクから", "Use the mic beside the character to speak")
+        : localized("文字で会話", "Text chat");
+    if (chatHistoryView !== "conversation" && !streamingMessage && !realtimeAssistantActive) renderWorkHistory(workHistoryState);
     renderCharacters();
     syncCharacterEditor();
     renderSkills();
@@ -4416,9 +5048,6 @@
     renderChatSelectedSkills();
     if (!$("#chatAddPopover").hidden) renderChatSkillPicker();
     syncGeneratorUi();
-    const auth = $(`input[name="codexAuthMode"][value="${state.codexAuthMode}"]`);
-    if (auth) auth.checked = true;
-    for (const input of $$('input[name="codexAuthMode"]')) input.disabled = Boolean(chatBusy || workHistoryState.activeWorkRunId || realtimePeerConnection || realtimeStarting);
     setCodexModelOptions($("#codexChatModelInput"), state.codexChatModel || state.codexModel || "");
     $("#codexChatReasoningEffortSelect").value = state.codexChatReasoningEffort || "";
     setCodexModelOptions($("#codexWorkModelInput"), state.codexWorkModel || state.codexModel || "");
@@ -4450,7 +5079,7 @@
     $("#characterTtsLabel").textContent = state.characterTts?.characterName || "このキャラクター";
     syncRealtimeVoiceUi();
     syncBeatriceUi();
-    $("#ttsProviderSelect").value = state.ttsProvider || "system";
+    $("#ttsProviderSelect").value = state.ttsProvider || "chibi-tts";
     $("#styleBertVits2UrlInput").value = state.styleBertVits2Url || "http://localhost:5000";
     $("#styleBertVits2ModelIdInput").value = Number(state.styleBertVits2ModelId) || 0;
     $("#styleBertVits2SpeedInput").value = Number(state.styleBertVits2Speed) || 1;
@@ -4460,33 +5089,31 @@
     $("#sbv2DeviceSelect").value = state.sbv2Device || "auto";
     $("#sbv2Settings").hidden = $("#ttsProviderSelect").value !== "sbv2-jp-extra";
     syncSbv2Ui();
-    $("#piperPlusSpeedInput").value = Number(state.piperPlusSpeed) || 1;
-    $("#piperPlusSettings").hidden = $("#ttsProviderSelect").value !== "piper-plus";
-    syncPiperPlusUi();
     $("#supertonicVoiceSelect").value = state.supertonicVoice || "F1";
     $("#supertonicSpeedInput").value = Number(state.supertonicSpeed) || 1;
     $("#supertonicStepsInput").value = Number(state.supertonicSteps) || 8;
     $("#supertonicSettings").hidden = $("#ttsProviderSelect").value !== "supertonic-3";
     syncSupertonicUi();
-    $("#kokoroVoiceSelect").value = state.kokoroVoice || "jf_alpha";
-    $("#kokoroSpeedInput").value = Number(state.kokoroSpeed) || 1;
-    $("#kokoroDeviceSelect").value = state.kokoroDevice || "auto";
-    $("#kokoroSettings").hidden = $("#ttsProviderSelect").value !== "kokoro";
-    syncKokoroUi();
-    $("#speechCppModelSelect").value = state.speechCppModelVariant === "small" ? "small" : "mf";
-    $("#speechCppStepsInput").value = $("#speechCppModelSelect").value === "small" ? state.speechCppSmallSteps || 16 : state.speechCppMfSteps || 6;
+    const chibiSelect = $("#chibiVoiceSelect");
+    const localVoice = state.chibiVoices?.includes("kohaku");
+    const localOption = chibiSelect.querySelector('[value="kohaku"]');
+    if (localVoice && !localOption) chibiSelect.add(new Option(localized("コハク（試作）", "Kohaku (experimental)"), "kohaku"));
+    if (!localVoice) localOption?.remove();
+    chibiSelect.value = state.chibiVoice || "mio";
+    $("#chibiCredit").hidden = chibiSelect.value !== "kohaku";
+    $("#chibiSpeedInput").value = Number(state.chibiSpeed) || 1;
+    $("#chibiSettings").hidden = $("#ttsProviderSelect").value !== "chibi-tts";
+    $("#speechCppRuntimeSelect").value = state.speechCppRuntime || "auto";
+    $("#speechCppPddDecoderSelect").value = state.speechCppPddDecoder || "w768-48k";
+    $("#speechCppModelSelect").value = Object.hasOwn(nativeModels, state.speechCppModelVariant) ? state.speechCppModelVariant : "v5-pdd2";
+    $("#speechCppStepsInput").value = state[selectedNativeModel().steps] || selectedNativeModel().initial;
     $("#irodoriSpeedInput").value = Number(state.irodoriSpeed) || 1;
-    $("#irodoriVersionSelect").value = ["500m-v3", "v4-anime", "v4-mf"].includes(state.irodoriVersion) ? state.irodoriVersion : "v4-small";
-    $("#irodoriPrecisionSelect").value = state.irodoriPrecision === "int4" ? "int4" : "fp16";
     $("#irodoriModeSelect").value = state.irodoriMode || "reference";
     $("#irodoriCaptionInput").value = state.irodoriCaption || "自然で明瞭な日本語。落ち着いた親しみやすい口調で話す。";
     $("#irodoriAutoEmotionToggle").checked = state.irodoriAutoEmotion !== false;
     $("#irodoriEmotionStrengthSelect").value = ["subtle", "natural", "expressive"].includes(state.irodoriEmotionStrength) ? state.irodoriEmotionStrength : "natural";
-    $("#irodoriCfgExecutionSelect").value = "sequential";
-    $("#irodoriSamplingModeSelect").value = state.irodoriSamplingMode || "sway";
-    $("#irodoriStepsInput").value = Number(state.irodoriSteps) || 8;
     $("#irodoriSeedInput").value = Number(state.irodoriSeed) || 0;
-    $("#irodoriSettings").hidden = !["irodori-webgpu", "speech-cpp"].includes($("#ttsProviderSelect").value);
+    $("#irodoriSettings").hidden = $("#ttsProviderSelect").value !== "speech-cpp";
     syncIrodoriUi();
     $("#englishPronunciationToggle").checked = state.englishPronunciationEnabled !== false;
     $("#englishPronunciationDictionaryInput").value = state.englishPronunciationDictionary || "";
@@ -4511,7 +5138,14 @@
     syncStreamingSpeechModelUi(state.streamingSpeechModel);
     syncSpeechEnhancementUi();
     syncVoiceRoutingUi();
-    syncHaruUi();
+    const storagePanel = $("#voiceStorage");
+    const assignment = JSON.stringify([state.characterId, state.ttsProvider, state.speechCppModelVariant,
+      ...Object.values(nativeModels).map(model => state.speechCpp?.[model.sample]?.installed),
+      state.supertonic?.sampleModel?.installed]);
+    if (storagePanel.dataset.assignment !== assignment) {
+      storagePanel.dataset.assignment = assignment;
+      if (storagePanel.open) storagePanel.dispatchEvent(new Event("voice-storage-change"));
+    }
     $("#positionLockedToggle").checked = Boolean(state.positionLocked);
     $("#edgeSnapToggle").checked = Boolean(state.edgeSnap);
     const displaySelect = $("#displaySelect");
@@ -4521,7 +5155,7 @@
     $("#apiKeyState").textContent = state.hasApiKey
       ? `APIキー設定済み（${state.apiKeyPersistence === "encrypted" ? "暗号化保存" : "今回のみ"}）`
       : "APIキー未設定";
-    $("#connectionLabel").textContent = state.codexAuthMode === "chatgpt" ? "ChatGPT" : "Codex · ChatGPT";
+    $("#connectionLabel").textContent = "Codex";
     $("#connectionDetail").textContent = codexAccount?.signedIn ? localized("接続済み", "Connected") : localized("ログインしてください", "Sign in to connect");
     $("#connectionPill").classList.toggle("is-error", Boolean(codexAccount && !codexAccount.signedIn));
     syncUpdateUi();
@@ -4529,35 +5163,36 @@
   }
 
   async function refreshCodexAccount() {
-    const mode = state.codexAuthMode;
     const button = $("#codexLoginButton"), onboardingButton = $("#onboardingLoginButton");
     button.disabled = true;
     try {
       const account = await api.getCodexAccount();
-      if (mode !== state.codexAuthMode) return false;
+      accountCheckError = "";
       codexAccount = account;
       if (typeof account.available === "boolean") state.codexAvailable = account.available;
       button.dataset.action = account.signedIn || account.pending ? "logout" : "login";
       button.textContent = account.pending ? localized("ログインを中止", "Cancel sign-in") : account.signedIn
-        ? localized("接続を解除", "Disconnect") : mode === "chatgpt" ? "Continue with ChatGPT" : localized("Codex用にログイン", "Sign in for Codex");
+        ? localized("接続を解除", "Disconnect") : localized("Codex用にログイン", "Sign in for Codex");
       button.classList.toggle("button-secondary", !account.signedIn);
       button.classList.toggle("button-quiet", account.signedIn);
       const message = account.pending ? localized("ブラウザでログインと利用許可を完了してください。", "Complete sign-in and authorization in your browser.")
-        : account.signedIn ? localized("ChatGPTに接続済み", "Connected to ChatGPT")
-        : account.error ? localized("もう一度ChatGPTでサインインしてください。", "Sign in to ChatGPT again.")
-        : localized("ChatGPTに接続していません。", "Not connected to ChatGPT.");
+        : account.signedIn ? localized("Codexに接続済み", "Connected to Codex")
+        : account.error ? localized("もう一度Codexにログインしてください。", "Sign in to Codex again.")
+        : localized("Codexにログインしていません。", "Not signed in to Codex.");
       $("#codexAccountState").textContent = message;
       $("#onboardingAccountState").textContent = message;
-      $("#connectionLabel").textContent = mode === "chatgpt" ? "ChatGPT" : "Codex · ChatGPT";
+      $("#connectionLabel").textContent = "Codex";
       $("#connectionDetail").textContent = message;
       $("#connectionPill").classList.toggle("is-error", !account.signedIn && !account.pending);
       return account.signedIn;
     } catch (error) {
+      accountCheckError = error.message;
       codexAccount = null;
       $("#codexAccountState").textContent = error.message;
       return false;
     } finally {
       button.disabled = Boolean(chatBusy || workHistoryState.activeWorkRunId || realtimePeerConnection || realtimeStarting);
+      accountChecked = true;
       onboardingButton.disabled = Boolean(codexAccount?.signedIn || codexAccount?.pending);
       syncOnboardingReadiness();
     }
@@ -4566,6 +5201,7 @@
   async function refreshLiveAccount() {
     try {
       liveAccount = await api.getLiveAccount();
+      syncLiveBadge();
       $("#codexLiveAccountState").textContent = liveAccount.signedIn ? localized("Live用のCodexログイン済み", "Signed in to Codex for Live") : localized("Live用にCodexへのログインが必要です。", "Sign in to Codex to use Live.");
       $("#codexLiveLoginButton").disabled = Boolean(liveAccount.signedIn || chatBusy || workHistoryState.activeWorkRunId || realtimePeerConnection || realtimeStarting);
       syncOnboardingDelivery();
@@ -4574,17 +5210,16 @@
   }
 
   async function waitForCodexLogin() {
-    const epoch = ++loginPollEpoch, mode = state.codexAuthMode;
+    const epoch = ++loginPollEpoch;
     for (let attempt = 0; attempt < 300; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
-      if (epoch !== loginPollEpoch || mode !== state.codexAuthMode) return;
+      if (epoch !== loginPollEpoch) return;
       if (await refreshCodexAccount()) {
         await refreshCodexModels();
         await refreshLiveAccount();
-        setStatus($("#connectionStatus"), localized("ChatGPTへの接続を確認しました。", "Connected to ChatGPT."));
+        setStatus($("#connectionStatus"), localized("Codexへの接続を確認しました。", "Connected to Codex."));
         return;
       }
-      if (mode === "chatgpt" && !codexAccount?.pending) return;
     }
     setStatus($("#connectionStatus"), localized("ログインを再開してください。", "Start sign-in again."), true);
   }
@@ -4595,7 +5230,6 @@
     state = await api.saveSettings({
       language: $("#languageSelect").value,
       backend: "codex",
-      codexAuthMode: $("input[name='codexAuthMode']:checked")?.value || state.codexAuthMode,
       codexChatModel: $("#codexChatModelInput").value.trim(),
       codexChatReasoningEffort: $("#codexChatReasoningEffortSelect").value,
       codexWorkModel: $("#codexWorkModelInput").value.trim(),
@@ -4629,32 +5263,21 @@
       styleBertVits2Url: $("#styleBertVits2UrlInput").value.trim(),
       styleBertVits2ModelId: Number($("#styleBertVits2ModelIdInput").value),
       styleBertVits2Speed: Number($("#styleBertVits2SpeedInput").value),
-      piperPlusReferenceEnabled: $("#piperPlusReferenceEnabledInput").checked,
-      piperPlusSpeed: Number($("#piperPlusSpeedInput").value),
       supertonicVoice: $("#supertonicVoiceSelect").value,
       supertonicSpeed: Number($("#supertonicSpeedInput").value),
       supertonicSteps: Number($("#supertonicStepsInput").value),
+      speechCppRuntime: $("#speechCppRuntimeSelect").value,
       speechCppModelVariant: $("#speechCppModelSelect").value,
-      speechCppMfSteps: $("#speechCppModelSelect").value === "mf" ? Number($("#speechCppStepsInput").value) : state.speechCppMfSteps,
-      speechCppSmallSteps: $("#speechCppModelSelect").value === "small" ? Number($("#speechCppStepsInput").value) : state.speechCppSmallSteps,
-      kokoroVoice: $("#kokoroVoiceSelect").value,
-      kokoroSpeed: Number($("#kokoroSpeedInput").value),
-      kokoroDevice: $("#kokoroDeviceSelect").value,
+      speechCppPddDecoder: $("#speechCppPddDecoderSelect").value,
+      speechCppV5Steps: $("#speechCppModelSelect").value === "v5" ? Number($("#speechCppStepsInput").value) : state.speechCppV5Steps,
+      chibiVoice: $("#chibiVoiceSelect").value,
+      chibiSpeed: Number($("#chibiSpeedInput").value),
       irodoriVoiceId: $("#irodoriVoiceSelect").value,
-      irodoriVersion: $("#irodoriVersionSelect").value,
-      irodoriPrecision: $("#irodoriPrecisionSelect").value,
       irodoriMode: $("#irodoriModeSelect").value,
       irodoriCaption: $("#irodoriCaptionInput").value,
       irodoriAutoEmotion: $("#irodoriAutoEmotionToggle").checked,
       irodoriEmotionStrength: $("#irodoriEmotionStrengthSelect").value,
-      irodoriCfgExecution: "sequential",
       irodoriSpeed: Number($("#irodoriSpeedInput").value),
-      irodoriSamplingMode: $("#irodoriVersionSelect").value !== "500m-v3"
-        ? state.irodoriSamplingMode
-        : $("#irodoriSamplingModeSelect").value,
-      irodoriSteps: $("#irodoriVersionSelect").value !== "500m-v3"
-        ? state.irodoriSteps
-        : Number($("#irodoriStepsInput").value),
       irodoriSeed: Number($("#irodoriSeedInput").value),
       sbv2ModelId: $("#sbv2ModelSelect").value,
       sbv2SpeakerId: Number($("#sbv2StyleSelect").value.split(":")[0]) || 0,
@@ -4670,6 +5293,7 @@
       sherpaModelId: $("#sherpaModelSelect").value || state?.sherpaModelId,
       streamingSpeechModelId: $("#streamingSpeechModelSelect").value || state?.streamingSpeechModelId,
       speechEnhancementEnabled: $("#speechEnhancementToggle").checked,
+      inworldSavaEnabled: $("#inworldSavaToggle").checked,
       speechLanguage: state?.speechLanguage || "ja-JP",
       voiceActivationMode: $("#voiceActivationModeSelect").value,
       vadSensitivity: $("#vadSensitivitySelect").value,
@@ -4683,6 +5307,58 @@
       preferredDisplayId: $("#displaySelect").value,
     });
     syncUi();
+  }
+
+  let micTest = null;
+  function stopMicTest() {
+    if (!micTest) return;
+    const test = micTest;
+    micTest = null;
+    cancelAnimationFrame(test.frame);
+    clearTimeout(test.timer);
+    test.stream?.getTracks().forEach(track => track.stop());
+    test.context?.close().catch(() => {});
+    $("#testMic").textContent = localized("入力テスト", "Test input");
+    $("#micMeter").hidden = true;
+    $("#micResult").textContent = test.peak > 0.015
+      ? localized("マイクの入力を確認しました。", "Microphone input detected.")
+      : localized("音を検出できませんでした。マイクを確認してください。", "No sound detected. Check your microphone.");
+  }
+
+  async function testMicrophone() {
+    if (micTest) return stopMicTest();
+    const test = micTest = { peak: 0 };
+    $("#testMic").textContent = localized("停止", "Stop");
+    $("#micResult").textContent = localized("話しかけてください。音量だけを確認します。", "Speak to check your input level.");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: {autoGainControl: false, echoCancellation: false, noiseSuppression: false}, video: false});
+      if (test !== micTest) return stream.getTracks().forEach(track => track.stop());
+      test.stream = stream;
+      test.context = new AudioContext();
+      await test.context.resume();
+      if (test !== micTest) return;
+      const analyser = test.context.createAnalyser();
+      const silence = test.context.createGain();
+      silence.gain.value = 0;
+      test.context.createMediaStreamSource(stream).connect(analyser).connect(silence).connect(test.context.destination);
+      const data = new Float32Array(analyser.fftSize);
+      const meter = $("#micMeter");
+      meter.hidden = false;
+      const read = () => {
+        if (micTest !== test) return;
+        analyser.getFloatTimeDomainData(data);
+        const rms = Math.sqrt(data.reduce((sum, value) => sum + value * value, 0) / data.length);
+        test.peak = Math.max(test.peak, rms);
+        meter.value = Math.min(1, rms * 8);
+        test.frame = requestAnimationFrame(read);
+      };
+      read();
+      test.timer = setTimeout(stopMicTest, 8000);
+    } catch (error) {
+      if (test !== micTest) return;
+      stopMicTest();
+      $("#micResult").textContent = firstInputError(error);
+    }
   }
 
   async function ensureAudioStream() {
@@ -4821,6 +5497,7 @@
     realtimeBeatriceConverter?.stop().catch(() => {});
     realtimeBeatriceConverter = null;
     realtimeStarting = false;
+    syncLiveBadge();
     realtimeUserTranscript = "";
     realtimePendingTypedText = "";
     realtimeTypedChatTurnActive = false;
@@ -4829,6 +5506,7 @@
     realtimeAssistantActive = false;
     realtimeOutputSuppressed = false;
     $("#speechInputButton")?.setAttribute("aria-pressed", "false");
+    syncMissingVoiceNotice();
   }
 
   function setRealtimeOutputSuppressed(suppressed) {
@@ -4932,6 +5610,9 @@
       const outgoingStream = realtimeInputBridge.stream;
       const peer = new RTCPeerConnection();
       realtimePeerConnection = peer;
+      peer.addEventListener("connectionstatechange", syncLiveBadge);
+      syncLiveBadge();
+      syncMissingVoiceNotice();
       realtimeUserTranscript = "";
       realtimeAssistantMessage = null;
       realtimeAssistantText = "";
@@ -5304,11 +5985,21 @@
     speechAudioFrame = requestAnimationFrame(update);
   }
 
-  function stopSpeechPlayback() {
+  function resetPreviewButton() {
+    if (!previewButton) return;
+    previewButton.textContent = localized("試聴", "Preview");
+    previewButton = null;
+  }
+
+  function stopSpeechPlayback({ stopDevice = true } = {}) {
     speechPlaybackToken += 1;
+    if (previewButton) {
+      setStatus(previewButton.id === "firstPreview" ? $("#firstPreviewStatus") : $("#ttsStatus"), "");
+      resetPreviewButton();
+    }
     pcmSpeechPlayback?.stop(); pcmSpeechPlayback = null;
     api.cancelTtsStream("speech-cpp-pending").catch(() => {});
-    api.stopRlcd42Speaker?.().catch(() => {});
+    if (stopDevice) api.stopRlcd42Speaker?.().catch(() => {});
     if (speechTtsStreamId) api.cancelTtsStream(speechTtsStreamId).catch(() => {});
     speechTtsStreamId = "";
     window.speechSynthesis?.cancel();
@@ -5343,8 +6034,11 @@
   }
 
   async function playGeneratedResult(result, token) {
+    if (token !== speechPlaybackToken) {
+      if (result?.streamId) await api.cancelTtsStream(result.streamId);
+      return;
+    }
     if (result?.pcmChunk) {
-      if (token !== speechPlaybackToken) { if (result.streamId) await api.cancelTtsStream(result.streamId); return; }
       speechAudioContext ||= new AudioContext();
       const player = window.CharaDockPcmSpeech.create({ context: speechAudioContext,
         next: id => api.nextTtsChunk(id), cancel: () => result.streamId ? api.cancelTtsStream(result.streamId) : undefined,
@@ -5367,46 +6061,57 @@
         }
         if (!nextPromise || token !== speechPlaybackToken) break;
         const next = await nextPromise;
+        if (token !== speechPlaybackToken) return;
         sources = next?.audioDataUrl ? [next.audioDataUrl] : [];
         if (next?.done) streamId = "";
         speechTtsStreamId = streamId;
       }
     } finally {
       if (streamId) api.cancelTtsStream(streamId).catch(() => {});
-      speechTtsStreamId = "";
+      if (token === speechPlaybackToken) speechTtsStreamId = "";
     }
   }
 
-  async function speakResponse(text) {
-    if (!state.ttsEnabled) return;
-    stopSpeechPlayback();
+  async function previewVoice(text, preview, button) {
+    const provider = preview === "chibi-tts" ? preview : preview === "system" ? "system" : preview === "reference" ? "speech-cpp" : state.ttsProvider;
+    if (provider === "chibi-tts" && state.language === "en") text = "こんにちは。今日は何をしようか？";
+    const feedback = button.id === "firstPreview" ? $("#firstPreviewStatus") : $("#ttsStatus");
+    const stopping = previewButton === button;
+    stopSpeechPlayback({ stopDevice: false });
+    if (stopping) return;
+    previewButton = button;
+    button.textContent = localized("停止", "Stop");
     const token = speechPlaybackToken;
-    if (["style-bert-vits2", "piper-plus", "supertonic-3", "irodori-webgpu", "speech-cpp", "kokoro", "sbv2-jp-extra"].includes(state.ttsProvider)) {
+    if (["style-bert-vits2", "supertonic-3", "speech-cpp", "chibi-tts", "sbv2-jp-extra"].includes(provider)) {
       try {
-        const providerName = { "piper-plus": "piper-plus", "supertonic-3": "Supertonic 3", "irodori-webgpu": "Irodori TTS", "speech-cpp": "Irodori TTS · speech.cpp", kokoro: "Kokoro", "style-bert-vits2": "Style-Bert-VITS2", "sbv2-jp-extra": "Style-Bert-VITS2 JP-Extra" }[state.ttsProvider];
-        setStatus($("#ttsStatus"), `${providerName}で生成しています…`);
-        const result = await api.synthesizeTts(text);
+        const providerName = { "supertonic-3": "Supertonic 3", "speech-cpp": nativeTtsLabel(), "chibi-tts": "Chibi TTS", "style-bert-vits2": "Style-Bert-VITS2", "sbv2-jp-extra": "Style-Bert-VITS2 JP-Extra" }[provider];
+        setStatus(feedback, localized(providerName + "で生成しています…", "Generating with " + providerName + "…"));
+        const result = await api.synthesizeTts(text, preview);
         if (result?.error) throw new Error(result.error);
         if (result?.externalPlayback === "rlcd42") {
-          if (token === speechPlaybackToken) setStatus($("#ttsStatus"), localized(`${activeCharacterDeviceName()}で再生しました。`, `Played on ${activeCharacterDeviceName()}.`));
+          if (token === speechPlaybackToken) setStatus(feedback, localized(`${activeCharacterDeviceName()}で再生しました。`, `Played on ${activeCharacterDeviceName()}.`));
           return;
         }
         const sources = result?.audioDataUrls || [];
-        if (!sources.length) throw new Error(`${providerName}から音声データが返されませんでした。音声出力がONか確認してください。`);
+        if (!sources.length && !result?.pcmChunk) throw new Error(localized(
+          providerName + "から音声データが返されませんでした。", providerName + " returned no audio."));
+        if (token === speechPlaybackToken) setStatus(feedback, localized("試聴中…", "Playing preview…"));
         await playGeneratedResult(result, token);
-        if (token === speechPlaybackToken) setStatus($("#ttsStatus"), "接続と再生を確認しました。");
+        if (token === speechPlaybackToken) setStatus(feedback, localized("試聴が完了しました。", "Preview finished."));
       } catch (error) {
-        if (token === speechPlaybackToken) setStatus($("#ttsStatus"), friendlyTtsErrorMessage(error), true);
+        if (token === speechPlaybackToken) setStatus(feedback, friendlyTtsErrorMessage(error), true);
       } finally {
         if (token === speechPlaybackToken) {
           speechAudio = null;
+          resetPreviewButton();
           stopSpeechPulse();
         }
       }
       return;
     }
-    if (!window.speechSynthesis) return;
+    if (!window.speechSynthesis) throw new Error(localized("Windowsの音声を利用できません。", "Windows voice is unavailable."));
     const spokenText = await api.normalizeTtsText(text).catch(() => text);
+    if (token !== speechPlaybackToken) return;
     const utterance = new SpeechSynthesisUtterance(spokenText);
     utterance.lang = state.speechLanguage || "ja-JP";
     utterance.rate = 1.03;
@@ -5414,14 +6119,26 @@
     const voices = speechSynthesis.getVoices();
     utterance.voice = voices.find((voice) => voice.lang.toLowerCase().startsWith("ja")) || null;
     utterance.onstart = () => {
+      if (token !== speechPlaybackToken) return;
       let phase = 0;
       speechPulseTimer = setInterval(() => {
         phase += 0.8;
         api.sendVoiceLevel(0.12 + Math.abs(Math.sin(phase)) * 0.28).catch(() => {});
       }, 80);
     };
-    utterance.onend = stopSpeechPulse;
-    utterance.onerror = stopSpeechPulse;
+    utterance.onend = () => {
+      if (token !== speechPlaybackToken) return;
+      stopSpeechPulse();
+      resetPreviewButton();
+      setStatus(feedback, localized("試聴が完了しました。", "Preview finished."));
+    };
+    utterance.onerror = () => {
+      if (token !== speechPlaybackToken) return;
+      stopSpeechPulse();
+      resetPreviewButton();
+      setStatus(feedback, localized("Windowsの音声を再生できませんでした。", "Windows voice could not play."), true);
+    };
+    setStatus(feedback, localized("Windows標準の声を試聴中…", "Previewing Windows voice…"));
     speechSynthesis.speak(utterance);
   }
 
@@ -5432,6 +6149,7 @@
     $("#sendButton").firstChild.textContent = chatBusy ? localized("差し込む ", "Follow up ") : localized("送信 ", "Send ");
     $("#stopButton").hidden = !chatBusy;
     $("#stopButton").disabled = false;
+    $("#useSystemVoice").disabled = chatBusy;
     $("#chatContinuationToggle").disabled = chatBusy || Boolean(workHistoryState.activeWorkRunId || realtimePeerConnection || realtimeStarting);
     $("#continuationModeToggle").disabled = $("#chatContinuationToggle").disabled;
     $("#saveContinuationButton").disabled = $("#chatContinuationToggle").disabled;
@@ -5515,7 +6233,7 @@
         api.stopCodexRealtime().catch(() => {});
         closeRealtimeAudio();
         realtimeUnavailable ||= /まだ提供されていません/.test(error.message);
-        setStatus($("#chatStatus"), friendlyConversationErrorMessage(error), true);
+        showConversationError(error);
         if (queuedFollowUp) restoreChatFollowUp(queuedFollowUp);
         return;
       }
@@ -5552,7 +6270,7 @@
       } catch (error) {
         realtimePendingTypedText = "";
         restoreChatFollowUp({ message, attachments, selectedSkillIds, selectedMcpServerIds });
-        setStatus($("#chatStatus"), friendlyConversationErrorMessage(error), true);
+        showConversationError(error);
       }
       input.focus();
       return;
@@ -5594,18 +6312,18 @@
           pendingChatFollowUp = null;
           restoreChatFollowUp({ message, attachments, selectedSkillIds, selectedMcpServerIds });
         }
-        setStatus($("#chatStatus"), friendlyConversationErrorMessage(error), true);
+        showConversationError(error);
         $("#stopButton").disabled = false;
       }
       return;
     }
     const requestedMode = state?.interactionMode === "work" ? "work" : "chat";
-    setChatHistoryView(historyViewForMode(requestedMode));
+    setChatHistoryView(historyViewForMode(requestedMode), true);
     localChatSendPending = true;
     if (realtimePeerConnection) {
       const liveWork = state?.interactionMode === "work";
+      const liveEcho = liveWork ? null : appendMessage("user", message);
       if (!liveWork) {
-        appendMessage("user", message);
         realtimeTypedChatTurnActive = true;
         realtimeAssistantMessage = null;
         realtimeAssistantText = "";
@@ -5621,11 +6339,12 @@
         if (!accepted) throw new Error("Liveセッションへ文字を送信できませんでした。");
         if (route?.conversation) setChatHistoryView("conversation");
       } catch (error) {
+        liveEcho?.remove();
         realtimePendingTypedText = "";
         realtimeTypedChatTurnActive = false;
         restoreChatFollowUp({ message, attachments, selectedSkillIds, selectedMcpServerIds });
         setChatBusy(false);
-        setStatus($("#chatStatus"), friendlyConversationErrorMessage(error), true);
+        showConversationError(error);
       } finally {
         localChatSendPending = false;
       }
@@ -5633,9 +6352,7 @@
       return;
     }
     const attachmentLabel = attachments.length ? `\n${attachments.map((item) => `📎 ${item.name}`).join("\n")}` : "";
-    if (requestedMode === "chat") {
-      appendMessage("user", `${message}${attachmentLabel}`);
-    }
+    const pendingEcho = requestedMode === "chat" ? appendMessage("user", `${message}${attachmentLabel}`) : null;
     setChatBusy(true);
     setStatus($("#chatStatus"), "応答を待っています…");
     let autoFollowUpAccepted = false;
@@ -5672,8 +6389,10 @@
       const interrupted = /interrupt|cancel|abort|中断/i.test(String(error.message || ""));
       if (!interrupted) {
         restoreChatFollowUp({ message, attachments, selectedSkillIds, selectedMcpServerIds });
+        if (!streamingMessage?.querySelector("p")?.textContent?.trim()) pendingEcho?.remove();
       }
-      setStatus($("#chatStatus"), interrupted ? localized("応答を中断しました。続けて修正を送れます。", "Response stopped. You can send a revision now.") : friendlyConversationErrorMessage(error), !interrupted);
+      if (interrupted) setStatus($("#chatStatus"), localized("応答を中断しました。続けて修正を送れます。", "Response stopped. You can send a revision now."));
+      else showConversationError(error);
     } finally {
       localChatSendPending = false;
       if (!autoFollowUpAccepted) {
@@ -5716,9 +6435,7 @@
     $("#companionStop").addEventListener("click", () => companionAction(async () => { state.codexCompanion = await api.stopCodexCompanion(); }));
     api.onStateChanged?.((nextState) => {
       const previousProvider = state?.speechInputProvider;
-      const previousAuth = JSON.stringify(state?.chatgptConnection);
       state = nextState;
-      if (state.codexAuthMode === "chatgpt" && previousAuth !== JSON.stringify(state.chatgptConnection)) refreshCodexAccount();
       if (state?.companionEnabled) closeRealtimeAudio();
       if (previousProvider === "realtime" && state?.speechInputProvider !== "realtime") closeRealtimeAudio();
       syncUi();
@@ -5785,7 +6502,7 @@
         activeStreamMode = mode;
         activeStreamTurnId = turnId;
         activeStreamWorkRunId = String(payload?.workRunId || "");
-        if (localChatSendPending) setChatHistoryView(historyViewForMode(mode));
+        if (localChatSendPending) setChatHistoryView(historyViewForMode(mode), true);
         setChatBusy(true);
         if (mode !== "chat" || !historyShowsMode("chat")) {
           streamingMessage = null;
@@ -5841,7 +6558,7 @@
           streamingMessage.classList.remove("is-thinking");
           if (!paragraph?.textContent?.trim()) streamingMessage.remove();
         }
-        setStatus($("#chatStatus"), friendlyConversationErrorMessage(payload.message), true);
+        showConversationError(payload.message);
       }
       if (["done", "error", "interrupted"].includes(phase)) {
         setChatBusy(false);
@@ -5854,6 +6571,8 @@
     });
     api.onChatHistory?.((entries) => {
       state.conversationHistory = Array.isArray(entries) ? entries : [];
+      renderContextPicker();
+      if (chatHistoryView === "timeline" && !streamingMessage && !realtimeAssistantActive) renderWorkHistory();
       if (streamingMessage || realtimeAssistantActive || chatHistoryView !== "conversation") return;
       renderedConversationCharacterId = state.characterId;
       renderConversationHistory(state.conversationHistory);
@@ -5866,7 +6585,7 @@
       workHistoryState = payload && Array.isArray(payload.runs) ? payload : { activeWorkRunId: null, runs: [] };
       if (state) state.workHistory = workHistoryState;
       syncCharacterSwitchAvailability();
-      if (chatHistoryView === "work") renderWorkHistory(workHistoryState);
+      if (chatHistoryView !== "conversation" && !streamingMessage && !realtimeAssistantActive) renderWorkHistory(workHistoryState);
     });
     api.onWebPreview?.((previewState) => {
       if (state) state.webPreview = previewState;
@@ -5883,7 +6602,7 @@
     });
     api.onCodexRealtime?.((message) => {
       handleCodexRealtimeEvent(message).catch((error) => {
-        setStatus($("#chatStatus"), friendlyConversationErrorMessage(error), true);
+        showConversationError(error);
         closeRealtimeAudio();
       });
     });
@@ -6090,6 +6809,16 @@
     $("#rlcd42VadThresholdInput").addEventListener("change", saveRlcd42Settings);
     $("#refreshRlcd42PortsButton").addEventListener("click", refreshRlcd42Ports);
     $("#provisionRlcd42WifiButton").addEventListener("click", provisionRlcd42Wifi);
+    api.onStackchanInfraredListening?.(() => {
+      if (infraredLearning) $("#infraredStatus").textContent = "受信待ち… 頭の上面中央（IR）に向けて一度押し、そのまま1秒保ってください。";
+    });
+    $("#infraredName").addEventListener("input", syncRlcd42Ui);
+    $("#infraredLearn").addEventListener("click", () => {
+      const name = $("#infraredName").value.trim();
+      void runInfrared("learn", { name, alias: $("#infraredAlias").value.trim() }, name);
+    });
+    $("#infraredDiagnose").addEventListener("click", () => runInfrared("diagnose"));
+    $("#infraredCancel").addEventListener("click", () => api.stackchanInfrared("cancel").catch(() => {}));
     $("#stackchanCameraPreview").addEventListener("click", async () => {
       const status = $("#stackchanCameraStatus");
       try {
@@ -6226,9 +6955,7 @@
       button.addEventListener("click", () => {
         closeSettingsSearch();
         const page = button.dataset.page;
-        const rememberedPage = button.classList.contains("nav-tab") ? sessionStorage.getItem("charadock.groupPage." + page) : null;
-        const rememberedGroup = settingsPanel(rememberedPage)?.closest("[data-settings-group]");
-        showPage(rememberedGroup?.dataset.settingsGroup === page ? rememberedPage : page);
+        showPage(page);
       });
       button.addEventListener("keydown", (event) => {
         const sidebar = button.classList.contains("nav-tab");
@@ -6385,20 +7112,63 @@
     });
     bindFileDropZone($("#chatForm"), addChatAttachments);
     $("#conversationHistoryTab").addEventListener("click", () => setChatHistoryView("conversation"));
-    $("#workHistoryTab").addEventListener("click", async () => {
-      workHistoryState = await api.getWorkHistory().catch(() => workHistoryState);
-      setChatHistoryView("work");
+    $("#workHistoryTab").addEventListener("click", () => setChatHistoryView("work"));
+    $("#timelineTab").addEventListener("click", () => setChatHistoryView("timeline"));
+    $("#clearHistoryFilter").addEventListener("click", () => {
+      resetHistoryFilter();
+      setChatHistoryView(chatHistoryView);
+    });
+    $("#historyWorkspace").addEventListener("change", async event => {
+      const id = event.currentTarget.value;
+      const epoch = ++historyEpoch;
+      try {
+        const result = id ? await api.getWorkHistory(id) : null;
+        if (epoch !== historyEpoch) return;
+        viewedWorkspace = id;
+        viewedHistory = result;
+        setChatHistoryView(chatHistoryView);
+      } catch (error) {
+        $("#historyWorkspace").value = viewedWorkspace;
+        setStatus($("#chatStatus"), error.message, true);
+      }
+    });
+    $("#leaveWorkspace").addEventListener("click", async () => {
+      try {
+        state = await api.leaveWorkspace();
+        closeArtifactPreview();
+        resetHistoryFilter();
+        syncUi();
+        setChatHistoryView("conversation");
+        $("#chatInput").focus();
+      } catch (error) { setStatus($("#chatStatus"), error.message, true); }
+    });
+    $("#quoteMessages").addEventListener("click", () => {
+      const selected = $$("#contextMessages input:checked").map(field => field.value.replace(/^/gm, "> "));
+      if (!selected.length) return;
+      const input = $("#chatInput");
+      const text = [input.value, ...selected].filter(Boolean).join("\n") + "\n";
+      if (text.length > input.maxLength) return setStatus($("#chatStatus"), localized("引用を短くしてください。", "Choose fewer messages."), true);
+      input.value = text;
+      $("#contextPicker").open = false;
+      for (const field of $$("#contextMessages input:checked")) field.checked = false;
+      input.focus();
     });
     $("#openChatWorkDirectoryButton").addEventListener("click", async () => {
       try { await api.openWorkDirectory(); } catch (error) { setStatus($("#chatStatus"), error.message, true); }
     });
     $("#chatWorkProjectSelect").addEventListener("change", async (event) => {
-      const previous = state.characterWorkspace?.activeProjectId || "home";
-      try { state = await api.activateWorkProject(event.currentTarget.value); closeArtifactPreview(); syncUi(); }
-      catch (error) { event.currentTarget.value = previous; setStatus($("#chatStatus"), error.message, true); }
-    });
-    $("#chooseChatWorkDirectoryButton").addEventListener("click", async () => {
-      try { state = await api.chooseWorkDirectory(); syncUi(); } catch (error) { setStatus($("#chatStatus"), error.message, true); }
+      const previous = state.interactionMode === "work" ? state.characterWorkspace?.activeProjectId || "home" : "";
+      const project = event.currentTarget.value;
+      if (project === "browse") event.currentTarget.value = previous;
+      try {
+        const before = draftOwner;
+        state = project === "browse" ? await api.chooseWorkDirectory() : await api.activateWorkProject(project);
+        syncUi();
+        if (before !== draftOwner) { closeArtifactPreview(); setChatHistoryView("timeline", true); }
+      } catch (error) {
+        $("#chatWorkProjectSelect").value = previous;
+        setStatus($("#chatStatus"), error.message, true);
+      }
     });
     $("#addCharacterProjectButton").addEventListener("click", async () => {
       try { state = await api.chooseWorkDirectory(); syncUi(); setStatus($("#characterWorkspaceStatus"), localized("担当プロジェクトを追加しました。", "Project attached.")); }
@@ -6648,16 +7418,6 @@
         setStatus($("#characterManagementStatus"), error.message, true);
       }
     });
-    $$('input[name="codexAuthMode"]').forEach((input) => input.addEventListener("change", async () => {
-      try {
-        await saveSettings();
-        ++loginPollEpoch;
-        codexModels = [];
-        await refreshCodexAccount();
-        await refreshCodexModels();
-        await refreshLiveAccount();
-      } catch (error) { syncUi(); setStatus($("#connectionStatus"), error.message, true); }
-    }));
     $("#agentBrowserEnabledToggle").addEventListener("change", async (event) => {
       const checkbox = event.currentTarget;
       const status = $("#agentBrowserSetupStatus");
@@ -6728,12 +7488,12 @@
     });
     $$('input[name="mascotPointerMode"]').forEach((input) => input.addEventListener("change", saveSettings));
     $("#ttsProviderSelect").addEventListener("change", () => {
+      syncIrodoriUi();
       $("#styleBertVits2Settings").hidden = $("#ttsProviderSelect").value !== "style-bert-vits2";
       $("#sbv2Settings").hidden = $("#ttsProviderSelect").value !== "sbv2-jp-extra";
-      $("#piperPlusSettings").hidden = $("#ttsProviderSelect").value !== "piper-plus";
       $("#supertonicSettings").hidden = $("#ttsProviderSelect").value !== "supertonic-3";
-      $("#kokoroSettings").hidden = $("#ttsProviderSelect").value !== "kokoro";
-      $("#irodoriSettings").hidden = !["irodori-webgpu", "speech-cpp"].includes($("#ttsProviderSelect").value);
+      $("#chibiSettings").hidden = $("#ttsProviderSelect").value !== "chibi-tts";
+      $("#irodoriSettings").hidden = $("#ttsProviderSelect").value !== "speech-cpp";
       if ($("#ttsProviderSelect").value !== "system") {
         setTimeout(() => {
           const scroller = $(".main-panel");
@@ -6873,46 +7633,12 @@
         setStatus($("#beatriceLibraryStatus"), error.message, true);
       }
     });
-    for (const [selector, method] of [
-      ["#piperPlusReferenceButton", "choosePiperPlusReference"],
-      ["#piperPlusReferenceClearButton", "clearPiperPlusReference"],
-      ["#piperPlusEncoderButton", "choosePiperPlusEncoder"],
-    ]) {
-      $(selector).addEventListener("click", async () => {
-        try { state = await api[method](); syncUi(); }
-        catch (error) { setStatus($("#piperPlusStatus"), error.message, true); }
-      });
-    }
-    $("#piperPlusExecutableButton").addEventListener("click", async () => {
-      try {
-        state = await api.choosePiperPlusExecutable();
-        syncUi();
-      } catch (error) {
-        setStatus($("#piperPlusStatus"), error.message, true);
-      }
-    });
-    $("#piperPlusModelButton").addEventListener("click", async () => {
-      try {
-        state = await api.choosePiperPlusModel();
-        syncUi();
-      } catch (error) {
-        setStatus($("#piperPlusStatus"), error.message, true);
-      }
-    });
     $("#supertonicModelButton").addEventListener("click", async () => {
       try {
         state = await api.chooseSupertonicModel();
         syncUi();
       } catch (error) {
         setStatus($("#supertonicStatus"), error.message, true);
-      }
-    });
-    $("#irodoriModelButton").addEventListener("click", async () => {
-      try {
-        state = await api.chooseIrodoriModel();
-        syncUi();
-      } catch (error) {
-        setStatus($("#irodoriStatus"), error.message, true);
       }
     });
     $("#irodoriReferenceButton").addEventListener("click", async () => {
@@ -6932,30 +7658,13 @@
       }
     });
     $("#irodoriModeSelect").addEventListener("change", () => {
-      $("#irodoriReferenceSettings").hidden = $("#irodoriVersionSelect").value !== "500m-v3" && $("#irodoriModeSelect").value === "design";
+      syncIrodoriUi();
       saveSettings().catch((error) => setStatus($("#irodoriStatus"), error.message, true));
     });
     $("#speechCppModelSelect").addEventListener("change", async () => {
-      $("#speechCppStepsInput").value = $("#speechCppModelSelect").value === "small" ? state.speechCppSmallSteps || 16 : state.speechCppMfSteps || 6;
+      $("#speechCppStepsInput").value = state[selectedNativeModel().steps] || selectedNativeModel().initial;
       syncIrodoriUi();
       try { await saveSettings(); } catch (error) { syncUi(); setStatus($("#ttsStatus"), error.message, true); }
-    });
-    $("#irodoriVersionSelect").addEventListener("change", async () => {
-      try {
-        syncIrodoriUi(state.irodori);
-        await saveSettings();
-        syncIrodoriUi(state.irodori);
-      } catch (error) {
-        setStatus($("#irodoriStatus"), error.message, true);
-      }
-    });
-    $("#irodoriPrecisionSelect").addEventListener("change", async () => {
-      try {
-        await saveSettings();
-        syncIrodoriUi(state.irodori);
-      } catch (error) {
-        setStatus($("#irodoriStatus"), error.message, true);
-      }
     });
     $("#irodoriVoiceRenameButton").addEventListener("click", async () => {
       const voice = state.irodori?.voices?.find((item) => item.id === state.irodori.voiceId);
@@ -7016,31 +7725,83 @@
         setStatus($("#sbv2Status"), error.message, true);
       }
     });
+    const storage = $("#voiceStorage");
+    const storageList = $("#voiceStorageList");
+    const storageStatus = $("#voiceStorageStatus");
+    const clearOld = $("#clearOldVoices");
+    const storageSize = rows => {
+      const mib = rows.reduce((sum, row) => sum + row.bytes, 0) / 1048576;
+      return mib >= 1024 ? (mib / 1024).toFixed(2) + " GiB" : Math.ceil(mib) + " MiB";
+    };
+    let storageRequest = 0;
+    let removingDownloads = false;
+    async function refreshVoiceStorage() {
+      if (removingDownloads) return;
+      const request = ++storageRequest;
+      clearOld.hidden = true;
+      storageList.replaceChildren();
+      setStatus(storageStatus, localized("容量を確認しています…", "Checking storage…"));
+      try {
+        const rows = await api.voiceStorage();
+        if (request !== storageRequest) return;
+        const old = rows.filter(row => row.retired && row.safe && !row.users.length);
+        const total = storageSize(rows);
+        setStatus(storageStatus, localized("合計 " + total + " · 整理できる旧モデル " + storageSize(old),
+          "Total " + total + " · Removable legacy models " + storageSize(old)));
+        for (const row of rows) {
+          const line = document.createElement("div");
+          line.className = "voice-choice";
+          const text = document.createElement("div");
+          text.textContent = row.label + " · " + storageSize([row]);
+          const status = document.createElement("small");
+          status.textContent = row.users.length ? localized("使用中 · ", "Used by · ") + row.users.join(", ")
+            : !row.safe ? localized("管理対象外のファイルあり", "Contains unmanaged files")
+            : row.retired ? localized("旧モデル", "Legacy") : localized("未使用", "Unused");
+          text.append(status);
+          line.append(text);
+          if (row.safe && !row.users.length) {
+            const button = document.createElement("button");
+            button.className = "button button-quiet";
+            button.type = "button";
+            button.textContent = localized("整理", "Remove");
+            button.onclick = () => removeDownloads([row]);
+            line.append(button);
+          }
+          storageList.append(line);
+        }
+        clearOld.hidden = !old.length;
+        clearOld.onclick = () => removeDownloads(old);
+      } catch (error) { setStatus(storageStatus, error.message, true); }
+    }
+    async function removeDownloads(rows) {
+      const labels = rows.map(row => row.label).join("\n");
+      if (!window.confirm(localized("次のモデルをごみ箱に移しますか？", "Move these models to the trash?") +
+        " (" + storageSize(rows) + ")\n" + labels)) return;
+      removingDownloads = true;
+      ++storageRequest;
+      storageList.replaceChildren();
+      clearOld.hidden = true;
+      setStatus(storageStatus, localized("整理しています…", "Moving to trash…"));
+      let failure;
+      try {
+        for (const row of rows) state = await api.removeTtsModel(row.id);
+        syncUi();
+      } catch (error) { failure = error; }
+      finally { removingDownloads = false; }
+      await refreshVoiceStorage();
+      if (failure) setStatus(storageStatus, failure.message, true);
+    }
+    storage.addEventListener("voice-storage-change", refreshVoiceStorage);
+    storage.addEventListener("toggle", () => { if (storage.open) refreshVoiceStorage(); });
     for (const { prefix, provider } of [
       { prefix: "speechCpp", provider: "speech-cpp" },
-      { prefix: "piperPlus", provider: "piper-plus" },
       { prefix: "supertonic", provider: "supertonic-3" },
-      { prefix: "kokoro", provider: "kokoro" },
-      { prefix: "irodori", provider: "irodori-webgpu" },
-      { prefix: "irodoriV3", provider: "irodori-500m-v3" },
     ]) {
       $(`#${prefix}ModelDownloadButton`).addEventListener("click", async () => {
-        const selectedProvider = prefix === "speechCpp" ? selectedSpeechCppProvider() : prefix === "irodori" && $("#irodoriVersionSelect").value === "v4-anime" ? "irodori-anime-int4" : prefix === "irodori" && $("#irodoriPrecisionSelect").value === "int4"
-          ? "irodori-webgpu-int4" : provider;
+        const selectedProvider = prefix === "speechCpp" ? selectedSpeechCppProvider() : provider;
+        const stateKey = prefix;
+        const sampleKey = nativeSampleKeys[selectedProvider] || "sampleModel";
         try {
-          if (selectedProvider === "piper-plus" && !window.confirm(localized(
-            "つくよみちゃんコーパスのクレジットと利用条件を確認し、同意してダウンロードしますか？",
-            "Have you reviewed and accepted the Tsukuyomi-chan Corpus credits and terms, and do you want to download it?",
-          ))) return;
-          if (["irodori-webgpu", "irodori-webgpu-int4", "irodori-anime-int4", "irodori-500m-v3"].includes(selectedProvider) && !window.confirm(localized(
-            "Irodori TTSの利用条件を守り、本人の明示的な同意がある音声だけを参照に使いますか？",
-            "Will you follow the Irodori TTS terms and only use reference voices with the speaker's explicit consent?",
-          ))) return;
-          const stateKey = { "speech-cpp": "speechCpp", "speech-cpp-small": "speechCpp", "piper-plus": "piperPlus", "supertonic-3": "supertonic", "irodori-webgpu": "irodori", "irodori-anime-int4": "irodori", "irodori-webgpu-int4": "irodori", "irodori-500m-v3": "irodori", kokoro: "kokoro" }[selectedProvider];
-          const sampleKey = selectedProvider === "irodori-anime-int4" ? "animeSampleModel" : selectedProvider === "irodori-500m-v3" ? "v3SampleModel"
-            : selectedProvider === "irodori-webgpu-int4" ? "int4SampleModel"
-              : selectedProvider === "irodori-webgpu" ? "fp16SampleModel"
-                : selectedProvider === "speech-cpp-small" ? "smallSampleModel" : selectedProvider === "speech-cpp" ? "mfSampleModel" : "sampleModel";
           syncTtsSampleModelUi(prefix, {
             ...(state[stateKey]?.[sampleKey] || {}),
             downloading: true,
@@ -7054,24 +7815,66 @@
         }
       });
       $(`#${prefix}ModelRemoveButton`).addEventListener("click", async () => {
-        const selectedProvider = prefix === "speechCpp" ? selectedSpeechCppProvider() : prefix === "irodori" && $("#irodoriVersionSelect").value === "v4-anime" ? "irodori-anime-int4" : prefix === "irodori" && $("#irodoriPrecisionSelect").value === "int4"
-          ? "irodori-webgpu-int4" : provider;
-        const stateKey = { "speech-cpp": "speechCpp", "speech-cpp-small": "speechCpp", "piper-plus": "piperPlus", "supertonic-3": "supertonic", "irodori-webgpu": "irodori", "irodori-anime-int4": "irodori", "irodori-webgpu-int4": "irodori", "irodori-500m-v3": "irodori", kokoro: "kokoro" }[selectedProvider];
-        const sampleKey = selectedProvider === "irodori-anime-int4" ? "animeSampleModel" : selectedProvider === "irodori-500m-v3" ? "v3SampleModel"
-          : selectedProvider === "irodori-webgpu-int4" ? "int4SampleModel"
-            : selectedProvider === "irodori-webgpu" ? "fp16SampleModel"
-                : selectedProvider === "speech-cpp-small" ? "smallSampleModel" : selectedProvider === "speech-cpp" ? "mfSampleModel" : "sampleModel";
-        const label = state[stateKey]?.[sampleKey]?.label || "ダウンロード済みモデル";
-        if (!window.confirm(localized(`${label}を端末から削除しますか？`, `Delete ${label} from this device?`))) return;
-        try {
-          state = await api.removeTtsModel(selectedProvider);
+        if (storage.open) refreshVoiceStorage();
+        storage.open = true;
+        storage.scrollIntoView({ block: "center" });
+      });
+    }
+    $("#testMic").addEventListener("click", testMicrophone);
+    window.addEventListener("pagehide", stopMicTest);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stopMicTest(); });
+    $("#prepareCurrentVoice").addEventListener("click", () => {
+      const target = document.getElementById(state.voicePreviewIssue?.target || state.ttsSetupIssue?.target);
+      jumpToSettingsTarget(target || $("#ttsProviderSelect"), $("#ttsProviderSelect"));
+    });
+    $("#continueText").addEventListener("click", async () => {
+      try {
+        state = await api.skipVoiceSetup();
+        syncUi();
+      } catch (error) { setStatus($("#ttsStatus"), error.message, true); return; }
+      showPage("chat");
+      $("#chatInput").focus();
+    });
+    $("#importVoiceChoice").addEventListener("click", async () => {
+      try {
+        if (!state.sbv2?.models?.length) {
+          const imported = await api.chooseSbv2Model();
+          if (!imported.sbv2?.models?.length) return;
+          state = imported;
           syncUi();
-        } catch (error) {
-          setStatus($(`#${prefix}ModelDownloadStatus`), error.message, true);
         }
+        $("#ttsProviderSelect").value = "sbv2-jp-extra";
+        await saveSettings();
+        $("#voiceChoices").open = false;
+        jumpToSettingsTarget(state.sbv2?.models?.length ? $("#sbv2ModelSelect") : $("#sbv2ModelAddButton"), $("#ttsProviderSelect"));
+      } catch (error) { syncUi(); setStatus($("#ttsStatus"), error.message, true); }
+    });
+    for (const [id, provider] of [["chibiVoiceChoice","chibi-tts"], ["referenceVoiceChoice","speech-cpp"]]) {
+      $("#" + id).addEventListener("click", async () => {
+        $("#ttsProviderSelect").value = provider;
+        if (provider === "speech-cpp") $("#irodoriModeSelect").value = "reference";
+        try {
+          await saveSettings();
+          $("#voiceChoices").open = false;
+          if (provider === "speech-cpp" && state.voicePreviewIssue) {
+            const next = document.getElementById(state.voicePreviewIssue.target) || $("#irodoriVoiceSelect");
+            jumpToSettingsTarget(next, $("#speechCppModelSelect"));
+          }
+        } catch (error) { syncUi(); setStatus($("#ttsStatus"), error.message, true); }
+      });
+    }
+    for (const id of ["standardRoute","liveRoute"]) {
+      $("#" + id).addEventListener("click", () => {
+        const select = $("#speechInputProviderSelect");
+        const next = id === "liveRoute" ? "realtime" : state.standardSpeechInputProvider || "browser";
+        if ((id === "liveRoute") === (state.speechInputProvider === "realtime")) return;
+        select.value = next;
+        select.dispatchEvent(new Event("change", {bubbles:true}));
       });
     }
     $("#speechInputProviderSelect").addEventListener("change", async () => {
+      stopMicTest();
+      $("#standardRoute").disabled = $("#liveRoute").disabled = true;
       syncSpeechEnhancementUi();
       $("#sherpaOnnxSettings").hidden = $("#speechInputProviderSelect").value !== "sherpa-onnx";
       $("#streamingSpeechSettings").hidden = $("#speechInputProviderSelect").value !== "streaming-local";
@@ -7085,49 +7888,11 @@
         }
         await saveSettings();
       } catch (error) {
+        syncUi();
         setStatus($("#voiceInputStatus"), error.message, true);
-      }
+      } finally { $("#standardRoute").disabled = $("#liveRoute").disabled = false; }
     });
-    const haruVoice = $("#haruOutputVoiceSelect");
-    haruVoice.addEventListener("change", async () => {
-      const previousVoice = state.haruOutputVoice;
-      const nextVoice = haruVoice.value;
-      state.haruOutputVoice = nextVoice;
-      syncHaruUi();
-      try {
-        await api.setHaruOutputVoice(nextVoice);
-      } catch (error) {
-        if (state.haruOutputVoice === nextVoice) state.haruOutputVoice = previousVoice;
-        syncHaruUi();
-        setStatus($("#haruStatus"), error.message, true);
-      }
-    });
-    for (const [selector, action] of [
-      ["#haruDownloadButton", async () => { state.haru = await api.downloadHaru(); }],
-      ["#haruOpenButton", async () => {
-        $("#speechInputProviderSelect").value = "haru";
-        await saveSettings();
-        await api.controlMascotWindow("openChat");
-      }],
-      ["#haruRemoveButton", async () => {
-        if (window.confirm(localized("Haru 4Bのモデルを端末から削除しますか？", "Delete the Haru 4B model from this device?"))) {
-          state.haru = await api.removeHaru();
-        }
-      }],
-    ]) {
-      $(selector).addEventListener("click", async () => {
-        haruBusy = true;
-        syncHaruUi();
-        let failure;
-        try { await action(); } catch (error) { failure = error; }
-        finally {
-          haruBusy = false;
-          syncHaruUi();
-          if (failure) setStatus($("#haruStatus"), failure.message, true);
-        }
-      });
-    }
-    $("#speechEnhancementToggle").addEventListener("change", async () => {
+    for (const input of [$("#speechEnhancementToggle"), $("#inworldSavaToggle")]) input.addEventListener("change", async () => {
       try {
         if (streamingSpeechSessionId) await stopStreamingSpeechInput({ cancel: true });
         await saveSettings();
@@ -7224,7 +7989,7 @@
     $("#streamingSpeechModelRemoveButton").addEventListener("click", async () => {
       const modelId = $("#streamingSpeechModelSelect").value;
       const selected = state.streamingSpeechModel?.models?.find((item) => item.modelId === modelId);
-      const label = selected?.label || localized("ダウンロード済みモデル", "the downloaded model");
+      const label = (state.language === "en" ? selected?.labelEn : selected?.label) || localized("ダウンロード済みモデル", "the downloaded model");
       if (!window.confirm(localized(`${label}を削除しますか？`, `Delete ${label}?`))) return;
       try {
         state.streamingSpeechModel = await api.removeStreamingSpeechModel(modelId);
@@ -7234,19 +7999,21 @@
         setStatus($("#voiceInputStatus"), error.message, true);
       }
     });
-    ["#speechCppStepsInput", "#styleBertVits2UrlInput", "#styleBertVits2ModelIdInput", "#styleBertVits2SpeedInput", "#sbv2ModelSelect", "#sbv2StyleSelect", "#sbv2StyleWeightInput", "#sbv2SpeedInput", "#sbv2DeviceSelect", "#piperPlusSpeedInput", "#piperPlusReferenceEnabledInput", "#supertonicVoiceSelect", "#supertonicSpeedInput", "#supertonicStepsInput", "#kokoroVoiceSelect", "#kokoroSpeedInput", "#kokoroDeviceSelect", "#irodoriSpeedInput", "#irodoriSamplingModeSelect", "#irodoriStepsInput", "#irodoriSeedInput", "#irodoriCaptionInput", "#irodoriAutoEmotionToggle", "#irodoriEmotionStrengthSelect", "#englishPronunciationDictionaryInput"]
+    ["#speechCppRuntimeSelect", "#speechCppPddDecoderSelect", "#speechCppStepsInput", "#styleBertVits2UrlInput", "#styleBertVits2ModelIdInput", "#styleBertVits2SpeedInput", "#sbv2ModelSelect", "#sbv2StyleSelect", "#sbv2StyleWeightInput", "#sbv2SpeedInput", "#sbv2DeviceSelect", "#supertonicVoiceSelect", "#supertonicSpeedInput", "#supertonicStepsInput", "#chibiVoiceSelect", "#chibiSpeedInput", "#irodoriSpeedInput", "#irodoriSeedInput", "#irodoriCaptionInput", "#irodoriAutoEmotionToggle", "#irodoriEmotionStrengthSelect", "#englishPronunciationDictionaryInput"]
       .forEach((selector) => $(selector).addEventListener("change", () => {
-        if (selector === "#irodoriAutoEmotionToggle") syncIrodoriUi();
+        if (selector === "#irodoriAutoEmotionToggle" || selector === "#speechCppRuntimeSelect") syncIrodoriUi();
         saveSettings().catch((error) => setStatus($("#ttsStatus"), error.message, true));
       }));
-    $("#ttsTestButton").addEventListener("click", async () => {
-      try {
-        await saveSettings();
-        await speakResponse("音声テストです。これからよろしくね。");
-      } catch (error) {
-        setStatus($("#ttsStatus"), error.message, true);
-      }
-    });
+    for (const [id, preview] of [["ttsTestButton", true], ["chibiVoicePreview", "chibi-tts"], ["referenceVoicePreview", "reference"]]) {
+      $("#" + id).addEventListener("click", async () => {
+        try {
+          await previewVoice(localized("こんにちは。今日は何をしようか？", "Hi! What shall we do today?"), preview, $("#" + id));
+        } catch (error) {
+          resetPreviewButton();
+          setStatus($("#ttsStatus"), error.message, true);
+        }
+      });
+    }
     $("#mouseFollowToggle").addEventListener("change", () => {
       saveSettings().catch((error) => setStatus($("#pointerSettingsStatus"), error.message, true));
     });
@@ -7284,7 +8051,7 @@
         $("#codexLiveAccountState").textContent = localized("ブラウザでログインしてください。", "Complete sign-in in your browser.");
         for (let attempt = 0; attempt < 150; attempt++) {
           await new Promise(resolve => setTimeout(resolve, 2000));
-          if (await refreshLiveAccount()) { if (state.codexAuthMode === "codex") await refreshCodexAccount(); return; }
+          if (await refreshLiveAccount()) { await refreshCodexAccount(); return; }
         }
       } catch (error) { $("#codexLiveAccountState").textContent = error.message; }
       finally { $("#codexLiveLoginButton").disabled = Boolean(liveAccount?.signedIn); }
@@ -7331,12 +8098,12 @@
     $("#codexLoginButton").addEventListener("click", async () => {
       try {
         if ($("#codexLoginButton").dataset.action === "logout") {
-          if (state.codexAuthMode !== "chatgpt" && !window.confirm(localized(
-            "ChatGPTからログアウトします。Codex CLI全体のログインも解除されます。続けますか？",
-            "Sign out of ChatGPT? This also signs the entire Codex CLI out. Continue?",
+          if (!window.confirm(localized(
+            "Codexからログアウトします。Codex CLI全体のログインも解除されます。続けますか？",
+            "Sign out of Codex? This also signs the entire Codex CLI out. Continue?",
           ))) return;
           $("#codexLoginButton").disabled = true;
-          setStatus($("#connectionStatus"), "ChatGPTからログアウトしています…");
+          setStatus($("#connectionStatus"), "Codexからログアウトしています…");
           ++loginPollEpoch;
           await api.logoutCodex();
           await refreshCodexAccount();
@@ -7344,7 +8111,7 @@
           setStatus($("#connectionStatus"), localized("接続を解除しました。", "Disconnected."));
           return;
         }
-        setStatus($("#connectionStatus"), "ChatGPTログインをブラウザで開いています…");
+        setStatus($("#connectionStatus"), "Codexのログインページを開いています…");
         await api.startCodexLogin();
         setStatus($("#connectionStatus"), "ブラウザでログインを完了してください。この画面で自動確認します。");
         waitForCodexLogin();
@@ -7354,23 +8121,43 @@
       }
     });
     $("#onboardingLoginButton").addEventListener("click", async () => {
+      if (codexAccount?.signedIn || onboardingLoginStarting) return;
+      if (onboardingLoginPending) {
+        ++loginPollEpoch;
+        onboardingLoginPending = false;
+        await refreshCodexAccount();
+        return;
+      }
+      if (accountCheckError) { await refreshCodexAccount(); return; }
+      onboardingLoginStarting = true;
+      $("#onboardingLoginButton").disabled = true;
       try {
-        if (codexAccount?.signedIn) return;
-        $("#onboardingLoginButton").disabled = true;
         if (!state.codexAvailable) {
           $("#onboardingAccountState").textContent = localized("Codexを再確認しています…", "Checking for Codex again…");
           state = await api.detectCodex();
           syncUi();
-          if (!state.codexAvailable) return;
-          if (await refreshCodexAccount()) return;
+          if (!state.codexAvailable || await refreshCodexAccount()) return;
         }
-        $("#onboardingAccountState").textContent = localized("ブラウザでログインを開始しています…", "Opening sign-in in your browser…");
         await api.startCodexLogin();
-        $("#onboardingAccountState").textContent = localized("ブラウザでログインを完了してください。自動で確認します。", "Complete sign-in in your browser. This screen will update automatically.");
-        waitForCodexLogin();
       } catch (error) {
-        $("#onboardingLoginButton").disabled = false;
-        $("#onboardingAccountState").textContent = error.message;
+        $("#onboardingError").textContent = error.message;
+        return;
+      } finally {
+        onboardingLoginStarting = false;
+        syncOnboardingReadiness();
+      }
+      $("#onboardingError").textContent = "";
+      onboardingLoginPending = true;
+      syncOnboardingReadiness();
+      const polling = waitForCodexLogin();
+      const epoch = loginPollEpoch;
+      try {
+        await polling;
+      } finally {
+        if (epoch === loginPollEpoch) {
+          onboardingLoginPending = false;
+          syncOnboardingReadiness();
+        }
       }
     });
     $("#onboardingInstallDesktopButton").addEventListener("click", () => api.openExternalUrl(CODEX_WINDOWS_APP_URL));
@@ -7381,26 +8168,142 @@
       button.textContent = localized("コピーしました", "Copied");
       setTimeout(() => { button.textContent = localized("コマンドをコピー", "Copy command"); }, 1800);
     });
-    $("#onboardingOpenConnectionButton").addEventListener("click", async () => {
-      state = await api.completeOnboarding(true);
-      syncOnboarding();
-      showPage("connection");
+    const firstMessage = $("#onboardingMessage");
+    firstMessage.addEventListener("input", () => {
+      const hasMessage = Boolean(firstMessage.value.trim());
+      $("#onboardingSendButton").disabled = !hasMessage;
+      $("#onboardingChatForm [role='group']").hidden = hasMessage;
     });
+    firstMessage.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+      event.preventDefault();
+      if (!event.repeat) firstMessage.form.requestSubmit();
+    });
+    $("#onboardingChatForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = firstMessage.value.trim();
+      if (text) void finishOnboarding("chat", text);
+    });
+    $$("[data-conversation-starter]").forEach((button) => button.addEventListener("click", () => {
+      void finishOnboarding("chat", button.textContent.trim());
+    }));
+    window.speechSynthesis?.addEventListener("voiceschanged", syncMissingVoiceNotice);
+    async function downloadVad() {
+      if (vadDownloadPending) return;
+      vadDownloadPending = true;
+      vadDownloadError = "";
+      syncMissingVoiceNotice();
+      try {
+        await api.downloadSileroVad();
+        state = await api.getState();
+      } catch (error) {
+        vadDownloadError = error.message;
+      } finally {
+        vadDownloadPending = false;
+        syncMissingVoiceNotice();
+      }
+    }
+    $("#firstMic").addEventListener("click", toggleFirstMic);
+    $("#firstVoice").addEventListener("toggle", event => {
+      if (!event.currentTarget.open) stopFirstVoice();
+      syncFirstVoice();
+    });
+    $("#firstPreview").addEventListener("click", async event => {
+      const button = event.currentTarget;
+      try {
+        await previewVoice(localized("こんにちは。今日は何をしようか？", "Hi! What shall we do today?"),
+          button.dataset.system === "true" ? "system" : true, button);
+      } catch (error) {
+        resetPreviewButton();
+        setStatus($("#firstPreviewStatus"), friendlyTtsErrorMessage(error), true);
+      }
+    });
+    $("#firstUseWindows").addEventListener("click", () => $("#useSystemVoice").click());
+    $("#firstMicSettings").addEventListener("click", () => visitSetupSetting("#recognitionDetails"));
+    $("#onboardingDownloadVad").addEventListener("click", downloadVad);
+    $("#settingsDownloadVad").addEventListener("click", downloadVad);
+    api.onMaaiVapProgress(progress => {
+      if (!progress?.totalBytes) return;
+      $("#maaiVapStatus").textContent = localized("取得中", "Downloading") + " " +
+        Math.floor(100 * progress.receivedBytes / progress.totalBytes) + "%";
+    });
+    async function changeVap(action) {
+      if (vapPending) return;
+      vapPending = true;
+      syncVap();
+      $("#maaiVapStatus").textContent = localized("準備中…", "Preparing…");
+      let error;
+      try { state = await api.setMaaiVap(action); }
+      catch (cause) { error = cause; }
+      finally {
+        vapPending = false;
+        syncMissingVoiceNotice();
+        if (error) $("#maaiVapStatus").textContent = error.message;
+      }
+    }
+    $("#maaiVapSelect").addEventListener("change", event => changeVap(event.target.value === "on" ? "enable" : "disable"));
+    $("#maaiVapRemove").addEventListener("click", () => changeVap("remove"));
+    $("#skipVoiceSetup").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        state = await api.skipVoiceSetup();
+        syncMissingVoiceNotice();
+        const focus = $("#onboarding").hidden ? $("#chatInput") : $("#onboardingChatForm").hidden
+          ? $("#onboardingNextButton") : $("#onboardingMessage");
+        focus.focus({ preventScroll: true });
+      } catch (error) {
+        setStatus($("#onboarding").hidden ? $("#chatStatus") : $("#onboardingError"), error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    $("#openMissingVoiceSetting").addEventListener("click", () => {
+      const target = state?.ttsSetupIssue && document.getElementById(state.ttsSetupIssue.target);
+      if (!target) return;
+      if (!$("#onboarding").hidden) {
+        onboardingInSettings = true;
+        syncOnboarding();
+      }
+      jumpToSettingsTarget(target, $("#ttsProviderSelect"));
+    });
+    $("#useSystemVoice").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      $("#firstUseWindows").disabled = true;
+      try {
+        state = await api.useSystemVoice({ characterId: state.characterId, provider: state.ttsProvider });
+        syncUi();
+        const input = $("#onboarding").hidden ? $("#chatInput") : $("#onboardingMessage");
+        if (input.getClientRects().length) input.focus();
+      } catch (error) {
+        setStatus($("#onboarding").hidden ? $("#missingVoiceReason") : $("#firstPreviewStatus"), error.message, true);
+      } finally {
+        button.disabled = false;
+        syncFirstVoice();
+      }
+    });
+    const visitSetupSetting = (target) => {
+      onboardingInSettings = true;
+      syncOnboarding();
+      jumpToSettingsTarget($(target));
+    };
+    $("#onboardingOpenConnectionButton").addEventListener("click", () => visitSetupSetting("#chatWorkSignInCard"));
+    $("#resumeOnboardingButton").addEventListener("click", () => {
+      onboardingInSettings = false;
+      syncOnboarding();
+    });
+    $("#onboardingCustomizeButton").addEventListener("click", () => setOnboardingStep(onboardingStep + 1));
     $("#onboardingBackButton").addEventListener("click", () => setOnboardingStep(onboardingStep - 1));
     $("#onboardingNextButton").addEventListener("click", async () => {
-      if (onboardingStep < 2) setOnboardingStep(onboardingStep + 1);
+      if (onboardingStep < 2) await finishOnboarding();
       else await startOnboardingFirstWork();
     });
-    $("#onboardingSkipButton").addEventListener("click", finishOnboarding);
-    $("#onboardingFinishWithoutMissionButton").addEventListener("click", finishOnboarding);
-    $("#onboardingOpenGeneratorButton").addEventListener("click", async () => {
-      state = await api.completeOnboarding(true);
-      syncOnboarding();
-      jumpToSettingsTarget($("#avatarGeneratorCard"));
-    });
+    $("#onboardingSkipButton").addEventListener("click", () => finishOnboarding("connection"));
+    $("#onboardingFinishWithoutMissionButton").addEventListener("click", () => finishOnboarding());
+    $("#onboardingOpenGeneratorButton").addEventListener("click", () => visitSetupSetting("#avatarGeneratorCard"));
     $("#onboardingFirstWorkGoal").addEventListener("input", syncOnboardingStepAvailability);
     $$("input[name='onboardingDelivery']").forEach((input) => input.addEventListener("change", () => {
-      onboardingDeliveryTouched = true;
       syncOnboardingDelivery();
     }));
     $$('[data-onboarding-goal]').forEach((button) => button.addEventListener("click", () => {
@@ -7414,8 +8317,9 @@
     }));
     $("#reopenOnboardingButton").addEventListener("click", async () => {
       state = await api.completeOnboarding(false);
+      onboardingInSettings = false;
+      sessionStorage.removeItem(setupReturnStepKey);
       onboardingStep = 0;
-      onboardingDeliveryTouched = false;
       syncOnboarding();
     });
     $("#refreshDiagnosticsButton").addEventListener("click", refreshSupportDiagnostics);
@@ -7460,13 +8364,14 @@
     $("#sizeUpButton").addEventListener("click", () => api.controlMascotWindow("sizeUp"));
     $("#resetPositionButton").addEventListener("click", () => api.controlMascotWindow("resetPosition"));
     $("#onboarding").addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         finishOnboarding();
         return;
       }
       if (event.key !== "Tab") return;
-      const focusable = $$("#onboarding button:not(:disabled), #onboarding input:not(:disabled), #onboarding [tabindex='0']").filter((item) => item.offsetParent !== null);
+      const focusable = $$("#onboarding button:not(:disabled), #onboarding input:not(:disabled), #onboarding textarea:not(:disabled), #onboarding [tabindex='0']").filter((item) => item.offsetParent !== null);
       if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable.at(-1);
@@ -7489,13 +8394,10 @@
     if (!api) throw new Error("Electron bridge is unavailable");
     state = await api.getState();
     api.onNavigateSettings?.(({ page } = {}) => showPage(page));
-    api.onHaruProgress?.((model) => {
-      state.haru = model;
-      syncHaruUi(model);
-    });
     api.onSherpaModelProgress((model) => {
       state.sherpaModel = model;
       syncSherpaModelUi(model);
+      if (firstMicPreparing) syncFirstVoice();
     });
     api.onSpeechEnhancementProgress((model) => {
       state.speechEnhancement = model;
@@ -7504,34 +8406,19 @@
     api.onStreamingSpeechModelProgress((model) => {
       state.streamingSpeechModel = model;
       syncStreamingSpeechModelUi(model);
+      if (firstMicPreparing) syncFirstVoice();
     });
     api.onTtsModelProgress((model) => {
-      const mapping = {
-        "piper-plus": ["piperPlus", "piperPlus"],
+      const mapping = nativeSampleKeys[model?.provider] ? ["speechCpp", "speechCpp"] : {
         "supertonic-3": ["supertonic", "supertonic"],
-        kokoro: ["kokoro", "kokoro"],
-        "speech-cpp": ["speechCpp", "speechCpp"],
-        "speech-cpp-small": ["speechCpp", "speechCpp"],
-        "irodori-webgpu": ["irodori", "irodori"],
-        "irodori-anime-int4": ["irodori", "irodori"], "irodori-webgpu-int4": ["irodori", "irodori"],
-        "irodori-500m-v3": ["irodori", "irodoriV3"],
       }[model?.provider];
       if (!mapping) return;
       state[mapping[0]] ||= {};
-      const sampleKey = model?.provider === "irodori-anime-int4" ? "animeSampleModel" : model?.provider === "irodori-500m-v3" ? "v3SampleModel"
-        : model?.provider === "irodori-webgpu-int4" ? "int4SampleModel"
-          : model?.provider === "irodori-webgpu" ? "fp16SampleModel"
-            : model?.provider === "speech-cpp-small" ? "smallSampleModel" : model?.provider === "speech-cpp" ? "mfSampleModel" : "sampleModel";
+      const sampleKey = nativeSampleKeys[model?.provider] || "sampleModel";
       state[mapping[0]][sampleKey] = model;
-      if (model?.provider === (state.irodoriVersion === "v4-anime" ? "irodori-anime-int4" : state.irodoriPrecision === "int4" ? "irodori-webgpu-int4" : "irodori-webgpu")) {
-        state[mapping[0]].sampleModel = model;
-      }
-      const selectedIrodoriProvider = $("#irodoriVersionSelect").value === "v4-anime"
-        ? "irodori-anime-int4"
-        : $("#irodoriPrecisionSelect").value === "int4" ? "irodori-webgpu-int4" : "irodori-webgpu";
       if (mapping[1] === "speechCpp") {
         if (model.provider === selectedSpeechCppProvider()) { state.speechCpp.sampleModel = model; syncTtsSampleModelUi("speechCpp", model); }
-      } else if (mapping[1] !== "irodori" || model.provider === selectedIrodoriProvider) {
+      } else {
         syncTtsSampleModelUi(mapping[1], model);
       }
     });

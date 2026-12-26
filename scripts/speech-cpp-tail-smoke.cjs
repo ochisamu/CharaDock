@@ -3,10 +3,14 @@
 const fs=require("node:fs"),path=require("node:path"),{pathToFileURL}=require("node:url");
 const [source,profile,output]=process.argv.slice(2);fs.mkdirSync(output,{recursive:true});
 const {SpeechCppClient,waveDataUrl}=require(path.join(source,"desktop/lib/speech-cpp-client.cjs"));
-const {splitIrodoriText}=require(path.join(source,"desktop/lib/irodori-webgpu.cjs"));
+const {splitIrodoriText}=require(path.join(source,"desktop/lib/irodori-text.cjs"));
 const {dynamicIrodoriCaption}=require(path.join(source,"desktop/lib/irodori-caption.cjs"));
 const p=JSON.parse(fs.readFileSync(path.join(profile,"preferences.json"))),voice=p.characterTtsProfiles[p.characterId];
-const options={...require(path.join(source,"desktop/lib/speech-cpp-settings.cjs")).speechCppConfiguration(p),referenceAudioPath:path.join(profile,"irodori-voices",voice.irodoriVoiceId+".wav"),mode:voice.irodoriMode,playbackRate:p.irodoriSpeed,seed:p.irodoriSeed};
+const {EmbeddedTtsModels}=require(path.join(source,"desktop/lib/tts-model-download.cjs"));
+const {speechCppConfiguration,speechCppVariant,SPEECH_CPP_VARIANTS}=require(path.join(source,"desktop/lib/speech-cpp-settings.cjs"));
+const variant=speechCppVariant(voice.speechCppModelVariant??p.speechCppModelVariant);
+const installed=new EmbeddedTtsModels(path.join(profile,"tts-models")).installedPaths(SPEECH_CPP_VARIANTS[variant].provider);
+const options={...speechCppConfiguration({...p,speechCppModelVariant:variant},installed),referenceAudioPath:path.join(profile,"irodori-voices",voice.irodoriVoiceId+".wav"),mode:voice.irodoriMode,playbackRate:p.irodoriSpeed,seed:p.irodoriSeed};
 const client=new SpeechCppClient();let recognizer;
 const baselineIndex=process.argv.indexOf("--baseline"),baseline=baselineIndex<0?"":process.argv[baselineIndex+1];
 function asr(wav,paddingSeconds=.9){
@@ -16,7 +20,7 @@ function asr(wav,paddingSeconds=.9){
  const stream=recognizer.createStream();stream.acceptWaveform({sampleRate:16000,samples});recognizer.decode(stream);return recognizer.getResult(stream).text;
 }
 (async()=>{
- const {findTrailingUtteranceCutoff,shouldTrimTrailingUtterance}=await import(pathToFileURL(path.join(source,"desktop/irodori/voicedesign-pipeline.mjs")));
+ const {findTrailingUtteranceCutoff,shouldTrimTrailingUtterance}=await import(pathToFileURL(path.join(source,"desktop/irodori/tail-policy.mjs")));
  const results=[];
  const inputTexts=["音声テストです。これからよろしくね。","新しい音声を、スマートフォンからも聞けるよ。","うん、これから確認するね。","スマートフォンから聞けるよ。"];
  for(const seed of [options.seed,42,1])for(const input of inputTexts){

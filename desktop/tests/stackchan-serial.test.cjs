@@ -723,3 +723,52 @@ test("RLCD and StackChan retain independent profiles and encrypted keys", () => 
   assert.equal(reloaded.getDevicePairingToken("rlcd42-default"),"aa".repeat(32));
   assert.equal(reloaded.getDevicePairingToken("stackchan-default"),"bb".repeat(32));
 });
+
+test("StackChan taps are explicit manual captures with host endpointing, holds keep release-to-end", async () => {
+  const starts = [];
+  const gateway = new StackchanSerialGateway({onPttStart: options => starts.push(options), onPttEnd: () => {}});
+  gateway.capabilities = {capabilities:{audio:{tapHostVad:true}}};
+  for (const origin of [3,1]) {
+    gateway.handleFrame({ type: FRAME_TYPES.PTT_START, sequence: origin, payload: Buffer.from([origin]) });
+    gateway.handleFrame({ type: FRAME_TYPES.PTT_END, sequence: origin+1, payload: Buffer.alloc(0) });
+    await gateway.captureQueue;
+  }
+  assert.deepEqual(starts, [{manual:true,tap:true,sequence:3}, {manual:true,sequence:1}]);
+});
+
+test("capable USB StackChan compresses buffered audio and staging with one ordered idempotent retry", async () => {
+  const gateway = new StackchanSerialGateway();
+  gateway.transport = "usb";
+  gateway.connectionState = "ready";
+  gateway.capabilities = { capabilities:{ audio:{
+    playback:true, playbackStatus:true, completePlaybackSamples:262144, stagedPlaybackSamples:262144,
+    preferPcm16ForBufferedSpeech:true, imaAdpcm:true, usbBufferedAdpcm:true, maxAdpcmPcmBytes:12288,
+  } } };
+  const sent = [];
+  let dropped;
+  gateway.writeFramesWithAck = async frames => {
+    assert.equal(frames.length,1);
+    const frame = frames[0];
+    assert.ok(frame.payload.length <= 4096);
+    if (frame.type === FRAME_TYPES.AUDIO_STAGE_CHUNK && !dropped) {
+      dropped = frame;
+      throw Object.assign(new Error("lost ACK"),{ code:"DEVICE_RESPONSE_TIMEOUT" });
+    }
+    sent.push(frame);
+    return [{sequence:frame.sequence}];
+  };
+  const pcm = Buffer.alloc(32000,11);
+  const generation = await gateway.beginPcm16Playback(16000,16000);
+  assert.equal(gateway.activePlayback.beginPayload[10],7);
+  await gateway.transferPcm16Playback(pcm,generation);
+  await gateway.stagePcm16(pcm,gateway.activePlayback);
+  for (const type of [FRAME_TYPES.AUDIO_CHUNK,FRAME_TYPES.AUDIO_STAGE_CHUNK]) {
+    const chunks = sent.filter(x => x.type === type);
+    assert.equal(chunks.length,3);
+    assert.equal(chunks.reduce((n,c)=>n+c.payload.readUInt16LE(0),0),16000);
+    assert.ok(chunks.reduce((n,c)=>n+c.payload.length,0) < 8100);
+    if (type === FRAME_TYPES.AUDIO_STAGE_CHUNK) assert.deepEqual(chunks[0],dropped);
+  }
+  await gateway.beginPcm16Playback();
+  assert.equal(gateway.activePlayback.beginPayload[10],3);
+});

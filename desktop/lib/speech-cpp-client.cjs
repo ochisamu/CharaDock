@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 const fs = require("node:fs");
+const cpuRelease = require("./irodori-cpu-release.json");
+const { availableParallelism } = require("node:os");
 const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { speechCppSteps } = require("./speech-cpp-settings.cjs");
+const { speechCppSteps, speechCppPddDecoder, SPEECH_CPP_VARIANTS } = require("./speech-cpp-settings.cjs");
 let tailHelpers;
 function loadTailHelpers() {
   return tailHelpers ||= Promise.all([
-    import(pathToFileURL(path.join(__dirname, "../irodori/voicedesign-pipeline.mjs")).href),
+    import(pathToFileURL(path.join(__dirname, "../irodori/tail-policy.mjs")).href),
     import(pathToFileURL(path.join(__dirname, "../irodori/speech-tail.mjs")).href),
   ]).then(([pipeline, tail]) => ({ shouldTrim: pipeline.shouldTrimTrailingUtterance, Gate: tail.StreamingSpeechTailGate }));
 }
@@ -47,16 +49,20 @@ class SpeechCppClient {
   }
   ensureWorker(options) {
     const ref = options.mode === "design" ? "" : options.referenceAudioPath;
-    const key = JSON.stringify([options.executablePath, options.modelPath, ref]);
+    const cpu = options.runtime === "irodori-cpu";
+    const key = JSON.stringify([options.executablePath, options.modelPath, options.variant, ref, cpu]);
     if (this.worker && key === this.key) return this.ready;
     this.stop(); this.key = key;
-    const args = ["worker", options.modelPath, "--threads", "4"];
+    const args = ["worker", options.modelPath];
+    // v0.19 selects the performance cores on hybrid CPUs. Keep older runtimes at four.
+    if (cpu) args.push("--threads", String(Math.min(6, availableParallelism())));
+    else if (!SPEECH_CPP_VARIANTS[options.variant]?.pdd) args.push("--threads", "4");
     if (ref) args.push("--add-voice", `character=${ref}`);
     const child = this.spawnImpl(options.executablePath, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     this.worker = child;
     let buffer = "", stderr = "", settled = false;
     this.ready = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => fail(new Error("音声エンジンの起動が時間切れになりました。GPUドライバーとモデルを確認してください。")), this.startupTimeoutMs);
+      const timer = setTimeout(() => fail(new Error(cpu ? "irodori-cpuの起動が時間切れになりました。モデルと空きメモリを確認してください。" : "音声エンジンの起動が時間切れになりました。GPUドライバーとモデルを確認してください。")), this.startupTimeoutMs);
       this.stopStartup = () => { clearTimeout(timer); if (!settled) { settled = true; reject(new Error("音声エンジンを終了しました。")); } };
       const fail = error => {
         if (this.worker !== child) return;
@@ -76,7 +82,14 @@ class SpeechCppClient {
             if (!m || typeof m.type !== "string") throw new Error("音声エンジンの応答形式が正しくありません。");
             if (m.type === "fatal") throw new Error(`音声エンジンを起動できません: ${m.error?.message || "モデルを確認してください。"}`);
             if (m.type === "ready") {
-              if (settled || !((m.protocol === 3 && m.version === "0.8.3") || (m.protocol === 4 && ["0.10.1", "0.11.0"].includes(m.version))) || m.model?.sample_rate !== 48000) throw new Error("音声エンジンのバージョンまたはモデルが対応していません。");
+              const model = SPEECH_CPP_VARIANTS[options.variant];
+              const compatible = cpu
+                ? m.protocol === 4 && m.runtime === "irodori-cpu" && m.version === cpuRelease.version &&
+                  model?.cpuWorker && m.variant === "irodori-tts-" + options.variant && m.model?.precision === "int8"
+                : model?.pdd
+                ? m.protocol === 4 && m.version === "0.19.0" && m.model?.finetune === `PDD-${model.defaultSteps}step`
+                : (!options.variant || options.variant === "v5") && m.protocol === 4 && m.version === "0.15.0";
+              if (settled || !compatible || m.model?.sample_rate !== 48000) throw new Error("音声エンジンのバージョンまたはモデルが対応していません。");
               clearTimeout(timer); settled = true; this.sampleRate = m.model.sample_rate; resolve(m); continue;
             }
             if (!settled) throw new Error("音声エンジンが起動前に応答しました。");
@@ -158,8 +171,9 @@ class SpeechCppClient {
           const chunk = stream.chunk ||= stream.chunks[stream.index++];
           if (!chunk) { this.cancel(id, ownerId); return { done: true }; }
           const req = { id: randomUUID(), text: chunk.text, queue: [], buffered: 0, bytes: 0, seq: 0, ended: false, notify: null };
-          const speed = Math.min(2,Math.max(.5,Number(stream.options.playbackRate)||1));
-          const guard = stream.options.mode !== "design" && stream.options.guardReferenceDuration !== false;
+          const speed = Math.min(2,Math.max(.5,Number(chunk.speed ?? stream.options.playbackRate)||1));
+          const model = SPEECH_CPP_VARIANTS[stream.options.variant];
+          const guard = !model?.pdd && stream.options.variant !== "v5" && stream.options.mode !== "design" && stream.options.guardReferenceDuration !== false;
           const durationKey = JSON.stringify([this.key, chunk.text]);
           const predictedSeconds = this.durationCache.get(durationKey);
           if (guard && !predictedSeconds) { req.durationProbe = true; req.durationKey = durationKey; }
@@ -170,9 +184,15 @@ class SpeechCppClient {
           }
           stream.req = req; this.requests.set(req.id, req);
           req.timer = setTimeout(() => { req.error = new Error("音声の生成が時間切れになりました。"); this.cancel(id, ownerId); req.notify?.(); }, this.requestTimeoutMs);
-          // Real synthesis uses the selected model's saved steps. MF defaults to
-          // six after a short-sentence regression; private timing stays at one.
-          const message = { type: "synthesize", id: req.id, text: chunk.text, voice: stream.options.mode === "design" ? "none" : "character", instructions: chunk.instructions || "", speed, steps: speechCppSteps(stream.options.steps, stream.options.variant === "small" ? 16 : 6) };
+          const message = { type: "synthesize", id: req.id, text: chunk.synthesisText ?? chunk.text, voice: stream.options.mode === "design" ? "none" : "character", instructions: chunk.instructions || "", speed };
+          // PDD keeps voice design but distills guidance into fixed sampling heads.
+          if (model?.pdd) {
+            message.codec_decoder = speechCppPddDecoder(stream.options.codecDecoder);
+            if (stream.options.mode === "design") message.voice_caption = chunk.v5Options?.voice_caption;
+          } else {
+            message.steps = speechCppSteps(stream.options.steps, model?.defaultSteps ?? 6);
+            if (stream.options.variant === "v5") Object.assign(message, chunk.v5Options);
+          }
           if (Number.isInteger(stream.options.seed) && stream.options.seed >= 0) message.seed = stream.options.seed;
           if (req.durationProbe) Object.assign(message, { voice: "none", instructions: "", steps: 1, keep_tail: true, speed: 1 });
           else if (guard && predictedSeconds) {
@@ -229,6 +249,14 @@ class SpeechCppClient {
     return true;
   }
   cancelOwner(ownerId) { let cancelled = false; for (const stream of [...this.streams.values()]) if (stream.ownerId === ownerId) cancelled = this.cancel(stream.id,ownerId) || cancelled; return cancelled; }
+  async stopAndWait() {
+    // Windows keeps the executable and backend DLLs locked until the worker exits.
+    const child = this.worker;
+    if (!child || child.exitCode != null || child.signalCode != null) return this.stop();
+    const exited = require("node:events").once(child, "exit", { signal: AbortSignal.timeout(5000) });
+    this.stop();
+    await exited;
+  }
   stop() {
     for (const stream of [...this.streams.values()]) this.cancel(stream.id,stream.ownerId);
     this.failRequests(new Error("音声エンジンを終了しました。"));

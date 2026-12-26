@@ -293,6 +293,20 @@ distributed model artifacts. Voice cloning or impersonation without explicit
 consent, deepfakes, and misleading speech are prohibited by the ethical-use
 notice carried from the model card.
 
+### Chibi TTS and Chibi ASR
+
+CharaDock includes [chibi-runtime 0.4.0](https://www.npmjs.com/package/chibi-runtime/v/0.4.0)
+from simulacra-inc and the unmodified INT4 models and English reading dictionary
+listed below, under the Apache License 2.0 (see LICENSE).
+
+- [chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts/tree/f1d97065f3bd87586e2af41aef24e9acc8569c95), Mio and Yamato. The project credits tiny-voca by Muhammed Nazeem (n4ze3m).
+- [chibi-yomi and words.tsv](https://huggingface.co/simulacra-inc/chibi-yomi/tree/d76d99c3c193db5bdd3086cb1723e80fb70749fd).
+
+The unmodified [Chibi ASR INT8 model](https://huggingface.co/simulacra-inc/chibi-asr/tree/bee9f64dd4298ae1edae0ddcab22ff058512387f) from simulacra-inc is bundled under the Apache License 2.0 (see LICENSE).
+
+The optional experimental Kohaku model is local to the test profile. It uses
+Irodori-generated audio based on the Kohaku material credited below.
+
 ### Bundled Irodori reference voices
 
 `assets/reference-voices/hiro.wav` is a recording of ochisamu and is bundled
@@ -376,9 +390,13 @@ CharaDock uses [jose](https://github.com/panva/jose) 6.2.12 to validate Sign in 
 
 The engine, rig validation and lighting code under `vendor/mesh-avatar-studio` comes from [Mesh Avatar Studio](https://github.com/shinshin86/mesh-avatar-studio), revision `3e8f4e972aa9c1824773a5aca090651db0c8870a`. Copyright (c) 2026 Yuki Shindo. Licensed under MIT; the complete license and modification details are included in that directory. Sample character images are not included.
 
+## Irodori CPU for Windows x64
+
+CharaDock includes the [Windows x64 fork](https://github.com/ochisamu/irodori-cpu/releases/tag/windows-v0.2.1-1) of [irodori-cpu v0.2.1](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.1), copyright 2026 Sakasegawa, under the [Apache License 2.0](https://github.com/ochisamu/irodori-cpu/blob/windows-v0.2.1-1/LICENSE). It adds a Windows worker with Unicode paths, read-only GGUF mapping and in-memory WAV voice encoding. The worker, license and [runtime notices](https://github.com/ochisamu/irodori-cpu/blob/windows-v0.2.1-1/windows/NOTICE.txt) ship in `resources/bin/irodori-cpu`. It uses the optional v5 models listed below.
+
 ## Optional speech.cpp voice engine
 
-CharaDock downloads the official, unmodified speech.cpp **v0.11.0** Windows x64 Vulkan runtime from [nyosegawa/speech.cpp](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.11.0). The archive and the Irodori Small / Small MF GGUF weights are version pinned and SHA-256 verified. Executables, model weights, and user reference audio are stored in the selected application profile, outside this source repository.
+CharaDock downloads the official, unmodified speech.cpp **v0.12.0** Windows x64 Vulkan runtime from [nyosegawa/speech.cpp](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.12.0). The archive and the Irodori Small / Small MF GGUF weights are version pinned and SHA-256 verified. Executables, model weights, and user reference audio are stored in the selected application profile, outside this source repository.
 
 - speech.cpp: MIT, Copyright (c) 2026 Sakasegawa. Full license: [speech-cpp-MIT.txt](vendor/speech-cpp-licenses/speech-cpp-MIT.txt).
 - ggml, pinned upstream submodule `79b50d239d0b88852814c873db0d85d43ed66d9b`: MIT. Full license: [ggml-MIT.txt](vendor/speech-cpp-licenses/ggml-MIT.txt).
@@ -388,8 +406,17 @@ CharaDock downloads the official, unmodified speech.cpp **v0.11.0** Windows x64 
 These notices are packaged with CharaDock and copied beside the downloaded runtime. The model's original license files and conversion model card are downloaded beside its GGUF under `licenses/model/`. [Aratako/Irodori-TTS-v4.1-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small-MF) is MIT licensed; the conversion also supplies an Apache-2.0 license. Reference audio must be owned or permitted by the speaker. Follow the model card's restrictions against impersonation without explicit consent and deceptive use.
 
 The optional standard Small GGUF is distributed by [sakasegawa/Irodori-TTS-v4.1-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v4.1-Small-GGUF), pinned to revision `3ebbd5ad88a3847c52f9e158d9dbe35178de5b98`. Its model card and MIT / Apache-2.0 license files are downloaded and verified with the model. It uses the same unmodified speech.cpp runtime and runtime notices.
-Haru 4B local voice chat optionally downloads [sakasegawa/Haru-4B-GGUF](https://huggingface.co/sakasegawa/Haru-4B-GGUF) at revision fc026182f7bbfaa0400b2d44358a5e9e327b957f (Q8_0), with the model card and the accompanying Apache-2.0 and MIT license files. The model and runtime are verified by SHA-256 and installed in the application profile.
+The v5 Small selection downloads the [v0.15.0 Windows Vulkan runtime](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.15.0) and the [v5 Small Q8_0 model and notices](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/tree/2ee8d8a2446038ea34ef09d55f5c0ad51251af33). This runtime uses ggml revision `2e0321200c448d94b3528ff69e432125967a8430`.
 
+The v5 Small MF selection downloads the unmodified [speech.cpp v0.16.0 Windows Vulkan runtime](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.16.0) and [v5 Small MF Q8_0 model, model card and licenses](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF/tree/6b7f6db8ff613a2c176af66abca74abef3164246). The installer verifies each download against its pinned SHA-256 digest.
+
+The optional v5 Small PDD downloads use [speech.cpp v0.19.0 for Windows x64 Vulkan](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.19.0) and the Q8_0 GGUF files for [DeNA PDD 4step](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/tree/555e378bc9b97d75ea17888bfc2c03dcd256d479) and [DeNA PDD 2step](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF/tree/e74afc94f947742e59ffbbcd85f5ce6c851b72a5). Each includes the original and two distilled 48 kHz decoders. The installer checks SHA-256 digests for the runtime archive, GGUF, model card, and MIT and Apache-2.0 licenses.
+
+## Optional local voice engines
+
+CharaDock can download [AivisSpeech Engine 1.3.1](https://github.com/Aivis-Project/AivisSpeech-Engine/releases/tag/1.3.1) on first use. The engine keeps its upstream resources and notices. Imported AIVMX voices retain their individual terms.
+
+Microphone processing can use [Inworld SAVA](https://huggingface.co/inworld/sava). Its official Python distribution runs locally in an optional environment provisioned by [uv](https://github.com/astral-sh/uv).
 
 ## LivLiv Player
 
@@ -420,3 +447,11 @@ The optional browser backend uses the agent-browser 0.45.0 native CLI from Verce
 ## agent-desktop
 
 CharaDock includes the agent-desktop 1.3.1 native CLI from Vercel Labs, distributed under the Apache License 2.0. [Upstream project](https://github.com/vercel-labs/agent-desktop).
+
+## Optional MaAI VAP v3 turn taking
+
+The Windows turn-taking option downloads [speech.cpp v0.20.1](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.20.1) (MIT) and the [Medium MC Kyoto Japanese GGUF](https://huggingface.co/sakasegawa/vap_jp_kyoto-GGUF/tree/41fb7b468da7f0ed620099790bd1a5b60b08e4bb) converted by Sakasegawa.
+The checkpoint is from the [MaAI Development Team](https://huggingface.co/maai-kyoto/vap_jp_kyoto) (Copyright 2025, MIT).
+The continuous encoder from [Kyutai Mimi](https://huggingface.co/kyutai/mimi) is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The upstream conversion extracts the encoder, omits the quantizers and decoder, and converts it to GGUF. CharaDock uses the converted file unchanged.
+The download includes the model card, LICENSE-MaAI, LICENSE-Mimi, and runtime notices. The weights are outside the source repository.

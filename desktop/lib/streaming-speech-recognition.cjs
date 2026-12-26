@@ -2,20 +2,34 @@
 const crypto = require("node:crypto");
 const path = require("node:path");
 
+const { ChibiAsr, CHIBI_ASR_BYTES } = require("./chibi-asr.cjs");
 const { EmbeddedSherpaOnnx } = require("./sherpa-embedded.cjs");
 
 const STREAMING_SPEECH_MODELS = Object.freeze({
   "reazonspeech-streaming": Object.freeze({
     id: "reazonspeech-streaming",
-    label: "ReazonSpeech ストリーミング",
-    labelEn: "ReazonSpeech progressive recognition",
-    description: "既存の日本語特化モデルを逐次再認識。精度を優先し、途中結果を表示します",
-    descriptionEn: "Repeatedly recognizes the accumulated utterance with the existing Japanese model, prioritizing accuracy while showing interim results",
+    label: "ReazonSpeech（精度優先）",
+    labelEn: "ReazonSpeech (accuracy first)",
+    description: "固有名詞や長い指示など、日本語の認識精度を重視するときにおすすめです",
+    descriptionEn: "Recommended for accurate Japanese recognition, especially names and longer instructions",
     engine: "sherpa-simulated",
     recommended: true,
     sharedSherpaModelId: "reazonspeech-ja-int8",
     downloadBytes: 713_097_333,
     latency: "balanced",
+  }),
+  "chibi-asr": Object.freeze({
+    id: "chibi-asr",
+    label: "Chibi ASR（軽量・同梱）",
+    labelEn: "Chibi ASR (bundled, lightweight)",
+    description: "CPUで日本語を逐次認識。短い会話に向いています。固有名詞や長い指示にはReazonSpeechもお試しください",
+    descriptionEn: "Local CPU recognition for short Japanese conversations. Try ReazonSpeech for names and longer instructions",
+    engine: "chibi-asr",
+    lightweight: true,
+    bundled: true,
+    bundledBytes: CHIBI_ASR_BYTES,
+    downloadBytes: 0,
+    latency: "low",
   }),
 });
 
@@ -54,7 +68,7 @@ function padReazonSpeechWaveform(samples) {
 }
 
 function modelForId(modelId) {
-  return STREAMING_SPEECH_MODELS[String(modelId || "")] || null;
+  return typeof modelId === "string" && Object.hasOwn(STREAMING_SPEECH_MODELS, modelId) ? STREAMING_SPEECH_MODELS[modelId] : null;
 }
 
 function normalizeSamples(samples) {
@@ -66,7 +80,7 @@ function normalizeSamples(samples) {
 
 function resampleLinear(samples, sourceRate, targetRate = TARGET_SAMPLE_RATE) {
   const rate = Math.round(Number(sourceRate));
-  if (rate < 8_000 || rate > 192_000) throw new Error("音声のサンプルレートが正しくありません。");
+  if (!Number.isFinite(rate) || rate < 8_000 || rate > 192_000) throw new Error("音声のサンプルレートが正しくありません。");
   if (rate === targetRate) return samples.slice();
   const outputLength = Math.max(1, Math.round(samples.length * targetRate / rate));
   const output = new Float32Array(outputLength);
@@ -187,6 +201,69 @@ class SimulatedStreamingSession {
   }
 }
 
+class ChibiStreamingSession {
+  constructor(send, enhanceFinal) {
+    this.send = send;
+    this.enhanceFinal = enhanceFinal;
+    this.controller = new AbortController();
+    this.chunks = [];
+    this.totalSamples = 0;
+    this.lastText = "";
+    this.closed = false;
+  }
+
+  result(text, partial) {
+    const changed = text !== this.lastText;
+    this.lastText = text;
+    return { text, partial, changed };
+  }
+
+  async append(samples) {
+    if (this.closed) throw new Error("音声認識セッションは終了しています。");
+    if (this.totalSamples + samples.length > MAX_UTTERANCE_SAMPLES) throw new Error("一度の音声入力は30秒以内にしてください。");
+    if (!samples.length) return this.result(this.lastText, true);
+    if (this.enhanceFinal) this.chunks.push(samples);
+    this.totalSamples += samples.length;
+    try {
+      return this.result(await withAbort(this.send("push", samples), this.controller.signal), true);
+    } catch (error) {
+      this.cancel();
+      throw error;
+    }
+  }
+
+  async finish() {
+    if (this.closed) throw new Error("音声認識セッションは終了しています。");
+    this.closed = true;
+    const { signal } = this.controller;
+    try {
+      if (!this.totalSamples) return this.result("", false);
+      // Only replay when noise reduction actually replaced the waveform.
+      // Otherwise finish the incremental listener, including all earlier pauses.
+      if (this.enhanceFinal) {
+        const original = concatenateFloat32(this.chunks, this.totalSamples);
+        const enhanced = await withAbort(this.enhanceFinal(original, signal), signal);
+        signal.throwIfAborted();
+        if (enhanced !== original) return this.result(await withAbort(this.send("replay", enhanced), signal), false);
+      }
+      return this.result(await withAbort(this.send("finish"), signal), false);
+    } catch (error) {
+      this.cancel();
+      throw error;
+    } finally {
+      this.chunks = [];
+    }
+  }
+
+  cancel() {
+    if (this.controller.signal.aborted) return;
+    this.closed = true;
+    this.chunks = [];
+    this.controller.abort(new Error("音声入力を中止しました。"));
+    this.send("cancel");
+  }
+}
+
 class StreamingSpeechRecognition {
   constructor(baseDirectory, {
     fetchImpl = globalThis.fetch,
@@ -196,6 +273,7 @@ class StreamingSpeechRecognition {
   } = {}) {
     this.baseDirectory = path.resolve(baseDirectory);
     this.modelId = modelForId(modelId)?.id || DEFAULT_STREAMING_SPEECH_MODEL_ID;
+    this.chibi = new ChibiAsr();
     this.sherpa = new EmbeddedSherpaOnnx(sherpaBaseDirectory, { modelId: "reazonspeech-ja-int8", fetchImpl });
     this.downloadPromise = null;
     this.downloadModelId = "";
@@ -217,12 +295,25 @@ class StreamingSpeechRecognition {
   selectModel(modelId) {
     const model = modelForId(modelId);
     if (!model) throw new Error("対応していないストリーミング音声認識モデルです。");
-    this.modelId = model.id;
+    if (model.id !== this.modelId) {
+      this.modelId = model.id;
+      this.releaseInactiveModels();
+    }
     return this.status();
+  }
+
+  releaseInactiveModels() {
+    for (const model of Object.values(STREAMING_SPEECH_MODELS)) {
+      if (model.id === this.modelId || this.preparePromises.has(model.id)) continue;
+      if ([...this.sessions.values()].some(entry => entry.modelId === model.id)) continue;
+      if (model.engine === "chibi-asr") this.chibi.stop();
+      else this.sherpa.releaseRecognizer();
+    }
   }
 
   isModelInstalled(modelId) {
     const model = modelForId(modelId);
+    if (model?.engine === "chibi-asr") return this.chibi.installed();
     return Boolean(model && this.sherpa.isModelInstalled(model.sharedSherpaModelId));
   }
 
@@ -237,7 +328,9 @@ class StreamingSpeechRecognition {
       recommended: Boolean(model.recommended),
       experimental: Boolean(model.experimental),
       lightweight: Boolean(model.lightweight),
-      shared: true,
+      shared: Boolean(model.sharedSherpaModelId),
+      bundled: Boolean(model.bundled),
+      bundledBytes: model.bundledBytes,
       latency: model.latency,
       downloadBytes: model.downloadBytes,
       installed: this.isModelInstalled(model.id),
@@ -263,23 +356,24 @@ class StreamingSpeechRecognition {
     const model = modelForId(modelId);
     if (!model) throw new Error("対応していないストリーミング音声認識モデルです。");
     if (this.isModelInstalled(model.id)) return this.status();
+    if (model.bundled) throw new Error("同梱の音声認識モデルが見つかりません。アプリを再インストールしてください。");
     if (this.downloadPromise) {
       if (this.downloadModelId !== model.id) throw new Error("別の音声認識モデルをダウンロード中です。");
-      return this.downloadPromise;
+      await this.downloadPromise;
+      return this.status();
     }
     this.downloadModelId = model.id;
-    this.downloadPromise = this.downloadModel(model, onProgress).then(async () => {
-      await this.prepare(model.id);
-      return this.status();
-    }).finally(() => {
+    this.downloadPromise = this.downloadModel(model, onProgress).then(() => this.prepare(model.id)).finally(() => {
       this.downloadPromise = null;
       this.downloadModelId = "";
       this.progress = null;
     });
-    return this.downloadPromise;
+    await this.downloadPromise;
+    return this.status();
   }
 
   async downloadModel(model, onProgress) {
+    if (model.bundled) throw new Error("同梱の音声認識モデルです。");
     await this.sherpa.download((sherpaStatus) => {
       const transfer = sherpaStatus.progress || {};
       this.emitProgress(onProgress, model, transfer.phase || "downloading", transfer.receivedBytes || 0, transfer.totalBytes || model.downloadBytes);
@@ -290,6 +384,7 @@ class StreamingSpeechRecognition {
   remove(modelId = this.modelId) {
     const model = modelForId(modelId);
     if (!model) throw new Error("対応していないストリーミング音声認識モデルです。");
+    if (model.bundled) throw new Error("同梱の音声認識モデルは削除できません。");
     if (this.downloadPromise && this.downloadModelId === model.id) throw new Error("モデルのダウンロード中は削除できません。");
     if (this.preparePromises.has(model.id)) throw new Error("モデルの準備中は削除できません。少し待ってからもう一度お試しください。");
     for (const [sessionId, entry] of this.sessions) {
@@ -311,17 +406,21 @@ class StreamingSpeechRecognition {
   async prepare(modelId = this.modelId) {
     const model = modelForId(modelId);
     if (!model) throw new Error("対応していないストリーミング音声認識モデルです。");
-    if (!this.isModelInstalled(model.id)) throw new Error(`${model.label}が未ダウンロードです。設定からダウンロードしてください。`);
+    if (!this.isModelInstalled(model.id)) throw new Error(model.bundled
+      ? "同梱の音声認識モデルが見つかりません。アプリを再インストールしてください。"
+      : `${model.label}が未ダウンロードです。設定からダウンロードしてください。`);
     if (this.preparePromises.has(model.id)) return this.preparePromises.get(model.id);
     const operation = (async () => {
-      await this.sherpa.recognizer();
+      if (model.engine === "chibi-asr") await this.chibi.prepare();
+      else await this.sherpa.recognizer();
       return this.status();
     })().finally(() => this.preparePromises.delete(model.id));
     this.preparePromises.set(model.id, operation);
     return operation;
   }
 
-  async createModelSession() {
+  createModelSession(model) {
+    if (model.engine === "chibi-asr") return new ChibiStreamingSession(this.chibi.recording(), this.enhanceFinal);
     return new SimulatedStreamingSession(
       (samples) => this.sherpa.transcribe({
         samples: padReazonSpeechWaveform(samples),
@@ -332,12 +431,11 @@ class StreamingSpeechRecognition {
     );
   }
 
-  async start(sessionId, modelId = this.modelId) {
+  async start(sessionId, modelId = this.modelId, turnEngine) {
     const id = String(sessionId || "").trim().slice(0, 160);
     if (!id) throw new Error("音声認識セッションIDがありません。");
     const model = modelForId(modelId);
     if (!model) throw new Error("対応していないストリーミング音声認識モデルです。");
-    if (!this.isModelInstalled(model.id)) throw new Error(`${model.label}が未ダウンロードです。設定からダウンロードしてください。`);
     // Finish runtime initialization before the renderer switches into a
     // listening state so the first audio chunk cannot fail after the UI has
     // already reported that the microphone is ready.
@@ -345,13 +443,15 @@ class StreamingSpeechRecognition {
     const staleBefore = Date.now() - 2 * 60_000;
     for (const [staleId, entry] of this.sessions) {
       if (entry.updatedAt >= staleBefore) continue;
+      entry.turn?.close();
       entry.session.cancel();
       this.sessions.delete(staleId);
     }
     const previous = this.sessions.get(id);
+    previous?.turn?.close();
     previous?.session.cancel();
-    const session = await this.createModelSession();
-    this.sessions.set(id, { modelId: model.id, session, updatedAt: Date.now() });
+    const session = this.createModelSession(model);
+    this.sessions.set(id, { modelId: model.id, session, turn: turnEngine?.begin(), updatedAt: Date.now() });
     return { sessionId: id, modelId: model.id, text: "", partial: true };
   }
 
@@ -361,19 +461,30 @@ class StreamingSpeechRecognition {
     if (!entry) throw new Error("音声認識セッションが見つかりません。もう一度マイクを開始してください。");
     const waveform = resampleLinear(normalizeSamples(samples), sampleRate);
     entry.updatedAt = Date.now();
-    return { sessionId: id, modelId: entry.modelId, ...(await entry.session.append(waveform)) };
+    // Link streams only during mic input, with playback paused (silent B).
+    entry.turn?.push(waveform);
+    try {
+      const result = await entry.session.append(waveform);
+      const vap = entry.turn?.hint(result.text);
+      return { sessionId: id, modelId: entry.modelId, ...result, ...(vap ? { vap } : {}) };
+    } catch (error) {
+      entry.turn?.close();
+      throw error;
+    }
   }
 
   async finish(sessionId) {
     const id = String(sessionId || "").trim();
     const entry = this.sessions.get(id);
     if (!entry) throw new Error("音声認識セッションが見つかりません。もう一度マイクを開始してください。");
+    entry.turn?.close();
     entry.finishing ||= entry.session.finish();
     try {
       const result = await entry.finishing;
       return { sessionId: id, modelId: entry.modelId, ...result };
     } finally {
       if (this.sessions.get(id) === entry) this.sessions.delete(id);
+      this.releaseInactiveModels();
     }
   }
 
@@ -381,14 +492,21 @@ class StreamingSpeechRecognition {
     const id = String(sessionId || "").trim();
     const entry = this.sessions.get(id);
     if (!entry) return { cancelled: false };
+    entry.turn?.close();
     entry.session.cancel();
     this.sessions.delete(id);
+    this.releaseInactiveModels();
     return { cancelled: true };
   }
 
   close() {
-    for (const entry of this.sessions.values()) entry.session.cancel();
+    for (const entry of this.sessions.values()) {
+      entry.turn?.close();
+      entry.session.cancel();
+    }
     this.sessions.clear();
+    this.chibi.stop();
+    this.sherpa.releaseRecognizer();
     // Keep queued native inference serialized until its underlying call settles.
   }
 
@@ -406,6 +524,7 @@ class StreamingSpeechRecognition {
 }
 
 module.exports = {
+  ChibiStreamingSession,
   DEFAULT_STREAMING_SPEECH_MODEL_ID,
   REAZONSPEECH_END_PADDING_SAMPLES,
   STREAMING_SPEECH_MODELS,

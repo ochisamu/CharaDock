@@ -25,11 +25,11 @@ const clients = [];
   const voiceId = selected.irodoriVoiceId || prefs.irodoriVoiceId || 'builtin-kohaku';
   const ref = path.join(profile, 'irodori-voices', voiceId + '.wav');
   let clean;
-  for (const variant of ['mf','small']) {
-    const paths = models.installedPaths(variant === 'mf' ? 'speech-cpp' : 'speech-cpp-small');
+  for (const variant of ['v5-pdd2','v5-pdd4']) {
+    const paths = models.installedPaths('speech-cpp-' + variant);
     const client = new SpeechCppClient(); clients.push(client);
     const started = performance.now();
-    const first = await client.start({ ...paths, variant, steps: prefs[variant === 'mf' ? 'speechCppMfSteps' : 'speechCppSmallSteps'] || (variant === 'mf' ? 6 : 16), referenceAudioPath: ref, mode: 'reference', playbackRate: 1, seed: 42, ownerId: variant, chunks: [{ text }] });
+    const first = await client.start({ ...paths, variant, referenceAudioPath: ref, mode: 'reference', playbackRate: 1, seed: 42, ownerId: variant, chunks: [{ text }] });
     const firstAudioMs = Math.round(performance.now() - started), chunks = [Buffer.from(first.pcmChunk, 'base64')];
     let next;
     do { next = await client.next(first.streamId, variant); if (next.pcmChunk) chunks.push(Buffer.from(next.pcmChunk, 'base64')); } while (!next.done);
@@ -37,7 +37,7 @@ const clients = [];
     if (!pcm.length) throw new Error('Native TTS produced no audio');
     save('tts-' + variant + '.wav', pcm, 48000);
     result.tts.push({ variant, version: execFileSync(paths.executablePath,['--version']).toString().trim(), firstAudioMs, generationMs: Math.round(performance.now()-started), audioSeconds: pcm.length / 96000 });
-    if (variant === 'mf') { const f = new Float32Array(pcm.length / 2); for(let i=0;i<f.length;i++) f[i]=pcm.readInt16LE(i*2)/32768; clean=resampleLinear(f,48000); }
+    if (variant === 'v5-pdd2') { const f = new Float32Array(pcm.length / 2); for(let i=0;i<f.length;i++) f[i]=pcm.readInt16LE(i*2)/32768; clean=resampleLinear(f,48000); }
     client.stop(); write();
   }
   let energy = 0; for (const value of clean) energy += value * value;

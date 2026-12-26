@@ -60,21 +60,17 @@ test('the original cast has independent brow artwork on both sides for emotion c
   }
 });
 
-test('the angled eyelids follow tracks registered to both closed-eye drawings', () => {
-  for (const [owner, model] of [['bronze-avatar','sepia'], ['towa-avatar','towa'], ['sage-avatar','sage']]) {
-    const file = path.join(__dirname, '../../assets', owner, 'keshin2d', model, 'model.json');
-    const {curves, layers} = JSON.parse(fs.readFileSync(file, 'utf8'));
-    for (const side of ['R', 'L']) {
-      const eye = curves['eye' + side];
-      for (const index of [2, 3, 4]) {
-        assert.ok(layers.some(layer => layer.name === '目コマ' + index + side), model + ' needs intermediate blink artwork');
-      }
-      for (const [key, name] of [['blinkLine', '閉じ目'], ['smileLine', '笑い目']]) {
-        const track = eye[key];
-        const sprite = layers.find(layer => layer.name === name + side);
-        assert.ok(Array.isArray(track) && track.length >= 2, model + ' needs a ' + key + ' track');
-        assert.ok(track.every(y => Number.isFinite(y) && y >= sprite.y && y < sprite.y + sprite.h));
-      }
+test('Sepia’s angled eyelids follow the tracks of the painted blink frames', () => {
+  const file = path.join(__dirname, '../../assets/bronze-avatar/keshin2d/sepia/model.json');
+  const {curves, layers} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const side of ['R', 'L']) {
+    const eye = curves['eye' + side];
+    for (const index of [2, 3, 4]) assert.ok(layers.some(layer => layer.name === '目コマ' + index + side));
+    for (const [key, name] of [['blinkLine', '閉じ目'], ['smileLine', '笑い目']]) {
+      const track = eye[key];
+      const sprite = layers.find(layer => layer.name === name + side);
+      assert.ok(Array.isArray(track) && track.length >= 2);
+      assert.ok(track.every(y => Number.isFinite(y) && y >= sprite.y && y < sprite.y + sprite.h));
     }
   }
 });
@@ -91,8 +87,39 @@ test('Towa and Sage keep the facial artwork and neck registered through a head t
       assert.ok(!index || x > model.neck.seam[index - 1][0]);
       assert.ok(base.y < y && y + model.neck.blendLength < base.y + base.h);
     }
+  }
+});
+
+test('Towa and Sage interpolate single eyelids over independent irises and morph all five vowels', () => {
+  for (const id of ['towa', 'sage']) {
+    const dir = path.join(__dirname, '../../assets', id + '-avatar', 'keshin2d', id);
+    const {layers, curves, keyEye, keyMouth, expr} = JSON.parse(fs.readFileSync(path.join(dir, 'model.json')));
+    const layer = name => layers.find(entry => entry.name === name);
     for (const side of ['R', 'L']) {
-      assert.ok(model.layers.some(layer => layer.name === '見開き目' + side));
+      let previousArea = -1;
+      for (const name of ['closed', 'o20', 'o50', 'o70', 'open', 'wide']) {
+        const {T, B, L} = keyEye[side][name];
+        assert.equal(B.length, curves['eye' + side].U.length);
+        assert.equal(T.length, B.length);
+        assert.equal(L.length, B.length);
+        assert.ok(B.every((y, i) => T[i] <= y && y <= L[i]));
+        const area = L.reduce((sum, y, i) => sum + y - B[i], 0);
+        assert.ok(area > previousArea);
+        previousArea = area;
+        assert.notEqual(layer('目キー_' + name + side).src, layer('瞳ベース' + side).src);
+      }
+    }
+    for (const name of ['closed', 'a', 'i', 'u', 'e', 'o', ...Object.keys(expr['困り'].mouth)]) {
+      const key = keyMouth.keys[name];
+      assert.ok(layer('口キー_' + name));
+      assert.ok(key.xb > key.xa && key.U.length === key.Lo.length);
+      assert.ok(key.U.every((y, i) => y <= key.Lo[i]));
+    }
+    if (id === 'sage') {
+      const rim = layer('眼鏡の縁');
+      assert.equal(rim.path, '頭/顔/輪郭');
+      assert.ok(layers.indexOf(rim) > layers.indexOf(layer('目キー_openL')));
+      assert.ok(layers.indexOf(rim) < layers.indexOf(layer('前髪1')));
     }
   }
 });

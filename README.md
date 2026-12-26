@@ -40,7 +40,7 @@ CharaDock is an unofficial derivative of [rotejin/PuruPuruPNGTuber](https://gith
 
 | Talk | Work | Create your own character |
 | --- | --- | --- |
-| Responses stream beside the character's face. Configure voice input, speech, expressions, and lip sync per character. | Switch between `Chat / Work` from a compact control. Codex works only inside one selected folder and keeps its progress and results in history. | `Codex Avatar Studio` turns one illustration into eye, mouth, expression, and hair layers, initial rig settings, and a personality. |
+| Responses stream beside the character's face. Configure voice input, speech, expressions, and lip sync per character. | Choose a workspace from the conversation composer. Codex works only inside one selected folder and keeps its progress and results in history. | `Codex Avatar Studio` turns one illustration into eye, mouth, expression, and hair layers, initial rig settings, and a personality. |
 
 ### Motion that belongs on the desktop
 
@@ -54,7 +54,7 @@ CharaDock is an unofficial derivative of [rotejin/PuruPuruPNGTuber](https://gith
 
 ### Conversations that can continue
 
-- Sign in with ChatGPT for Chat/Work, or retain your existing Codex sign-in; Live uses Codex sign-in
+- **Chat / Work** use the Codex sign-in on this PC. Check the Live connection under Voice and microphone.
 - Long-response bubbles show the sentence currently being spoken, then return to the full response
 - Conversation and work history restored after restarting the app
 - Up to 20 recent conversation turns per character
@@ -93,23 +93,25 @@ The device protocol is intended for a trusted private LAN. RLCD provisioning cre
 The input provider is always selected explicitly. CharaDock does not start Codex Realtime automatically or silently fall back to another provider after a failure.
 
 - **Input:** Codex Realtime, local sherpa-onnx, system speech recognition, or OpenAI transcription
+- **Streaming recognition** — In Voice and microphone, choose streaming speech recognition and select ReazonSpeech (recommended) or Chibi ASR (lightweight). New profiles use the bundled Chibi ASR model for local Japanese recognition on the CPU. No model download is required. Existing selections are preserved.
 - **Local recognition:** Japanese Parakeet CTC, ReazonSpeech Zipformer, SenseVoice, and Whisper base / tiny
 - **VAD:** Silero VAD with automatic pause detection, optional auto-send, and three sensitivity levels
-- **Output:** Windows system speech, Style-Bert-VITS2, piper-plus, Supertonic 3, Kokoro, or Irodori TTS
+- **Turn detection**　On Windows, enable experimental MaAI VAP in voice settings to estimate when you have finished speaking. It runs on the PC CPU after an initial download of about 257 MB. It also works with CharaDock Link and supported ESP32 devices. Use [firmware v0.10.0](https://github.com/ochisamu/CharaDock-ESP32/releases/tag/v0.10.0) for the latest device controls.
+- **Output** — Chibi TTS (default), Irodori TTS v5 and AivisSpeech / SBV2 JP-Extra. Additional options include Windows speech, Supertonic 3 and the external Style-Bert-VITS2 API.
 - **Realtime:** Select a Live voice per character. A session runs only while recording is enabled, and typed messages use the same Live voice. On Windows, optionally route the 48 kHz stream through a separately installed Beatrice 2 VST3, manage multiple referenced models, and tune voice, pitch, formant, gain, intonation, and pitch correction per character
 - **Speech cleanup:** Skip URLs, email addresses, paths, code, long hashes, and Markdown symbols; override pronunciation with a user dictionary
 
 <details>
 <summary><strong>Local speech models</strong></summary>
 
-Download only the models you want from Settings. Downloads are SHA-256 verified, and the selected provider and voice are stored per character.
+New profiles use Chibi TTS for Japanese speech on the CPU. Both voices are bundled, so no model download is needed. Kohaku, Sepia, and AI Nike-chan start with Mio. Towa and Sage start with Yamato. You can change the voice and speed for each character.
 
-- **piper-plus:** Official C++ runtime and the Tsukuyomi-chan FP16 model, or a manually selected compatible ONNX model
-- **Supertonic 3:** CPU inference through the bundled sherpa-onnx runtime, with F1–F5 / M1–M5 voices, speed, and generation-step controls
-- **Kokoro:** Five Japanese voices. Automatic mode prefers WebGPU and regenerates on CPU when invalid or silent GPU output is detected
-- **Irodori TTS:** Choose between v4 Small (recommended) and the previous 500M-v3 WebGPU Voice Clone model. v4 Small can use the high-quality FP16 set (about 1.7 GB) or a lightweight W4A16 WebGPU set (about 853 MB) converted from the official INT4 checkpoint. It supports Voice Design captions or consented Voice Clone references up to 120 seconds. Per-character base captions can automatically follow each spoken segment's emotion at three intensity levels without an extra AI request; caption and speaker conditions are cached to keep latency low. The 500M-v3 option preserves existing reference-voice setups and supports references up to 60 seconds. WAV, MP3, M4A, AAC, OGG, FLAC, and WebM references are converted to 48 kHz WAV and copied into app-managed storage. Each pinned model can be downloaded and SHA-256 verified in the app, or selected manually; none is bundled with CharaDock
+Download additional models from Settings. Downloads are SHA-256 verified, and the selected provider and voice are stored per character.
 
-- **Irodori v4.1 Anime:** An additional anime-style model, available as INT4 WebGPU only (about 854 MB). Download it under Irodori's model-generation selector; Small and Anime are installed separately and can be selected per character, including from the remote UI once installed on the PC. Voice Design and consented reference audio are supported. Caption/emotion effects can differ from Small. [Source model and terms](https://huggingface.co/phasefield-audio/Irodori-TTS-v4.1-Anime) · [Conversion artifacts](https://github.com/ochisamu/irodori-tts-v4-webgpu-models/releases/tag/v4.1-anime-6b259f5-webgpu-int4-r1)
+- **Create a voice from a recording** with Irodori TTS v5 on Windows x64. Use a recording you have permission to use. Choose PDD 2step (default) for short replies, PDD 4step for longer speech or v5 Small for expressive delivery. Each character can use a different model.
+- **Import an AIVMX file** to use AivisSpeech / SBV2 JP-Extra.
+
+Profiles using Irodori WebGPU, Kokoro or Piper switch to bundled Chibi voices. Older native models switch to PDD 2step, which may need a download. Open **Voice and microphone → Downloaded voice models** to review sizes and character assignments and move unused or retired downloads to the trash. Imported models and reference recordings are excluded.
 
 Long responses are divided at sentence or natural phrase boundaries. The next segment is generated while the current one plays. Style-Bert-VITS2 supports a local API URL, model ID, and speed setting.
 </details>
@@ -152,6 +154,10 @@ npm ci
 npm run desktop
 ```
 
+Chibi ASR, TTS, Yomi and the English dictionary are excluded from Git. Desktop startup, tests and packaging prepare the four files in `desktop/chibi/` using the revisions and SHA-256 digests pinned by `chibi-runtime`. Run `npm run prepare:chibi` to populate this cache separately. Installed apps use the bundled files.
+
+Run `npm run chibi:check` to check upstream weights, licenses and runtime versions. The weekly workflow runs this check in read-only mode. To adopt an update, pin the compatible runtime release, update `THIRD_PARTY_NOTICES.md` and run `npm run test:desktop`.
+
 When developing under WSL, launch the real Windows Electron runtime without creating distributable executables:
 
 ```bash
@@ -173,12 +179,12 @@ npm run desktop
 
 macOS support is an unsigned, experimental arm64 preview and is not covered by the Windows release tests. Download the macOS DMG or ZIP from the GitHub Release; its CharaDock app already contains the native Beatrice host. On macOS, computer control delegates to the official bundled Codex Computer Use skill when available; Windows system speech is unavailable. Other local speech and WebGPU features may depend on the Mac model and OS version. Source builds can check for newer releases but do not update themselves.
 
-The first-run guide configures the AI connection, character, and speech provider. CharaDock also detects the Windows Store Codex installation. If `codex` is not on `PATH`, set `CODEX_CLI_PATH` to the executable.
+On first launch, sign in to Codex and choose **Start chatting** to send a text message. You can choose a character, try a first task, or set up a microphone and voice later. CharaDock also detects the Windows Store Codex installation. If `codex` is not on `PATH`, set `CODEX_CLI_PATH` to the executable.
 
 1. Move the pointer over the `✦` beside the character to open the input.
-2. Start a conversation, or select `Conversation` to switch into `Work` mode.
-3. The first time you use Work, choose the folder Codex may modify.
-4. Open `History` to revisit conversations, instructions, operations, and results.
+2. Type a message or select **+ Work** to show the workspace. Select the folder name to change it or × to leave it.
+3. In **Chat**, select a workspace and use **Quote from chat** to add selected messages to your draft.
+4. **All** displays chat and work in chronological order. Filtering history leaves your current workspace unchanged. **Continue here** opens the original workspace with an excerpt of the request and result in your draft.
 
 | Action | Shortcut |
 | --- | --- |
@@ -229,9 +235,9 @@ CharaDock's Beatrice 2 voice-conversion integration uses its own small native VS
 
 ### OpenAI API and local processing
 
-Chat/Work use Codex app-server with either CharaDock's dedicated Sign in with ChatGPT connection or the existing Codex login. The dedicated connection uses the authorized ChatGPT plan through Responses, without a user API key. CharaDock validates OAuth identity, encrypts credentials with the OS where available, and renews them between turns while resuming the same thread. Without secure OS storage, credentials remain session-only. Existing profiles retain their Codex connection until switched in AI Connection. Live continues to use the separate Codex login.
+Chat and Work connect to Codex app-server. Check the account under **App → Sign-in and AI**. Live has a separate Codex sign-in under **Voice and microphone**.
 
-OpenAI API keys are used only by optional Decisions API in **AI Connection → Decision assist**. Saved keys are retained. API-key conversation and OpenAI transcription are retired. Local speech recognition, lip sync and supported TTS engines remain available; cloud audio is sent only when Live is selected.
+OpenAI API keys are used only by optional Decisions API in **App → Decision Assist**. Saved keys are retained. API-key conversation and OpenAI transcription are retired. Local speech recognition, lip sync and supported TTS engines remain available; cloud audio is sent only when Live is selected.
 
 ## Create a character from one image
 
@@ -331,12 +337,8 @@ AI Nike-chan is a separately authorized character and is not covered by the proj
 
 CharaDock is not endorsed by or affiliated with the original PuruPuru PNGTuber developer.
 
-### Irodori via speech.cpp (Windows)
+### Irodori TTS v5 on Windows
 
-Settings → Voice → Character voice offers **Irodori TTS · speech.cpp** alongside the existing Irodori WebGPU engine. “Download model” installs the pinned speech.cpp v0.8.3 Windows x64 Vulkan runtime and the selected Irodori v4.1 Small MF or v4.1 Small F16 GGUF (approximately 2 GB per model) into the current profile. Both downloads are SHA-256 verified. A Vulkan-capable GPU driver is required; runtime startup failures appear in voice status.
+Under advanced voice settings, automatic mode uses speech.cpp when a supported GPU is detected and the bundled irodori-cpu worker when no GPU is detected. You can also select the engine manually. Both engines use the same model files.
 
-The native worker stays loaded between sentences and encodes the selected Irodori reference WAV once when it starts. The model selector switches between Small MF and Small without changing WebGPU settings. Step count is adjustable from 1 to 64 and saved separately for each model, defaulting to 6 for MF and 16 for Small. Native MF synthesis defaults to six MeanFlow steps: four steps reproduced an extra syllable after the short voice-test sentence with builtin-kohaku. Reference voices, Voice Design, captions, automatic emotion, speed, and seed use the existing character voice settings. PC and Link playback schedule streamed 48 kHz PCM continuously; captions and lip motion follow playback. Reference synthesis derives sentence timing from a private text-only one-step probe, cached across repeated sentences, to prevent the reference/caption from allocating unrelated speech at the end. Probe audio is never played. A conservative streaming tail gate additionally handles resumed speech after silence in a single clause; punctuation and real clause pauses are preserved. At sentence completion, an endpoint gate removes isolated bursts up to 80 ms after at least 320 ms of quiet, retains 80 ms of padding, and fades the end to zero. It holds only the last 40 ms of ordinary PCM so an EOF notification cannot arrive after the terminal audio has already played. Stop cancels queued and running generation, including initial warmup and duration probes. Device speakers retain their WAV-compatible chunk transport. Native Realtime speech and speech recognition are unchanged.
-
-Only CharaDock's adapter, download manifest, tests, and license notices are committed here. Runtime binaries, GGUF weights, reference recordings, and profile data stay outside Git. See [third-party notices](THIRD_PARTY_NOTICES.md). `npm run runtime:build` embeds the shared PCM scheduler into Electron's sandboxed mascot preload.
-
-See the [measured v4.1 RF and MF comparison](docs/benchmarks/speech-cpp-irodori-v41-20261011.md) for speech.cpp versus WebGPU FP16/INT4 timings and reproduction conditions.
+PDD 2step and 4step use separate checkpoints with fixed step counts. Choose the balanced W768 decoder, the faster W384 decoder or the original decoder. v5 Small offers adjustable steps, with 40 as the default. Downloads are verified before installation.

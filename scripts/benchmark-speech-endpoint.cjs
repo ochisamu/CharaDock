@@ -12,7 +12,8 @@ const { createSpeechEndpoint } = require("../desktop/speech-endpoint.js");
 
 const [profile, output] = process.argv.slice(2);
 if (!profile || !output) throw Error("Supply the existing model profile path and report path.");
-const modelDirectory = path.join(profile, "tts-models/speech-cpp-irodori-mf-v0.11.0");
+const { EmbeddedTtsModels } = require("../desktop/lib/tts-model-download.cjs");
+const library = new EmbeddedTtsModels(path.join(profile, "tts-models"));
 const sherpaDirectory = path.join(profile, "sherpa-onnx-models");
 const tts = new SpeechCppClient();
 const recognition = new StreamingSpeechRecognition(path.join(profile, "streaming-speech-models"), {
@@ -23,8 +24,8 @@ const frameSamples = 320;
 const silence = ms => Buffer.alloc(Math.round(rate * ms / 1000) * 2);
 const clips = new Map();
 const voice = {
-  executablePath: path.join(modelDirectory, "runtime/speech.exe"),
-  modelPath: path.join(modelDirectory, "models/Irodori-TTS-866M-MF-v4.1-F16.gguf"),
+  ...library.installedPaths("speech-cpp-v5-pdd2"),
+  variant: "v5-pdd2",
   referenceAudioPath: path.join(profile, "irodori-voices/builtin-kohaku.wav"),
   mode: "reference", seed: 42, ownerId: 1,
 };

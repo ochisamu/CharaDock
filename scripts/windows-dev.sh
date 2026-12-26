@@ -16,7 +16,7 @@ for argument in "$@"; do
   esac
 done
 
-for command_name in cmd.exe wslpath rsync sha256sum; do
+for command_name in node cmd.exe wslpath rsync sha256sum; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "$command_name is required for Windows development launch from WSL." >&2
     exit 1
@@ -48,10 +48,12 @@ echo "Building the typed CharaDock runtime..."
       echo "Install the project Node.js version with nvm install, then retry." >&2
     fi
   fi
+  npm run prepare:chibi
   npm run runtime:build
 )
 
 mkdir -p "$mirror_wsl"
+node "$project_root/scripts/prepare-irodori-cpu.cjs" --win
 echo "Syncing CharaDock source to $mirror_windows"
 rsync -a --delete \
   --exclude '/.git/' \

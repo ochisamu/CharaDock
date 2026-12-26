@@ -483,6 +483,8 @@ class Rlcd42WifiGateway {
   sendPortrait(...args) { return this.inner.sendPortrait(...args); }
   sendPortraitFrame(...args) { return this.inner.sendPortraitFrame(...args); }
   sendScene(...args) { return this.inner.sendScene(...args); }
+  infraredCommand(command, value) { return this.inner.infraredCommand(command, value); }
+
   setMotionEnabled(enabled) {
     if (typeof this.inner.setMotionEnabled !== "function") throw new Error("This device has no servo control.");
     return this.inner.setMotionEnabled(enabled);

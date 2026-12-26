@@ -23,22 +23,23 @@ const {
   validateMcpServerInput,
 } = require("./mcp-servers.cjs");
 
-const { normalizeSpeechCppSettings, speechCppSteps, speechCppVariant } = require("./speech-cpp-settings.cjs");
+const { normalizeChibiVoice, normalizeChibiSpeed } = require("./chibi-tts.cjs");
+const { SPEECH_CPP_VARIANTS, speechCppRuntime, normalizeSpeechCppSettings, speechCppSteps, speechCppVariant, speechCppPddDecoder } = require("./speech-cpp-settings.cjs");
 const { normalizeModelDownloadProxy } = require("./model-download-proxy.cjs");
 
 const DEFAULT_IRODORI_VOICES = Object.freeze(BUNDLED_IRODORI_VOICES.map(({ sourceFileName: _sourceFileName, ...voice }) => Object.freeze({ ...voice })));
 const DEFAULT_CHARACTER_TTS_PROFILES = Object.freeze({
-  "amber-avatar": Object.freeze({ provider: "irodori-webgpu", realtimeVoice: "maple", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-kohaku", irodoriVersion: "500m-v3", irodoriPrecision: "fp16", irodoriCaption: "明るく自然な日本語。好奇心と親しみを感じる軽やかな口調で、感嘆を強くしすぎずに話す。", supertonicVoice: "F5", kokoroVoice: "jf_alpha", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
-  "bronze-avatar": Object.freeze({ provider: "supertonic-3", realtimeVoice: "juniper", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-kohaku", irodoriVersion: "500m-v3", irodoriPrecision: "fp16", irodoriCaption: "温かく落ち着いた日本語。余裕のある低めのテンポで、頼れる先輩のように自然に話す。", supertonicVoice: "F2", kokoroVoice: "jf_alpha", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
-  "towa-avatar": Object.freeze({ provider: "irodori-webgpu", realtimeVoice: "spruce", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-hiro", irodoriVersion: "500m-v3", irodoriPrecision: "fp16", irodoriCaption: "明瞭でテンポのよい日本語。道具や発見の話では少し熱を込め、普段は直接的で自然に話す。", supertonicVoice: "M4", kokoroVoice: "jf_alpha", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
-  "sage-avatar": Object.freeze({ provider: "supertonic-3", realtimeVoice: "ember", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-hiro", irodoriVersion: "500m-v3", irodoriPrecision: "fp16", irodoriCaption: "穏やかで明瞭な日本語。言葉を整理する静かな間合いで、簡潔かつ知的に話す。", supertonicVoice: "M2", kokoroVoice: "jf_gongitsune", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
-  "nike-avatar": Object.freeze({ provider: "system", realtimeVoice: "maple", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-kohaku", irodoriVersion: "v4-small", irodoriPrecision: "int4", supertonicVoice: "F5", kokoroVoice: "jf_alpha", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
+  "amber-avatar": Object.freeze({ provider: "chibi-tts", chibiVoice: "mio", chibiSpeed: 1, realtimeVoice: "maple", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-kohaku", irodoriCaption: "明るく自然な日本語。好奇心と親しみを感じる軽やかな口調で、感嘆を強くしすぎずに話す。", supertonicVoice: "F5", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
+  "bronze-avatar": Object.freeze({ provider: "chibi-tts", chibiVoice: "mio", chibiSpeed: 1, realtimeVoice: "juniper", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-kohaku", irodoriCaption: "温かく落ち着いた日本語。余裕のある低めのテンポで、頼れる先輩のように自然に話す。", supertonicVoice: "F2", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
+  "towa-avatar": Object.freeze({ provider: "chibi-tts", chibiVoice: "yamato", chibiSpeed: 1, realtimeVoice: "spruce", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-hiro", irodoriCaption: "明瞭でテンポのよい日本語。道具や発見の話では少し熱を込め、普段は直接的で自然に話す。", supertonicVoice: "M4", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
+  "sage-avatar": Object.freeze({ provider: "chibi-tts", chibiVoice: "yamato", chibiSpeed: 1, realtimeVoice: "ember", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-hiro", irodoriCaption: "穏やかで明瞭な日本語。言葉を整理する静かな間合いで、簡潔かつ知的に話す。", supertonicVoice: "M2", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
+  "nike-avatar": Object.freeze({ provider: "chibi-tts", chibiVoice: "mio", chibiSpeed: 1, realtimeVoice: "maple", realtimeVoiceConversion: "none", beatriceModelId: "", beatriceVoiceId: 0, beatricePitchShift: 0, beatriceFormantShift: 0, beatriceInputGain: 0, beatriceOutputGain: 0, beatriceIntonation: 1, beatricePitchCorrection: 0, beatricePitchCorrectionType: 0, irodoriVoiceId: "builtin-kohaku", supertonicVoice: "F5", sbv2ModelId: "", sbv2SpeakerId: 0, sbv2StyleId: 0, sbv2StyleWeight: 1 }),
 });
 
 const DEFAULTS = Object.freeze({
   language: "ja",
   backend: "codex",
-  codexAuthMode: "chatgpt",
+  codexAuthMode: "codex",
   decisionProvider: "jev",
   characterAvatarSelections: {},
   jevEnabled: false,
@@ -70,47 +71,29 @@ const DEFAULTS = Object.freeze({
   launchAtLogin: false,
   ttsEnabled: true,
   modelDownloadProxy: "",
-  ttsProvider: "system",
+  ttsProvider: "chibi-tts",
   styleBertVits2Url: "http://localhost:5000",
   styleBertVits2ModelId: 0,
   styleBertVits2Speed: 1,
-  speechCppExecutablePath: "",
-  speechCppModelPath: "",
-  speechCppSmallModelPath: "",
-  speechCppModelVariant: "mf",
-  speechCppMfSteps: 6,
-  speechCppSmallSteps: 16,
-  piperPlusExecutablePath: "",
-  piperPlusModelPath: "",
-  piperPlusSpeakerEncoderPath: "",
-  piperPlusSpeed: .8,
+  speechCppRuntime: "auto",
+  speechCppModelVariant: "v5-pdd2",
+  speechCppPddDecoder: speechCppPddDecoder(),
+  speechCppV5Steps: 40,
   supertonicModelDirectory: "",
   supertonicVoice: "F1",
   supertonicSpeed: 1,
   supertonicSteps: 8,
-  irodoriModelDirectory: "",
-  irodoriV4ModelDirectory: "",
-  irodoriV4Int4ModelDirectory: "",
-  irodoriV41AnimeModelDirectory: "",
-  irodoriMfModelDirectory: "",
   irodoriReferenceAudioPath: "",
   irodoriVoices: DEFAULT_IRODORI_VOICES,
   irodoriVoiceId: "builtin-kohaku",
   irodoriSpeed: 1.1,
-  irodoriSteps: 12,
-  irodoriSamplingMode: "sway",
   irodoriSeed: 0,
-  irodoriVersion: "v4-small",
-  irodoriPrecision: "fp16",
   irodoriMode: "reference",
   irodoriCaption: "自然で明瞭な日本語。落ち着いた親しみやすい口調で話す。",
   irodoriAutoEmotion: true,
   irodoriEmotionStrength: "natural",
-  irodoriCfgExecution: "sequential",
-  kokoroModelDirectory: "",
-  kokoroVoice: "jf_alpha",
-  kokoroSpeed: 1,
-  kokoroDevice: "auto",
+  chibiVoice: "mio",
+  chibiSpeed: 1,
   sbv2Models: [],
   sbv2ModelId: "",
   sbv2SpeakerId: 0,
@@ -126,15 +109,17 @@ const DEFAULTS = Object.freeze({
   englishPronunciationEnabled: true,
   englishPronunciationDictionary: "",
   speechInputProvider: "browser",
+  standardSpeechInputProvider: "browser",
   speechEnhancementEnabled: false,
-  haruOutputVoice: "original",
+  inworldSavaEnabled: false,
   realtimeAutoStartOnText: true,
   realtimeAutoStartOnPet: false,
   sherpaModelId: "reazonspeech-ja-int8",
-  streamingSpeechModelId: "reazonspeech-streaming",
+  streamingSpeechModelId: "chibi-asr",
   speechLanguage: "ja-JP",
   voiceActivationMode: "vad",
   vadSensitivity: "normal",
+  maaiVapEnabled: false,
   voiceAutoSend: true,
   voiceAutoSendCountdown: true,
   voiceAutoSendDelayMs: 1500,
@@ -164,6 +149,7 @@ const DEFAULTS = Object.freeze({
   deviceProfiles: {},
   characterDeviceType: "waveshare-rlcd-4.2",
   onboardingComplete: false,
+  voiceSetupSkipped: false,
   positionLocked: false,
   edgeSnap: true,
   preferredDisplayId: "",
@@ -395,6 +381,49 @@ function migrateBundledNikePreferenceData(data) {
   return changed;
 }
 
+// The former Python provider and speech.cpp could have different models in one profile.
+function migrateIrodoriProvider(data, legacyVariant) {
+  const profiles = Object.values(data.characterTtsProfiles || {}).filter(p => p && typeof p === "object");
+  const legacy = profiles.filter(p => p.provider === "irodori-v5");
+  const globalLegacy = data.ttsProvider === "irodori-v5";
+  if (!globalLegacy && !legacy.length) return false;
+  const variant = ["mf", "pdd-2"].includes(legacyVariant) ? "v5-pdd2"
+    : legacyVariant === "pdd-4" ? "v5-pdd4" : "v5";
+  const mixed = data.ttsProvider === "speech-cpp" || profiles.some(p => p.provider === "speech-cpp");
+  if (globalLegacy) data.ttsProvider = "speech-cpp";
+  if (!mixed) data.speechCppModelVariant = variant;
+  for (const profile of legacy) {
+    profile.provider = "speech-cpp";
+    if (mixed) profile.speechCppModelVariant = variant;
+  }
+  return true;
+}
+
+const TTS_PROVIDERS = new Set(["chibi-tts", "speech-cpp", "sbv2-jp-extra", "system", "style-bert-vits2", "supertonic-3"]);
+
+// A retired browser voice must work offline on the very next launch. Retain
+// its reference library and caption so the user can opt into v5 later.
+function migrateRetiredVoices(data) {
+  let changed = false;
+  function migrate(profile, id, key) {
+    if (["irodori-webgpu", "irodori-webgpu-int4", "irodori-anime-int4", "irodori-500m-v3", "kokoro", "piper-plus"].includes(profile[key])) {
+      profile[key] = "chibi-tts";
+      profile.chibiVoice = DEFAULT_CHARACTER_TTS_PROFILES[id === LEGACY_TOWA_CHARACTER_ID ? BUILT_IN_TOWA_CHARACTER_ID : id]?.chibiVoice || "mio";
+      profile.chibiSpeed = 1;
+      changed = true;
+    }
+    if (profile.speechCppModelVariant != null && !Object.hasOwn(SPEECH_CPP_VARIANTS, profile.speechCppModelVariant)) {
+      profile.speechCppModelVariant = "v5-pdd2";
+      changed = true;
+    }
+  }
+  migrate(data, data.characterId, "ttsProvider");
+  for (const [id, profile] of Object.entries(data.characterTtsProfiles || {})) {
+    if (profile && typeof profile === "object") migrate(profile, id, "provider");
+  }
+  return changed;
+}
+
 class Preferences {
   constructor(filePath, safeStorage = null) {
     this.filePath = filePath;
@@ -420,13 +449,22 @@ class Preferences {
       for (const key of PUBLIC_KEYS) {
         if (Object.prototype.hasOwnProperty.call(parsed, key)) this.data[key] = parsed[key];
       }
-      // Keep existing Codex sessions usable until the user explicitly connects
-      // CharaDock. API keys remain encrypted and are now Decisions-only.
+      // A profile saved before per-character TTS used the same provider for every character.
+      if (parsed.ttsProvider && !Object.hasOwn(parsed, "characterTtsProfiles")) {
+        for (const profile of Object.values(this.data.characterTtsProfiles)) {
+          profile.provider = parsed.ttsProvider;
+          if (parsed.chibiVoice) profile.chibiVoice = parsed.chibiVoice;
+          if (parsed.chibiSpeed) profile.chibiSpeed = parsed.chibiSpeed;
+        }
+      }
+      const migratedIrodori = migrateIrodoriProvider(this.data, parsed.irodoriV5Variant);
+      const migratedVoices = migrateRetiredVoices(this.data);
+      if (!TTS_PROVIDERS.has(this.data.ttsProvider)) this.data.ttsProvider = DEFAULTS.ttsProvider;
+      // Existing accounts, including profiles from the retired sign-in flow, use Codex.
       this.data.backend = "codex";
-      this.data.codexAuthMode = ["chatgpt", "codex"].includes(parsed.codexAuthMode) ? parsed.codexAuthMode
-        : parsed.backend === "openai" ? "chatgpt" : "codex";
+      this.data.codexAuthMode = "codex";
       // Migrate the former single Codex model setting without discarding it.
-      for (const key of ["personalTabsEnabled", "rememberControlBrowser", "controlShellEnabled", "agentDesktopEnabled", "agentBrowserEnabled", "computerBrowserControlEnabled", "speechEnhancementEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"]) {
+      for (const key of ["personalTabsEnabled", "rememberControlBrowser", "controlShellEnabled", "agentDesktopEnabled", "agentBrowserEnabled", "computerBrowserControlEnabled", "speechEnhancementEnabled", "inworldSavaEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"]) {
         if (typeof this.data[key] !== "boolean") this.data[key] = DEFAULTS[key];
       }
       if (typeof parsed.codexModel === "string") {
@@ -503,28 +541,12 @@ class Preferences {
       this.data.englishPronunciationDictionary = this.data.englishPronunciationDictionary.slice(0, 12_000);
       Object.assign(this.data, normalizeSpeechCppSettings(this.data));
       this.data.modelDownloadProxy = normalizeModelDownloadProxy(this.data.modelDownloadProxy) ?? "";
-      for (const key of ["speechCppExecutablePath", "speechCppModelPath", "speechCppSmallModelPath"]) this.data[key] = typeof this.data[key] === "string" ? this.data[key].slice(0,1000) : "";
-      if (typeof this.data.piperPlusExecutablePath !== "string") this.data.piperPlusExecutablePath = "";
-      if (typeof this.data.piperPlusModelPath !== "string") this.data.piperPlusModelPath = "";
-      this.data.piperPlusExecutablePath = this.data.piperPlusExecutablePath.slice(0, 1000);
-      this.data.piperPlusModelPath = this.data.piperPlusModelPath.slice(0, 1000);
-      this.data.piperPlusSpeakerEncoderPath = String(this.data.piperPlusSpeakerEncoderPath || "").slice(0, 1000);
-      this.data.piperPlusSpeed = Math.min(2, Math.max(.5, Number(this.data.piperPlusSpeed) || 1));
       if (typeof this.data.supertonicModelDirectory !== "string") this.data.supertonicModelDirectory = "";
       this.data.supertonicModelDirectory = this.data.supertonicModelDirectory.slice(0, 1000);
       if (!/^[FM][1-5]$/.test(this.data.supertonicVoice)) this.data.supertonicVoice = "F1";
       this.data.supertonicSpeed = Math.min(2, Math.max(.5, Number(this.data.supertonicSpeed) || 1));
       this.data.supertonicSteps = Math.min(20, Math.max(2, Math.round(Number(this.data.supertonicSteps) || 8)));
-      if (typeof this.data.irodoriModelDirectory !== "string") this.data.irodoriModelDirectory = "";
-      if (typeof this.data.irodoriV4ModelDirectory !== "string") this.data.irodoriV4ModelDirectory = "";
-      if (typeof this.data.irodoriV4Int4ModelDirectory !== "string") this.data.irodoriV4Int4ModelDirectory = "";
-      if (typeof this.data.irodoriV41AnimeModelDirectory !== "string") this.data.irodoriV41AnimeModelDirectory = "";
-      this.data.irodoriV41AnimeModelDirectory = this.data.irodoriV41AnimeModelDirectory.slice(0, 1000);
-      this.data.irodoriMfModelDirectory = typeof this.data.irodoriMfModelDirectory === "string" ? this.data.irodoriMfModelDirectory.slice(0, 1000) : "";
       if (typeof this.data.irodoriReferenceAudioPath !== "string") this.data.irodoriReferenceAudioPath = "";
-      this.data.irodoriModelDirectory = this.data.irodoriModelDirectory.slice(0, 1000);
-      this.data.irodoriV4ModelDirectory = this.data.irodoriV4ModelDirectory.slice(0, 1000);
-      this.data.irodoriV4Int4ModelDirectory = this.data.irodoriV4Int4ModelDirectory.slice(0, 1000);
       this.data.irodoriReferenceAudioPath = this.data.irodoriReferenceAudioPath.slice(0, 1000);
       if (!Array.isArray(this.data.irodoriVoices)) this.data.irodoriVoices = [];
       this.data.irodoriVoices = this.data.irodoriVoices.slice(0, 100).flatMap((voice) => {
@@ -542,29 +564,13 @@ class Preferences {
       });
       this.data.irodoriVoiceId = String(this.data.irodoriVoiceId || "").slice(0, 80);
       this.data.irodoriSpeed = Math.min(2, Math.max(.5, Number(this.data.irodoriSpeed) || 1));
-      const firstSwayMigration = !Object.prototype.hasOwnProperty.call(parsed, "irodoriSamplingMode");
-      if (!["linear", "sway"].includes(this.data.irodoriSamplingMode)) this.data.irodoriSamplingMode = "sway";
-      if (firstSwayMigration && Number(this.data.irodoriSteps) === 16) this.data.irodoriSteps = 8;
-      this.data.irodoriSteps = Math.min(40, Math.max(4, Math.round(Number(this.data.irodoriSteps) || 8)));
       this.data.irodoriSeed = Math.min(2147483647, Math.max(0, Math.round(Number(this.data.irodoriSeed) || 0)));
-      if (!Object.prototype.hasOwnProperty.call(parsed, "irodoriVersion") && this.data.irodoriModelDirectory && !this.data.irodoriV4ModelDirectory) {
-        this.data.irodoriVersion = "500m-v3";
-      } else if (!["500m-v3", "v4-small", "v4-anime", "v4-mf"].includes(this.data.irodoriVersion)) {
-        this.data.irodoriVersion = "v4-small";
-      }
-      if (!["fp16", "int4"].includes(this.data.irodoriPrecision)) this.data.irodoriPrecision = "fp16";
-      if (this.data.irodoriVersion === "v4-anime") this.data.irodoriPrecision = "int4";
-      if (this.data.irodoriVersion === "v4-mf") this.data.irodoriPrecision = "fp16";
       if (!["reference", "design"].includes(this.data.irodoriMode)) this.data.irodoriMode = "reference";
       this.data.irodoriCaption = String(this.data.irodoriCaption || "自然で明瞭な日本語。落ち着いた親しみやすい口調で話す。").trim().slice(0, 1000);
       if (typeof this.data.irodoriAutoEmotion !== "boolean") this.data.irodoriAutoEmotion = true;
       this.data.irodoriEmotionStrength = normalizeIrodoriEmotionStrength(this.data.irodoriEmotionStrength);
-      if (!["sequential", "batched"].includes(this.data.irodoriCfgExecution)) this.data.irodoriCfgExecution = "sequential";
-      if (typeof this.data.kokoroModelDirectory !== "string") this.data.kokoroModelDirectory = "";
-      this.data.kokoroModelDirectory = this.data.kokoroModelDirectory.slice(0, 1000);
-      if (!["jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo"].includes(this.data.kokoroVoice)) this.data.kokoroVoice = "jf_alpha";
-      this.data.kokoroSpeed = Math.min(2, Math.max(.5, Number(this.data.kokoroSpeed) || 1));
-      if (!["auto", "webgpu", "wasm"].includes(this.data.kokoroDevice)) this.data.kokoroDevice = "auto";
+      this.data.chibiVoice = normalizeChibiVoice(this.data.chibiVoice);
+      this.data.chibiSpeed = normalizeChibiSpeed(this.data.chibiSpeed);
       if (!Array.isArray(this.data.sbv2Models)) this.data.sbv2Models = [];
       this.data.sbv2Models = this.data.sbv2Models.slice(0, 100).flatMap((model) => {
         const id = String(model?.id || "");
@@ -607,7 +613,7 @@ class Preferences {
       this.data.sbv2StyleWeight = Number.isFinite(Number(this.data.sbv2StyleWeight))
         ? Math.max(0, Math.min(2, Number(this.data.sbv2StyleWeight))) : 1;
       this.data.sbv2Speed = Math.min(2, Math.max(.5, Number(this.data.sbv2Speed) || 1));
-      if (!["auto", "webgpu", "cpu"].includes(this.data.sbv2Device)) this.data.sbv2Device = "auto";
+      if (!["auto", "webgpu", "cpu", "aivis"].includes(this.data.sbv2Device)) this.data.sbv2Device = "auto";
       if (!this.data.characterTtsProfiles || typeof this.data.characterTtsProfiles !== "object" || Array.isArray(this.data.characterTtsProfiles)) {
         this.data.characterTtsProfiles = {};
       }
@@ -630,12 +636,12 @@ class Preferences {
         const id = String(characterId || "").slice(0, 120);
         if (!id || !profile || typeof profile !== "object" || Array.isArray(profile)) return [];
         const defaultProfile = DEFAULT_CHARACTER_TTS_PROFILES[id] || {};
-        const provider = ["system", "style-bert-vits2", "piper-plus", "supertonic-3", "irodori-webgpu", "speech-cpp", "kokoro", "sbv2-jp-extra"].includes(profile.provider)
+        const provider = TTS_PROVIDERS.has(profile.provider)
           ? profile.provider : "system";
         return [[id, {
           provider,
-          piperPlusReferenceEnabled: profile.piperPlusReferenceEnabled === true,
-          piperPlusReferenceAudioPath: String(profile.piperPlusReferenceAudioPath || "").slice(0, 1000),
+          ...(typeof profile.speechCppModelVariant === "string" && Object.hasOwn(SPEECH_CPP_VARIANTS, profile.speechCppModelVariant)
+            ? { speechCppModelVariant: profile.speechCppModelVariant } : {}),
           styleBertVits2ModelId: Math.min(9999, Math.max(0, Math.round(Number(profile.styleBertVits2ModelId ?? this.data.styleBertVits2ModelId) || 0))),
           realtimeVoice: normalizeRealtimeVoice(profile.realtimeVoice, normalizeRealtimeVoice(this.data.realtimeVoice)),
           realtimeVoiceConversion: profile.realtimeVoiceConversion === "beatrice-v2" ? "beatrice-v2" : "none",
@@ -649,19 +655,13 @@ class Preferences {
           beatricePitchCorrection: Math.max(0, Math.min(1, Number(profile.beatricePitchCorrection) || 0)),
           beatricePitchCorrectionType: Number(profile.beatricePitchCorrectionType) === 1 ? 1 : 0,
           irodoriVoiceId: String(profile.irodoriVoiceId || "").slice(0, 80),
-          irodoriVersion: ["500m-v3", "v4-small", "v4-anime", "v4-mf"].includes(profile.irodoriVersion)
-            ? profile.irodoriVersion
-            : ["500m-v3", "v4-small", "v4-anime", "v4-mf"].includes(defaultProfile.irodoriVersion)
-              ? defaultProfile.irodoriVersion : this.data.irodoriVersion,
-          irodoriPrecision: (profile.irodoriVersion || defaultProfile.irodoriVersion || this.data.irodoriVersion) === "v4-mf" ? "fp16" : (profile.irodoriVersion || defaultProfile.irodoriVersion || this.data.irodoriVersion) === "v4-anime" ? "int4" : ["fp16", "int4"].includes(profile.irodoriPrecision)
-            ? profile.irodoriPrecision : this.data.irodoriPrecision,
           irodoriMode: ["reference", "design"].includes(profile.irodoriMode) ? profile.irodoriMode : "reference",
           irodoriCaption: String(profile.irodoriCaption || defaultProfile.irodoriCaption || "").trim().slice(0, 1000),
           irodoriAutoEmotion: typeof profile.irodoriAutoEmotion === "boolean" ? profile.irodoriAutoEmotion : true,
           irodoriEmotionStrength: normalizeIrodoriEmotionStrength(profile.irodoriEmotionStrength),
           supertonicVoice: /^[FM][1-5]$/.test(String(profile.supertonicVoice || "")) ? String(profile.supertonicVoice) : "F1",
-          kokoroVoice: ["jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo"].includes(profile.kokoroVoice)
-            ? profile.kokoroVoice : "jf_alpha",
+          chibiVoice: normalizeChibiVoice(profile.chibiVoice ?? defaultProfile.chibiVoice),
+          chibiSpeed: normalizeChibiSpeed(profile.chibiSpeed),
           sbv2ModelId: String(profile.sbv2ModelId || "").slice(0, 100),
           sbv2SpeakerId: Math.max(0, Math.min(255, Math.round(Number(profile.sbv2SpeakerId) || 0))),
           sbv2StyleId: Math.max(0, Math.min(255, Math.round(Number(profile.sbv2StyleId) || 0))),
@@ -670,13 +670,15 @@ class Preferences {
         }]];
       }));
       this.data.realtimeVoice = normalizeRealtimeVoice(this.data.realtimeVoice);
-      if (!["realtime", "haru", "streaming-local", "sherpa-onnx", "browser"].includes(this.data.speechInputProvider)) {
+      if (!["realtime", "streaming-local", "sherpa-onnx", "browser"].includes(this.data.speechInputProvider)) {
         this.data.speechInputProvider = "browser";
       }
       this.data.speechEnhancementEnabled = this.data.speechEnhancementEnabled === true;
-      this.data.haruOutputVoice = this.data.haruOutputVoice === "beatrice-v2" ? "beatrice-v2" : "original";
-      if (this.data.streamingSpeechModelId !== "reazonspeech-streaming") {
+      if (!["reazonspeech-streaming", "chibi-asr"].includes(parsed.streamingSpeechModelId)) {
         this.data.streamingSpeechModelId = "reazonspeech-streaming";
+      }
+      if (!["streaming-local", "sherpa-onnx", "browser"].includes(this.data.standardSpeechInputProvider)) {
+        this.data.standardSpeechInputProvider = "browser";
       }
       this.data.conversationHistories = normalizeConversationHistories(this.data.conversationHistories);
       this.data.characterMemories = normalizeCharacterMemories(this.data.characterMemories);
@@ -718,7 +720,7 @@ class Preferences {
       const migratedTowa = migrateBundledTowaPreferenceData(this.data);
       const migratedKohaku = migrateBundledKohakuDisplayName(this.data);
       const migratedNike = migrateBundledNikePreferenceData(this.data);
-      if (migratedTowa || migratedKohaku || migratedNike) this.save();
+      if (migratedVoices || migratedIrodori || migratedTowa || migratedKohaku || migratedNike) this.save();
     } catch (error) {
       if (error?.code !== "ENOENT") console.warn("Preferences load failed:", error);
     }
@@ -769,14 +771,21 @@ class Preferences {
       if (key === "mcpServers" || key === "mcpAssignments") continue;
       if (Object.prototype.hasOwnProperty.call(values, key)) {
         if (key === "backend") { this.data.backend = "codex"; continue; }
-        if (key === "codexAuthMode" && !["chatgpt", "codex"].includes(values[key])) continue;
-        if (key === "speechInputProvider" && !["realtime", "haru", "streaming-local", "sherpa-onnx", "browser"].includes(values[key])) continue;
-        if (key === "haruOutputVoice" && !["original", "beatrice-v2"].includes(values[key])) continue;
+        if (key === "codexAuthMode" && values[key] !== "codex") continue;
+        if (key === "speechInputProvider" && !["realtime", "streaming-local", "sherpa-onnx", "browser"].includes(values[key])) continue;
+        if (key === "streamingSpeechModelId" && !["reazonspeech-streaming", "chibi-asr"].includes(values[key])) continue;
+        if (key === "standardSpeechInputProvider") continue;
+        if (key === "speechInputProvider" && values[key] === "realtime" && this.data[key] !== "realtime") {
+          this.data.standardSpeechInputProvider = this.data[key];
+        }
         if (key === "decisionProvider" && !["jev", "decisions"].includes(values[key])) continue;
         if (key === "jevAddressMode" && !["off", "standard", "strict", "living"].includes(values[key])) continue;
-        if (["personalTabsEnabled", "rememberControlBrowser", "controlShellEnabled", "agentDesktopEnabled", "agentBrowserEnabled", "computerBrowserControlEnabled", "speechEnhancementEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"].includes(key) && typeof values[key] !== "boolean") continue;
+        if (["personalTabsEnabled", "rememberControlBrowser", "controlShellEnabled", "agentDesktopEnabled", "agentBrowserEnabled", "computerBrowserControlEnabled", "speechEnhancementEnabled", "inworldSavaEnabled", "jevEnabled", "jevMediaEnabled", "jevExpressionEnabled", "jevNikePerformanceEnabled", "jevKohakuPerformanceEnabled", "thinkingFillerEnabled"].includes(key) && typeof values[key] !== "boolean") continue;
+        if (key === "ttsProvider") { if (TTS_PROVIDERS.has(values[key])) this.data[key] = values[key]; continue; }
+        if (key === "speechCppRuntime") { this.data[key] = speechCppRuntime(values[key]); continue; }
+        if (key === "speechCppPddDecoder") { this.data[key] = speechCppPddDecoder(values[key]); continue; }
         if (key === "speechCppModelVariant") { this.data[key] = speechCppVariant(values[key]); continue; }
-        if (["speechCppMfSteps", "speechCppSmallSteps"].includes(key)) { this.data[key] = speechCppSteps(values[key], key === "speechCppMfSteps" ? 6 : 16); continue; }
+        if (key === "speechCppV5Steps") { this.data[key] = speechCppSteps(values[key], 40); continue; }
         this.data[key] = key === "deviceProfiles" ? normalizeDeviceProfiles(values[key]) : values[key];
       }
     }
@@ -1054,4 +1063,4 @@ class Preferences {
   }
 }
 
-module.exports = { DEFAULTS, Preferences, migrateBundledTowaPreferenceData, migrateBundledNikePreferenceData, normalizeConversationHistories, normalizeDeviceProfiles, normalizeWorkHistory };
+module.exports = { TTS_PROVIDERS, DEFAULTS, Preferences, migrateBundledTowaPreferenceData, migrateBundledNikePreferenceData, normalizeConversationHistories, normalizeDeviceProfiles, normalizeWorkHistory };

@@ -3,10 +3,6 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("mascotDesktop", {
   getState: () => ipcRenderer.invoke("app:getState"),
-  downloadHaru: () => ipcRenderer.invoke("haru:download"),
-  setHaruOutputVoice: (mode) => ipcRenderer.invoke("haru:outputVoice", mode),
-  removeHaru: () => ipcRenderer.invoke("haru:remove"),
-  onHaruProgress: (callback) => ipcRenderer.on("haru:progress", (_event, status) => callback(status)),
   listCodexCompanionThreads: () => ipcRenderer.invoke("companion:list"),
   chooseCodexCompanionRoot: () => ipcRenderer.invoke("companion:chooseRoot"),
   startCodexCompanion: (key) => ipcRenderer.invoke("companion:start", key),
@@ -23,6 +19,16 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
   personalTabExtension: () => ipcRenderer.invoke("settings:personalTabExtension"),
   prepareAgentBrowser: () => ipcRenderer.invoke("settings:prepareAgentBrowser"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
+  enableLocalInput: () => ipcRenderer.invoke("settings:enableLocalInput"),
+  useSystemVoice: (selection) => ipcRenderer.invoke("settings:useSystemVoice", selection),
+  setMaaiVap: (action) => ipcRenderer.invoke("settings:maaiVap", action),
+  onMaaiVapProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on("maaiVap:progress", listener);
+    return () => ipcRenderer.removeListener("maaiVap:progress", listener);
+  },
+  downloadSileroVad: () => ipcRenderer.invoke("settings:downloadSileroVad"),
+  skipVoiceSetup: () => ipcRenderer.invoke("settings:skipVoiceSetup"),
   setModelDownloadProxy: (value) => ipcRenderer.invoke("settings:setModelDownloadProxy", value),
   getRemoteStatus: () => ipcRenderer.invoke("remote:getStatus"),
   setRemoteConfig: (settings) => ipcRenderer.invoke("remote:setConfig", settings),
@@ -34,6 +40,12 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
   setRlcd42Config: (settings) => ipcRenderer.invoke("rlcd42:setConfig", settings),
   provisionRlcd42Wifi: (settings) => ipcRenderer.invoke("rlcd42:provisionWifi", settings),
   syncRlcd42Display: () => ipcRenderer.invoke("rlcd42:syncDisplay"),
+  onStackchanInfraredListening: callback => {
+    const handler = () => callback();
+    ipcRenderer.on("stackchan:infraredListening", handler);
+    return () => ipcRenderer.off("stackchan:infraredListening", handler);
+  },
+  stackchanInfrared: (command, input) => ipcRenderer.invoke("stackchan:infrared", command, input),
   startStackchanCameraPreview: () => ipcRenderer.invoke("stackchan:cameraPreview"),
   testRlcd42Speaker: () => ipcRenderer.invoke("rlcd42:testSpeaker"),
   stopRlcd42Speaker: () => ipcRenderer.invoke("rlcd42:stopSpeaker"),
@@ -85,7 +97,9 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
   followUpChat: (message) => ipcRenderer.invoke("chat:followUp", message),
   interruptChat: () => ipcRenderer.invoke("chat:interrupt"),
   resetChat: () => ipcRenderer.invoke("chat:reset"),
-  getWorkHistory: () => ipcRenderer.invoke("work:getHistory"),
+  getWorkHistory: (projectId) => ipcRenderer.invoke("work:getHistory", projectId),
+  leaveWorkspace: () => ipcRenderer.invoke("work:leave"),
+  continueWork: (projectId, runId) => ipcRenderer.invoke("work:continue", projectId, runId),
   chooseWorkDirectory: () => ipcRenderer.invoke("work:chooseDirectory"),
   activateWorkProject: (projectId) => ipcRenderer.invoke("work:activateProject", projectId),
   detachWorkProject: (projectId) => ipcRenderer.invoke("work:detachProject", projectId),
@@ -130,18 +144,13 @@ contextBridge.exposeInMainWorld("mascotDesktop", {
   },
   downloadStreamingSpeechModel: (modelId) => ipcRenderer.invoke("streamingSpeech:modelDownload", modelId),
   removeStreamingSpeechModel: (modelId) => ipcRenderer.invoke("streamingSpeech:modelRemove", modelId),
-  synthesizeTts: (text) => ipcRenderer.invoke("tts:synthesize", text),
+  synthesizeTts: (text, preview = false) => ipcRenderer.invoke("tts:synthesize", text, preview),
   nextTtsChunk: (streamId) => ipcRenderer.invoke("tts:nextChunk", streamId),
   cancelTtsStream: (streamId) => ipcRenderer.invoke("tts:cancelStream", streamId),
   downloadTtsModel: (provider) => ipcRenderer.invoke("tts:modelDownload", provider),
+  voiceStorage: () => ipcRenderer.invoke("tts:storage"),
   removeTtsModel: (provider) => ipcRenderer.invoke("tts:modelRemove", provider),
-  choosePiperPlusExecutable: () => ipcRenderer.invoke("tts:piperChooseExecutable"),
-  choosePiperPlusReference: () => ipcRenderer.invoke("tts:piperChooseReference"),
-  clearPiperPlusReference: () => ipcRenderer.invoke("tts:piperClearReference"),
-  choosePiperPlusEncoder: () => ipcRenderer.invoke("tts:piperChooseEncoder"),
-  choosePiperPlusModel: () => ipcRenderer.invoke("tts:piperChooseModel"),
   chooseSupertonicModel: () => ipcRenderer.invoke("tts:supertonicChooseModel"),
-  chooseIrodoriModel: () => ipcRenderer.invoke("tts:irodoriChooseModel"),
   chooseIrodoriReference: () => ipcRenderer.invoke("tts:irodoriChooseReference"),
   selectIrodoriVoice: (id) => ipcRenderer.invoke("tts:irodoriSelectVoice", id),
   renameIrodoriVoice: (payload) => ipcRenderer.invoke("tts:irodoriRenameVoice", payload),

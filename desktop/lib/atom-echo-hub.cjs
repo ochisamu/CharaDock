@@ -14,7 +14,7 @@ class AtomEchoHub {
     this.wifiSetupStatus = {};
     const active = (source) => this.inputSource === source || (!this.inputSource && this.activeSource() === source);
     const callbacks = (source) => ({
-      onPttStart: async () => {
+      onPttStart: async (options) => {
         if (!this.enabled || this.activeSource() !== source) return;
         const previous = this.inputCapture;
         if (previous && !previous.endPending) throw new Error("ATOM Echo is already capturing audio.");
@@ -22,7 +22,7 @@ class AtomEchoHub {
         this.inputCapture = capture;
         this.inputSource = source;
         try {
-          return await onPttStart?.();
+          return await onPttStart?.(options);
         } catch (error) {
           // Recognition may still own the previous response. Restore it only
           // if it has not completed and this start was not interrupted.

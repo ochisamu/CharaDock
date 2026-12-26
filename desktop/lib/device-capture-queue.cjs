@@ -40,6 +40,28 @@ function handleCaptureFrame(gateway, frame, types) {
     if (type === types.PTT_START) {
       // A host-declined capture may be stopped without a device PTT_END.
       const options = typeof gateway.useHostCaptureEndpoint === "function" ? { manual, sequence: frame.sequence } : { manual };
+      if (frame.payload?.length === 1 && frame.payload[0] === 3 &&
+          gateway.capabilities?.capabilities?.audio?.tapHostVad === true) {
+        options.manual = true;
+        options.tap = true;
+      }
+      // RLCD / ATOM advertise host-controlled hands-free capture on this
+      // start only. Never direct delayed commands to a replacement session.
+      if (frame.payload?.length === 1 && frame.payload[0] === 4 && Number.isInteger(session.startSequence)) {
+        options.captureControl = async operation => {
+          if (!current() || gateway.captureSession !== session || session.endReceived) return false;
+          const message = Buffer.alloc(3);
+          message[0] = operation;
+          message.writeUInt16LE(session.startSequence, 1);
+          if (gateway.writeWithAck) await gateway.writeWithAck(0x69, message, { timeoutMs: 350 });
+          else await gateway.writeFrame(0x69, message, { waitForAck: true, timeoutMs: 350 });
+          // Firmware emits PTT_END before acknowledging a stop. If that
+          // frame was lost, close only this still-current capture.
+          if (operation === 1 && current() && gateway.captureSession === session && !session.endReceived)
+            handleCaptureFrame(gateway, { type: types.PTT_END }, types);
+          return current() && gateway.captureSession === session && !session.endReceived;
+        };
+      }
       if (session.playbackSequence !== undefined) options.playbackSequence = session.playbackSequence;
       if (await gateway.callbacks.onPttStart(options) === false) session.valid = false;
     }

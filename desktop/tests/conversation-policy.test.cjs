@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isFastSocialTurn, fastReasoningEffort, decideFiller, fillerCandidates, PendingFiller } = require('../lib/turn-policy.cjs');
+const { isFastSocialTurn, stackchanGreetingReply, fastReasoningEffort, decideFiller, fillerCandidates, PendingFiller } = require('../lib/turn-policy.cjs');
 const { saveCharacterMemory, activeCharacterMemories, removeCharacterMemory, normalizeCharacterMemories } = require('../lib/character-memory.cjs');
 const { selectStartupTopic, markStartupOffered, COOLDOWN_MS } = require('../lib/startup-topic.cjs');
 
@@ -78,4 +78,17 @@ test('startup topics are scoped, grounded, deduplicated across launches and forg
   assert.equal(selectStartupTopic({ ...input, characterId: 'b' }), null);
   assert.equal(selectStartupTopic({ ...input, memories: removeCharacterMemory(saved.memoriesByCharacter, 'a', saved.record.id) }), null);
   assert.equal(selectStartupTopic({ ...input, now: now + 15 * 86400000 }), null);
+});
+
+test("only standalone Japanese greetings on new StackChan Chat turns get an immediate spoken reply", () => {
+  const reply = (text, options = {}) => stackchanGreetingReply(text, {
+    stackchanVoice: true, capturedSubmitRoute: "new-turn", fastSocialTurn: isFastSocialTurn(text), mode: "chat", ...options,
+  });
+  assert.equal(reply("こんにちは。"), "こんにちは！");
+  assert.equal(reply("こんばんわ！"), "こんばんは！");
+  assert.equal(reply("おはようございます"), "おはようございます！");
+  for (const text of ["こんにちは？", "こんにちは、天気は？", "こんにちは。ありがとう", "はい", "ありがとう", "おはよう、照明をつけて"])
+    assert.equal(reply(text), "");
+  for (const options of [{ stackchanVoice: false }, { capturedSubmitRoute: "follow-up" }, { mode: "work" }, { fastSocialTurn: false }])
+    assert.equal(reply("こんにちは", options), "");
 });

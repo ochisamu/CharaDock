@@ -67,7 +67,6 @@ async function startCodexCompanion(key = '') {
   } finally { companionTransitioning = false; }
 }
 const { PNG } = require("pngjs");
-const { ChatGPTSignIn, PROVIDER_ARGS } = require("./lib/chatgpt-sign-in.cjs");
 const { MEDIA_DYNAMIC_TOOLS, MEDIA_TOOL_INSTRUCTIONS, createMediaController } = require("./lib/media-control.cjs");
 const mediaController = createMediaController();
 const { DecisionClient } = require("./lib/decision-client.cjs");
@@ -87,7 +86,7 @@ const jevClient = new DecisionClient({
   getOpenAIApiKey: () => preferences.getDecisionApiKey(),
 });
 const jevAddressGate = new JevAddressGate({
-  classify: (text, options) => jevClient.address(text, options),
+  classify: (text, options) => jevClient.address(text, { ...options, infraredActions: stackchanInfrared?.list().map(({name, alias}) => ({name, alias})) }),
   enabled: () => jevEnabled("jevEnabled"),
   mode: (source) => preferences.data.deviceProfiles?.[source]?.jevAddressMode || preferences.data.jevAddressMode || "off",
   context: () => `${activeCharacter().id}: ${activeCharacter().name || ""}`,
@@ -113,6 +112,19 @@ function jevEnabled(feature) {
 }
 function requestJevExpression(text, options) {
   jevExpressionDirector.request(text, options);
+}
+let stackchanInfrared;
+function matchInfrared(text) {
+  const classify = preferences.data.jevEnabled && jevClient.isConfigured() ? jevClient.infrared.bind(jevClient) : null;
+  return stackchanInfrared.match(text, classify);
+}
+async function transmitInfrared(id) {
+  try {
+    const name = await stackchanInfrared.send(id);
+    return { ok: true, text: mainText(`「${name}」の赤外線信号を送ったよ。`, `Sent the infrared signal for ${name}.`) };
+  } catch (error) {
+    return { ok: false, text: mainText("赤外線の送信を確認できませんでした。", "I couldn't confirm the infrared transmission.") + " " + error.message };
+  }
 }
 async function classifyJevMedia(text) {
   const started = Date.now();
@@ -232,7 +244,7 @@ const { boundedConversationHistory, scopedWorkHistory, searchContinuityEntries, 
 const { clearCharacterMemories, removeCharacterMemory, saveCharacterMemory, updateCharacterMemory, activeCharacterMemories } = require("./lib/character-memory.cjs");
 const { selectStartupTopic, markStartupOffered } = require("./lib/startup-topic.cjs");
 const { CharacterFillerLibrary, OUTPUT_SCHEMA: FILLER_OUTPUT_SCHEMA, GENERATION_INSTRUCTIONS: FILLER_GENERATION_INSTRUCTIONS } = require("./lib/character-filler-library.cjs");
-const { isFastSocialTurn, decideFiller, fillerCandidates, fastReasoningEffort, PendingFiller, waitingProgressCue } = require("./lib/turn-policy.cjs");
+const { isFastSocialTurn, stackchanGreetingReply, decideFiller, fillerCandidates, fastReasoningEffort, PendingFiller, waitingProgressCue } = require("./lib/turn-policy.cjs");
 const {
   COMMON_SCOPE_KEY,
   HOME_SCOPE_KEY,
@@ -322,13 +334,6 @@ const {
 const { decodePcmWaveDataUrl, processAtomEchoPcm16, resamplePcm16 } = require("./lib/device-audio.cjs");
 const { TailscaleServeManager, preferredRemotePairingDestination } = require("./lib/tailscale-serve.cjs");
 const { splitTtsText, styleBertVoiceEndpoint, synthesizeStyleBertVits2 } = require("./lib/style-bert-vits2.cjs");
-const {
-  piperPlusStatus,
-  synthesizePiperPlus,
-  validatePiperPlusExecutable,
-  validatePiperPlusModel,
-  validatePiperPlusReference,
-} = require("./lib/piper-plus.cjs");
 const { EmbeddedSherpaOnnx } = require("./lib/sherpa-embedded.cjs");
 const { EmbeddedSherpaVad, SILERO_VAD_PROFILES } = require("./lib/sherpa-vad.cjs");
 const { createModelDownloadFetch, normalizeModelDownloadProxy } = require("./lib/model-download-proxy.cjs");
@@ -338,13 +343,14 @@ const { StreamingSpeechRecognition, resampleLinear } = require("./lib/streaming-
 const { SpeechEnhancement } = require("./lib/speech-enhancement.cjs");
 const { supertonicStatus, validateSupertonicDirectory } = require("./lib/supertonic-tts.cjs");
 const { synthesizeSupertonicInWorker } = require("./lib/supertonic-worker-client.cjs");
-const { IRODORI_CHUNK_LENGTH, IRODORI_CHUNK_OVERFLOW, irodoriModelStatus, splitIrodoriText, validateIrodoriModelDirectory } = require("./lib/irodori-webgpu.cjs");
+const { splitIrodoriText } = require("./lib/irodori-text.cjs");
 const { dynamicIrodoriCaption, normalizeIrodoriEmotionStrength } = require("./lib/irodori-caption.cjs");
 const { IrodoriVoiceLibrary } = require("./lib/irodori-voices.cjs");
-const { KOKORO_VOICES, kokoroModelStatus, normalizeKokoroVoice } = require("./lib/kokoro-webgpu.cjs");
+const { voiceStorage, trashVoiceModel } = require("./lib/voice-storage.cjs");
 const { downloadVerifiedFile, EmbeddedTtsModels } = require("./lib/tts-model-download.cjs");
-const { ttsSetupGuidance } = require("./lib/tts-readiness.cjs");
+const { ttsSetupGuidance, configuredTtsSetupIssue } = require("./lib/tts-readiness.cjs");
 const { MAX_MODEL_BYTES: MAX_SBV2_MODEL_BYTES, Sbv2ModelLibrary } = require("./lib/sbv2-models.cjs");
+const { nativeSpeechChunk } = require("./lib/speech-cpp-delivery.cjs");
 const { Sbv2WorkerClient } = require("./lib/sbv2-worker-client.cjs");
 const { importRoamingProfile, windowsStoreLocalState } = require("./lib/windows-store-data.cjs");
 const { DiagnosticLog, createSupportBundle, diagnosticsAsText, redactDiagnosticText, sanitizeDiagnosticValue } = require("./lib/support-diagnostics.cjs");
@@ -660,36 +666,30 @@ let browserCodexClient;
 let codexCommand = "";
 let codexWorkingDirectory = "";
 let wslCodexCommand = "";
-let chatgptSignIn;
 let codexLoginClient;
 let embeddedSherpaOnnx;
 let embeddedSherpaVad;
+const { MaaiVap } = require("./lib/maai-vap.cjs");
+const { VapDetector } = require("./lib/vap-detector.cjs");
+let maaiVap, pcVap;
 let streamingSpeechRecognition;
 let speechEnhancement;
-let haruServer;
-let haruDialogue;
 let embeddedTtsModels;
 let irodoriVoiceLibrary;
 let sbv2ModelLibrary;
 let sbv2Worker;
+let aivisEngine;
+let inworldInput;
+let savaListening = false;
 let sbv2RuntimeProgress = null;
 let irodoriWindow;
 let irodoriReadyPromise;
 let resolveIrodoriReady;
-let irodoriWebGpuAvailable = null;
 let nextIrodoriRequestId = 1;
-const pendingIrodoriRequests = new Map();
 const pendingIrodoriConversions = new Map();
 let nextIrodoriStreamId = 1;
 const irodoriTtsStreams = new Map();
-let irodoriPrewarmTimer;
 let mcpPrewarmTimer;
-let kokoroWindow;
-let kokoroReadyPromise;
-let resolveKokoroReady;
-let kokoroWebGpuAvailable = null;
-let nextKokoroRequestId = 1;
-const pendingKokoroRequests = new Map();
 let controlWindow;
 let mascotWindow;
 let artifactPreviewWindow;
@@ -1179,19 +1179,21 @@ function activeCharacter() {
 const { SpeechCppClient, speechCppStatus } = require("./lib/speech-cpp-client.cjs");
 const { SPEECH_CPP_VARIANTS, speechCppVariant, normalizeSpeechCppSettings, speechCppConfiguration } = require("./lib/speech-cpp-settings.cjs");
 const speechCpp = new SpeechCppClient();
+const { ChibiTts, normalizeChibiVoice, normalizeChibiSpeed } = require("./lib/chibi-tts.cjs");
+let chibiTts;
 app.on("web-contents-created", (_event,contents) => {
   const ownerId = contents.id;
   contents.on("destroyed",() => speechCpp.cancelOwner(ownerId));
   contents.on("render-process-gone",() => speechCpp.cancelOwner(ownerId));
 });
-const TTS_PROVIDERS = new Set(["system", "style-bert-vits2", "piper-plus", "supertonic-3", "irodori-webgpu", "speech-cpp", "kokoro", "sbv2-jp-extra"]);
+const { TTS_PROVIDERS } = require("./lib/preferences.cjs");
 
 function characterTtsSettings(characterId = preferences.data.characterId) {
   const stored = preferences.data.characterTtsProfiles?.[characterId] || {};
+  const chibiVoice = normalizeChibiVoice(stored.chibiVoice ?? preferences.data.chibiVoice);
   return {
     provider: TTS_PROVIDERS.has(stored.provider) ? stored.provider
       : TTS_PROVIDERS.has(preferences.data.ttsProvider) ? preferences.data.ttsProvider : "system",
-    piperPlusReferenceEnabled: stored.piperPlusReferenceEnabled === true,
     styleBertVits2ModelId: Math.min(9999, Math.max(0, Math.round(Number(stored.styleBertVits2ModelId ?? preferences.data.styleBertVits2ModelId) || 0))),
     realtimeVoice: normalizeRealtimeVoice(stored.realtimeVoice, normalizeRealtimeVoice(preferences.data.realtimeVoice)),
     realtimeVoiceConversion: normalizeBeatriceMode(stored.realtimeVoiceConversion),
@@ -1205,12 +1207,6 @@ function characterTtsSettings(characterId = preferences.data.characterId) {
     beatricePitchCorrection: Math.max(0, Math.min(1, Number(stored.beatricePitchCorrection) || 0)),
     beatricePitchCorrectionType: Number(stored.beatricePitchCorrectionType) === 1 ? 1 : 0,
     irodoriVoiceId: String(stored.irodoriVoiceId || preferences.data.irodoriVoiceId || ""),
-    irodoriVersion: ["500m-v3", "v4-small", "v4-anime", "v4-mf"].includes(stored.irodoriVersion)
-      ? stored.irodoriVersion
-      : ["500m-v3", "v4-small", "v4-anime", "v4-mf"].includes(preferences.data.irodoriVersion) ? preferences.data.irodoriVersion : "v4-small",
-    irodoriPrecision: (stored.irodoriVersion || preferences.data.irodoriVersion) === "v4-mf" ? "fp16" : (stored.irodoriVersion || preferences.data.irodoriVersion) === "v4-anime" ? "int4" : ["fp16", "int4"].includes(stored.irodoriPrecision)
-      ? stored.irodoriPrecision
-      : ["fp16", "int4"].includes(preferences.data.irodoriPrecision) ? preferences.data.irodoriPrecision : "fp16",
     irodoriMode: ["reference", "design"].includes(stored.irodoriMode) ? stored.irodoriMode
       : ["reference", "design"].includes(preferences.data.irodoriMode) ? preferences.data.irodoriMode : "reference",
     irodoriCaption: String(stored.irodoriCaption || preferences.data.irodoriCaption || "自然で明瞭な日本語。落ち着いた親しみやすい口調で話す。").slice(0, 1000),
@@ -1219,7 +1215,8 @@ function characterTtsSettings(characterId = preferences.data.characterId) {
     irodoriEmotionStrength: normalizeIrodoriEmotionStrength(stored.irodoriEmotionStrength || preferences.data.irodoriEmotionStrength),
     supertonicVoice: /^[FM][1-5]$/.test(String(stored.supertonicVoice || ""))
       ? String(stored.supertonicVoice) : preferences.data.supertonicVoice || "F1",
-    kokoroVoice: normalizeKokoroVoice(stored.kokoroVoice || preferences.data.kokoroVoice),
+    chibiVoice: chibiVoice === "kohaku" && !chibiTts?.availableVoices().includes(chibiVoice) ? "mio" : chibiVoice,
+    chibiSpeed: normalizeChibiSpeed(stored.chibiSpeed ?? preferences.data.chibiSpeed),
     sbv2ModelId: String(stored.sbv2ModelId || preferences.data.sbv2ModelId || ""),
     sbv2SpeakerId: Math.max(0, Math.min(255, Math.round(Number(stored.sbv2SpeakerId ?? preferences.data.sbv2SpeakerId) || 0))),
     sbv2StyleId: Math.max(0, Math.min(255, Math.round(Number(stored.sbv2StyleId ?? preferences.data.sbv2StyleId) || 0))),
@@ -1278,18 +1275,6 @@ function validSbv2VoiceSelection(model, speakerId, styleId) {
   return { speakerId: speaker?.localId ?? 0, styleId: style?.localId ?? 0 };
 }
 
-function activePiperPlusOptions(characterId = preferences.data.characterId) {
-  const profile = preferences.data.characterTtsProfiles?.[characterId] || {};
-  return {
-    executablePath: preferences.data.piperPlusExecutablePath,
-    modelPath: preferences.data.piperPlusModelPath,
-    speed: preferences.data.piperPlusSpeed,
-    referenceEnabled: profile.piperPlusReferenceEnabled === true,
-    referenceAudioPath: String(profile.piperPlusReferenceAudioPath || ""),
-    speakerEncoderPath: preferences.data.piperPlusSpeakerEncoderPath,
-  };
-}
-
 function activeIrodoriVoice(characterId = preferences.data.characterId) {
   const settings = characterTtsSettings(characterId);
   return irodoriVoiceLibrary?.selectedVoice(preferences.data.irodoriVoices, settings.irodoriVoiceId) || null;
@@ -1300,33 +1285,27 @@ function activeIrodoriVoicePath(characterId = preferences.data.characterId) {
   return voice ? irodoriVoiceLibrary.voicePath(voice) : "";
 }
 
+function activeSpeechCppVariant(characterId = preferences.data.characterId) {
+  return speechCppVariant(preferences.data.characterTtsProfiles?.[characterId]?.speechCppModelVariant
+    ?? preferences.data.speechCppModelVariant);
+}
+
+const irodoriCpuPath = process.platform === "win32" && process.arch === "x64"
+  ? path.join(app.isPackaged ? path.join(process.resourcesPath, "bin") : path.join(projectRoot, "native"),
+      "irodori-cpu", "irodori-cpu.exe") : "";
+let hasSpeechGpu = true;
+const bundledIrodoriCpu = irodoriCpuPath && fs.existsSync(irodoriCpuPath) ? irodoriCpuPath : "";
+
 function activeSpeechCppOptions(characterId = preferences.data.characterId) {
   const settings = characterTtsSettings(characterId);
   return {
-    ...speechCppConfiguration(preferences.data, embeddedTtsModels?.installedPaths(SPEECH_CPP_VARIANTS[speechCppVariant(preferences.data.speechCppModelVariant)].provider)),
+    ...speechCppConfiguration({ ...preferences.data, speechCppModelVariant: activeSpeechCppVariant(characterId) },
+      embeddedTtsModels?.installedPaths(SPEECH_CPP_VARIANTS[activeSpeechCppVariant(characterId)].provider), bundledIrodoriCpu, hasSpeechGpu),
     referenceAudioPath: activeIrodoriVoicePath(characterId),
     mode: settings.irodoriMode,
     playbackRate: preferences.data.irodoriSpeed,
     seed: preferences.data.irodoriSeed,
   };
-}
-
-function activeIrodoriModelDirectory(characterId = preferences.data.characterId) {
-  const settings = characterTtsSettings(characterId);
-  if (settings.irodoriVersion === "v4-anime") return preferences.data.irodoriV41AnimeModelDirectory;
-  if (settings.irodoriVersion === "v4-mf") return preferences.data.irodoriMfModelDirectory;
-  if (settings.irodoriVersion !== "v4-small") return preferences.data.irodoriModelDirectory;
-  return settings.irodoriPrecision === "int4"
-    ? preferences.data.irodoriV4Int4ModelDirectory
-    : preferences.data.irodoriV4ModelDirectory;
-}
-
-function activeIrodoriStatus(webgpuAvailable = irodoriWebGpuAvailable, characterId = preferences.data.characterId) {
-  const settings = characterTtsSettings(characterId);
-  return irodoriModelStatus(activeIrodoriModelDirectory(characterId), activeIrodoriVoicePath(characterId), webgpuAvailable, {
-    version: settings.irodoriVersion,
-    mode: settings.irodoriMode,
-  });
 }
 
 
@@ -2006,23 +1985,8 @@ function remoteTtsProviderOptions(characterId = preferences.data.characterId) {
       if (provider === "system") return { available: true, phone: false };
       if (provider === "style-bert-vits2") return { available: provider === selected, phone: true };
       if (provider === "speech-cpp") return { available: speechCppStatus(activeSpeechCppOptions(characterId)).ready, phone: true };
-      if (provider === "piper-plus") return { available: piperPlusStatus(activePiperPlusOptions(characterId)).ready, phone: true };
       if (provider === "supertonic-3") return { available: supertonicStatus(preferences.data.supertonicModelDirectory).ready, phone: true };
-      if (provider === "irodori-webgpu") {
-        const settings = characterTtsSettings(characterId);
-        const voice = activeIrodoriVoice(characterId);
-        const referencePath = voice ? irodoriVoiceLibrary.voicePath(voice) : "";
-        const candidates = [
-          [preferences.data.irodoriModelDirectory, "500m-v3"],
-          [preferences.data.irodoriV4ModelDirectory, "v4-small"],
-          [preferences.data.irodoriV4Int4ModelDirectory, "v4-small"],
-          [preferences.data.irodoriV41AnimeModelDirectory, "v4-anime"],
-          [preferences.data.irodoriMfModelDirectory, "v4-mf"],
-        ];
-        const available = candidates.some(([directory, version]) => irodoriModelStatus(directory, referencePath, irodoriWebGpuAvailable, { version, mode: settings.irodoriMode }).ready);
-        return { available, phone: true };
-      }
-      if (provider === "kokoro") return { available: kokoroModelStatus(preferences.data.kokoroModelDirectory, kokoroWebGpuAvailable).ready, phone: true };
+      if (provider === "chibi-tts") return { available: true, phone: true };
       if (provider === "sbv2-jp-extra") {
         const model = sbv2ModelLibrary?.selectedModel(preferences.data.sbv2Models, characterTtsSettings(characterId).sbv2ModelId);
         return { available: Boolean(model && sbv2ModelLibrary?.isReady(model)), phone: true };
@@ -2033,11 +1997,9 @@ function remoteTtsProviderOptions(characterId = preferences.data.characterId) {
   const names = {
     system: "System Voice",
     "style-bert-vits2": "Style-Bert-VITS2",
-    "piper-plus": "Piper Plus",
     "supertonic-3": "Supertonic 3",
-    "irodori-webgpu": "Irodori WebGPU",
-    "speech-cpp": "Irodori TTS · speech.cpp",
-    kokoro: "Kokoro",
+    "speech-cpp": activeSpeechCppOptions(characterId).runtime === "irodori-cpu" ? "Irodori TTS · irodori-cpu" : "Irodori TTS · speech.cpp",
+    "chibi-tts": "Chibi TTS",
     "sbv2-jp-extra": "SBV2 JP-Extra",
   };
   return [...TTS_PROVIDERS].map((provider) => ({ id: provider, name: names[provider] || provider, ...status(provider) }));
@@ -2062,17 +2024,6 @@ function remoteTtsModelSettings(characterId = preferences.data.characterId) {
       }],
     };
   }
-  if (settings.provider === "piper-plus") {
-    const status = piperPlusStatus(activePiperPlusOptions(characterId));
-    return {
-      provider: settings.provider,
-      hint: mainText("Piper Plusモデルの追加・変更はPC版の設定から行えます。", "Add or change Piper Plus models in the desktop settings."),
-      fields: [
-        { key: "piperPlusModel", label: mainText("使用中のモデル", "Active model"), type: "display", value: status.modelName || mainText("未選択", "Not selected") },
-        { key: "piperPlusReference", label: mainText("参照音声", "Reference audio"), type: "display", value: status.referenceEnabled ? status.referenceIssue || status.referenceName : mainText("使用しない", "Off") },
-      ],
-    };
-  }
   if (settings.provider === "supertonic-3") {
     const voices = ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"];
     return {
@@ -2081,45 +2032,23 @@ function remoteTtsModelSettings(characterId = preferences.data.characterId) {
       fields: [selectField("supertonicVoice", mainText("音声モデル", "Voice model"), settings.supertonicVoice, voices.map((voice) => option(voice, `${voice} · ${voice.startsWith("F") ? mainText("女性系", "Feminine") : mainText("男性系", "Masculine")}`)))],
     };
   }
-  if (settings.provider === "kokoro") {
+  if (settings.provider === "chibi-tts") {
     return {
       provider: settings.provider,
-      hint: mainText("このキャラクターに使うKokoroの日本語音声を選びます。", "Choose the Japanese Kokoro voice used by this character."),
-      fields: [selectField("kokoroVoice", mainText("音声モデル", "Voice model"), settings.kokoroVoice, KOKORO_VOICES.map((voice) => option(
-        voice.id,
-        `${voice.label.replace(/（.*$/, "")} · ${voice.id.startsWith("jf_") ? mainText("女性系", "Feminine") : mainText("男性系", "Masculine")}`,
-      )))],
+      hint: mainText("PCで日本語を読み上げます。", "Japanese speech is generated on the PC."),
+      fields: [selectField("chibiVoice", mainText("声", "Voice"), settings.chibiVoice, chibiTts.availableVoices().map(id =>
+        option(id, id === "kohaku" ? mainText("コハク（試作）", "Kohaku (experimental)") : id)))],
     };
+  }
+  const designAvailable = settings.provider === "speech-cpp";
+  if (designAvailable && settings.irodoriMode === "design") {
+    return { provider: settings.provider, fields: [{ key: "irodoriCaption", type: "display", label: mainText("声の説明", "Voice description"), value: settings.irodoriCaption }] };
   }
   if (settings.provider === "speech-cpp") {
     const voices = irodoriVoiceLibrary.publicVoices(preferences.data.irodoriVoices, settings.irodoriVoiceId);
-    return { provider: settings.provider, hint: mainText("Irodori MFの参照音声を選びます。", "Choose an Irodori MF reference voice."), fields: [
+    return { provider: settings.provider, hint: mainText("参照音声を選びます。", "Choose a reference voice."), fields: [
       selectField("irodoriVoiceId", mainText("参照音声", "Reference voice"), settings.irodoriVoiceId, voices.map(item => option(item.id,item.name,item.ready))),
     ] };
-  }
-  if (settings.provider === "irodori-webgpu") {
-    const voice = activeIrodoriVoice(characterId);
-    const referencePath = voice ? irodoriVoiceLibrary.voicePath(voice) : "";
-    const variants = [
-      { value: "500m-v3:fp16", label: "500M-v3 · FP16", version: "500m-v3", precision: "fp16", directory: preferences.data.irodoriModelDirectory },
-      { value: "v4-small:fp16", label: "v4.1 Small · FP16", version: "v4-small", precision: "fp16", directory: preferences.data.irodoriV4ModelDirectory },
-      { value: "v4-small:int4", label: "v4.1 Small · INT4", version: "v4-small", precision: "int4", directory: preferences.data.irodoriV4Int4ModelDirectory },
-      { value: "v4-anime:int4", label: "v4.1 Anime · INT4", version: "v4-anime", precision: "int4", directory: preferences.data.irodoriV41AnimeModelDirectory },
-      { value: "v4-mf:fp16", label: mainText("v4.1 Small MF · FP16（実験用・4ステップ）", "v4.1 Small MF · FP16 (experimental, 4 steps)"), version: "v4-mf", precision: "fp16", directory: preferences.data.irodoriMfModelDirectory },
-    ].map((variant) => ({
-      ...variant,
-      available: irodoriModelStatus(variant.directory, referencePath, irodoriWebGpuAvailable, { version: variant.version, mode: settings.irodoriMode }).modelReady,
-    }));
-    const selectedVariant = settings.irodoriVersion === "v4-mf" ? "v4-mf:fp16" : settings.irodoriVersion === "500m-v3" ? "500m-v3:fp16" : settings.irodoriVersion === "v4-anime" ? "v4-anime:int4" : `v4-small:${settings.irodoriPrecision}`;
-    const voices = irodoriVoiceLibrary.publicVoices(preferences.data.irodoriVoices, settings.irodoriVoiceId);
-    return {
-      provider: settings.provider,
-      hint: mainText("未導入のモデルはPC版でダウンロードすると選べるようになります。参照音声もキャラクターごとに保存されます。", "Download unavailable models on the desktop first. Reference voices are also saved per character."),
-      fields: [
-        selectField("irodoriModelVariant", mainText("モデル", "Model"), selectedVariant, variants.map((variant) => option(variant.value, `${variant.label}${variant.available ? "" : mainText(" · 未導入", " · Not installed")}`, variant.available))),
-        selectField("irodoriVoiceId", mainText("参照音声", "Reference voice"), settings.irodoriVoiceId, voices.map((item) => option(item.id, `${item.name}${item.ready ? "" : mainText(" · ファイルなし", " · Missing file")}`, item.ready))),
-      ],
-    };
   }
   if (settings.provider === "sbv2-jp-extra") {
     const models = sbv2ModelLibrary?.publicModels(preferences.data.sbv2Models, settings.sbv2ModelId) || [];
@@ -2491,7 +2420,6 @@ async function startRemoteRealtime(payload = {}) {
   if (preferences.data.remoteResponseMode !== "live") {
     throw new Error(mainText("応答音声をGPT-Liveへ変更してください。", "Change the response voice to GPT-Live first."));
   }
-  if (haruDialogue) throw new Error(mainText("PCでHaru 4Bの通話を終了してから開始してください。", "End Haru 4B voice chat on the PC first."));
   const mode = payload.mode === "work" ? "work" : "chat";
   if (mode === "work" && !(preferences.data.remoteWorkEnabled && preferences.data.backend === "codex" && validWorkDirectory())) {
     throw new Error(mainText("スマートフォンからのWorkが許可されていないか、作業先がありません。", "Phone Work is not allowed or no work folder is selected."));
@@ -2641,28 +2569,11 @@ function applyRemoteTtsModelSetting(setting = {}) {
     if (!/^[FM][1-5]$/.test(value)) throw new Error(mainText("Supertonic 3の声が正しくありません。", "The Supertonic 3 voice is invalid."));
     profilePatch = { supertonicVoice: value };
     preferencePatch = { supertonicVoice: value };
-  } else if (key === "kokoroVoice" && current.provider === "kokoro") {
-    if (!KOKORO_VOICES.some((voice) => voice.id === value)) throw new Error(mainText("Kokoroの声が正しくありません。", "The Kokoro voice is invalid."));
-    profilePatch = { kokoroVoice: value };
-    preferencePatch = { kokoroVoice: value };
-  } else if (key === "irodoriModelVariant" && current.provider === "irodori-webgpu") {
-    const [version, requestedPrecision] = value.split(":");
-    const precision = version === "500m-v3" ? "fp16" : requestedPrecision;
-    if (![["500m-v3", "fp16"], ["v4-small", "fp16"], ["v4-small", "int4"], ["v4-anime", "int4"], ["v4-mf", "fp16"]].some(([allowedVersion, allowedPrecision]) => version === allowedVersion && precision === allowedPrecision)) {
-      throw new Error(mainText("Irodoriのモデル指定が正しくありません。", "The Irodori model selection is invalid."));
-    }
-    const directory = version === "500m-v3"
-      ? preferences.data.irodoriModelDirectory
-      : version === "v4-anime" ? preferences.data.irodoriV41AnimeModelDirectory
-      : version === "v4-mf" ? preferences.data.irodoriMfModelDirectory
-      : precision === "int4" ? preferences.data.irodoriV4Int4ModelDirectory : preferences.data.irodoriV4ModelDirectory;
-    const voice = activeIrodoriVoice();
-    const referencePath = voice ? irodoriVoiceLibrary.voicePath(voice) : "";
-    const status = irodoriModelStatus(directory, referencePath, irodoriWebGpuAvailable, { version, mode: current.irodoriMode });
-    if (!status.modelReady) throw new Error(mainText("このIrodoriモデルはPC側に導入されていません。", "This Irodori model is not installed on the PC."));
-    profilePatch = { irodoriVersion: version, irodoriPrecision: precision };
-    preferencePatch = { irodoriVersion: version, irodoriPrecision: precision };
-  } else if (key === "irodoriVoiceId" && ["irodori-webgpu", "speech-cpp"].includes(current.provider)) {
+  } else if (key === "chibiVoice" && current.provider === "chibi-tts") {
+    if (!chibiTts.availableVoices().includes(value)) throw new Error(mainText("未登録の声です。", "Unknown voice."));
+    profilePatch = { chibiVoice: value };
+    preferencePatch = { chibiVoice: value };
+  } else if (key === "irodoriVoiceId" && current.provider === "speech-cpp") {
     const voice = preferences.data.irodoriVoices.find((item) => item.id === value);
     if (!voice || !irodoriVoiceLibrary.isReady(voice)) throw new Error(mainText("このIrodori参照音声は利用できません。", "This Irodori reference voice is unavailable."));
     profilePatch = { irodoriVoiceId: voice.id };
@@ -2690,7 +2601,6 @@ function applyRemoteTtsModelSetting(setting = {}) {
     ...preferencePatch,
     characterTtsProfiles: updatedCharacterTtsProfiles(preferences.data.characterId, profilePatch),
   });
-  if (current.provider === "irodori-webgpu") scheduleIrodoriPrewarm();
   mascotWindow?.webContents.send("mascot:tts", { enabled: preferences.data.ttsEnabled, provider: characterTtsSettings().provider });
   return true;
 }
@@ -2718,7 +2628,6 @@ async function applyRemoteClientSettings(patch = {}) {
       characterTtsProfiles: updatedCharacterTtsProfiles(preferences.data.characterId, { provider: requestedProvider }),
     });
     mascotWindow?.webContents.send("mascot:tts", { enabled: preferences.data.ttsEnabled, provider: requestedProvider });
-    scheduleIrodoriPrewarm();
   }
   if (patch.ttsModel !== undefined) applyRemoteTtsModelSetting(patch.ttsModel);
   const previousVoice = characterTtsSettings().realtimeVoice;
@@ -3225,6 +3134,10 @@ function publicRlcd42State() {
     privacyMuted: Boolean(runtime.connected && characterDevice().privacyMuted),
     cameraControlsReady: Boolean(runtime.connected && runtime.capabilities?.camera?.controls),
     cameraHandsFreeReady: Boolean(profile.cameraEnabled !== false && stackchanProfile(profile) && runtime.capabilities?.camera?.conversationGate),
+    infraredOpticalCheck: Boolean(runtime.connected && runtime.capabilities?.infrared?.opticalCheck),
+    infraredReady: Boolean(runtime.connected && runtime.capabilities?.infrared?.raw38kHz),
+    infraredActions: stackchanProfile(profile) ? stackchanInfrared?.list() || [] : [],
+    headTapReady: runtime.capabilities?.audio?.headTapToTalk === true,
     cameraTapReady: runtime.capabilities?.camera?.tapToTalk === true,
     faceHoldReady: Boolean(runtime.connected && runtime.capabilities?.camera?.conversationDwell),
     faceHoldMs: normalizeStackchanFaceHoldMs(profile.faceHoldMs),
@@ -3268,6 +3181,7 @@ function rlcd42SceneSnapshot() {
   }[characterDevice().voiceStage];
   return buildRlcd42Scene({
     characterName: activeCharacter().name,
+    characterId: stackchanProfile(rlcd42Profile()) ? activeCharacter().id : "",
     interactionMode: preferences.data.interactionMode,
     turn: retainedControlSession?.handoff ? { ...currentTurn, status: "approval" } : separateVoice ? { ...currentTurn, status: "idle" }
       : characterDevice().playbackCaption && !atomEchoCapture && !atomEchoRecognizingCapture
@@ -3752,11 +3666,16 @@ function esp32InputGate(deviceKind) {
   const gates = esp32InputGate.instances ||= new Map();
   const id = esp32InputDeviceId(deviceKind);
   if (!gates.has(id)) gates.set(id, new DeviceSpeechGate({
-    createVad: async () => {
+    createVad: async ({ tap } = {}) => {
       // Share the verified model download, never the PC microphone detector.
-      await embeddedSherpaVad.ensureModel();
+      if (!embeddedSherpaVad.isInstalled()) {
+        if (preferences.data.voiceSetupSkipped === true) {
+          throw new Error(mainText("端末の音声検出を使うには、マイクと音声認識でSilero VADを取得してください。", "Download Silero VAD in Microphone & recognition to use device speech detection."));
+        }
+        await embeddedSherpaVad.ensureModel();
+      }
       const vad = new EmbeddedSherpaVad(embeddedSherpaVad.baseDirectory, { fetchImpl: embeddedSherpaVad.fetchImpl });
-      await vad.start("normal");
+      vad.startInstalled(tap ? "tap" : "normal");
       return vad;
     },
     suppress: () => esp32SpeechSuppressed(deviceKind),
@@ -3789,7 +3708,7 @@ function esp32InputGate(deviceKind) {
   return gates.get(id);
 }
 
-async function esp32InputStart(deviceKind, { manual = false, sequence, playbackSequence } = {}) {
+async function esp32InputStart(deviceKind, { manual = false, tap = false, sequence, playbackSequence, captureControl } = {}) {
   if (esp32AdmissionBlocked(deviceKind)) {
     if (deviceKind === "rlcd42") {
       void characterDevice().gateway?.activeGateway()?.abortCurrentCapture?.()?.catch(() => {});
@@ -3807,9 +3726,13 @@ async function esp32InputStart(deviceKind, { manual = false, sequence, playbackS
   }
   const realtime = atomEchoUsesRealtime();
   if (profile && !realtime) warmCharacterDeviceStandardVoice();
-  const audio = stackchan && handsfree ? characterDevice().gateway?.status().capabilities?.audio : null;
-  const localEndpoint = audio?.captureFinalize === true;
-  const gateway = localEndpoint && !realtime && audio.captureHostEndpoint === true ? characterDevice().gateway.activeGateway() : null;
+  const audio = stackchan && (handsfree || tap) ? characterDevice().gateway?.status().capabilities?.audio : null;
+  const tapped = tap && manual && audio?.tapHostVad === true && audio.captureFinalize === true;
+  if (tapped) diagnosticLog?.write("info", "stackchan-head-tap", { sequence, profileId: characterDevice().id });
+  const controlled = !stackchan && handsfree && !realtime && captureControl &&
+    preferences.data.maaiVapEnabled === true && maaiVap.status().installed;
+  const localEndpoint = audio?.captureFinalize === true || Boolean(controlled);
+  const gateway = localEndpoint && !realtime && audio?.captureHostEndpoint === true ? characterDevice().gateway.activeGateway() : null;
   let allowInterruption;
   if (playbackSequence !== undefined) {
     if (!gateway || audio.voiceInterruption !== true ||
@@ -3827,7 +3750,9 @@ async function esp32InputStart(deviceKind, { manual = false, sequence, playbackS
   const clip = gateway && !allowInterruption && audio?.duplexBackchannel === true ? prepareStackchanBackchannel(gateway) : null;
   return esp32InputGate(deviceKind).begin({
     bypass: realtime && !localEndpoint, handsfree, localEndpoint,
-    adaptiveEndpoint: Boolean(gateway),
+    tap: tapped, adaptiveEndpoint: Boolean(gateway || controlled) || tapped,
+    captureControl: controlled ? captureControl : null,
+    turnEngine: !realtime && (gateway || tapped || controlled) && preferences.data.maaiVapEnabled === true ? maaiVap : null,
     allowInterruption,
     onBackchannel: canNod || clip ? async () => {
       if (!captureMatchesDevice(atomEchoCapture, deviceKind) || characterDevice().gateway.activeGateway() !== gateway ||
@@ -3845,8 +3770,8 @@ async function esp32InputStart(deviceKind, { manual = false, sequence, playbackS
         }
       }));
     } : undefined,
-    negotiateEndpoint: async () => {
-      try { return await gateway?.useHostCaptureEndpoint?.(sequence); }
+    negotiateEndpoint: tapped ? undefined : async () => {
+      try { return controlled ? await captureControl(2) : await gateway?.useHostCaptureEndpoint?.(sequence); }
       catch { return false; } // The device's normal silence watchdog still owns the capture.
     },
   });
@@ -4782,7 +4707,7 @@ async function esp32Interrupt(deviceKind = "atom-echo") {
   diagnosticLog?.write("info", "esp32-interrupted", { deviceKind });
 }
 
-async function atomEchoPttStart() { return esp32InputStart("atom-echo"); }
+async function atomEchoPttStart(options) { return esp32InputStart("atom-echo", options); }
 async function atomEchoPcmChunk(bytes) { return esp32InputGate("atom-echo").chunk(bytes); }
 async function atomEchoPttEnd() { return esp32InputGate("atom-echo").end(); }
 async function atomEchoInterrupt() { return esp32Interrupt("atom-echo"); }
@@ -5146,7 +5071,7 @@ function publicAppState() {
   const irodoriVoicePath = irodoriVoice ? irodoriVoiceLibrary.voicePath(irodoriVoice) : "";
   const sbv2Model = activeSbv2Model();
   const sbv2Selection = validSbv2VoiceSelection(sbv2Model, characterTts.sbv2SpeakerId, characterTts.sbv2StyleId);
-  return {
+  const state = {
     ...preferences.publicState(),
     avatarAppearance: characterAppearance(),
     codexCompanion: codexCompanion.snapshot(),
@@ -5170,10 +5095,10 @@ function publicAppState() {
     beatricePitchCorrection: characterTts.beatricePitchCorrection,
     beatricePitchCorrectionType: characterTts.beatricePitchCorrectionType,
     supertonicVoice: characterTts.supertonicVoice,
-    kokoroVoice: characterTts.kokoroVoice,
+    chibiVoice: characterTts.chibiVoice,
+    chibiSpeed: characterTts.chibiSpeed,
+    chibiVoices: chibiTts.availableVoices(),
     irodoriVoiceId: irodoriVoice?.id || "",
-    irodoriVersion: characterTts.irodoriVersion,
-    irodoriPrecision: characterTts.irodoriPrecision,
     irodoriMode: characterTts.irodoriMode,
     irodoriCaption: characterTts.irodoriCaption,
     irodoriAutoEmotion: characterTts.irodoriAutoEmotion,
@@ -5194,7 +5119,6 @@ function publicAppState() {
     beatrice: publicBeatriceStatus(),
     interactionMode: preferences.data.interactionMode === "work" ? "work" : "chat",
     turn: publicTurnState(),
-    chatgptConnection: chatgptSignIn?.state(),
     conversationHistory: conversationHistory.map((entry) => ({ ...entry })),
     commandJobs: recentControlCommands(),
     workHistory: { activeWorkRunId, runs: publicWorkHistory() },
@@ -5235,34 +5159,23 @@ function publicAppState() {
     canGenerateCharacters: preferences.data.backend === "codex",
     sherpaModel: embeddedSherpaOnnx?.status() || { installed: false, downloading: false, progress: null },
     streamingSpeechModel: streamingSpeechRecognition?.status() || { installed: false, downloading: false, progress: null, models: [] },
-    haru: haruServer?.status(),
+    maaiVap: maaiVap?.status(),
     speechEnhancement: speechEnhancement?.status() || { installed: false, downloading: false },
-    piperPlus: {
-      ...piperPlusStatus(activePiperPlusOptions()),
-      sampleModel: embeddedTtsModels?.status("piper-plus") || null,
-    },
     supertonic: {
       ...supertonicStatus(preferences.data.supertonicModelDirectory),
       sampleModel: embeddedTtsModels?.status("supertonic-3") || null,
     },
+    speechCppModelVariant: activeSpeechCppVariant(),
     speechCpp: { ...speechCppStatus(activeSpeechCppOptions()),
-      sampleModel: embeddedTtsModels?.status(SPEECH_CPP_VARIANTS[speechCppVariant(preferences.data.speechCppModelVariant)].provider) || null,
-      mfSampleModel: embeddedTtsModels?.status("speech-cpp") || null, smallSampleModel: embeddedTtsModels?.status("speech-cpp-small") || null },
+      cpuAvailable: Boolean(bundledIrodoriCpu),
+      runtime: activeSpeechCppOptions().runtime || "speech-cpp",
+      sampleModel: embeddedTtsModels?.status(SPEECH_CPP_VARIANTS[activeSpeechCppVariant()].provider) || null,
+      v5Pdd4SampleModel: embeddedTtsModels?.status("speech-cpp-v5-pdd4") || null,
+      v5Pdd2SampleModel: embeddedTtsModels?.status("speech-cpp-v5-pdd2") || null,
+      v5SampleModel: embeddedTtsModels?.status("speech-cpp-v5") || null },
     irodori: {
-      ...activeIrodoriStatus(irodoriWebGpuAvailable),
       voices: irodoriVoiceLibrary?.publicVoices(preferences.data.irodoriVoices, irodoriVoice?.id || "") || [],
       voiceId: irodoriVoice?.id || "",
-      sampleModel: characterTts.irodoriVersion === "v4-mf" ? null : embeddedTtsModels?.status(characterTts.irodoriVersion === "v4-anime" ? "irodori-anime-int4" : characterTts.irodoriPrecision === "int4" ? "irodori-webgpu-int4" : "irodori-webgpu") || null,
-      animeSampleModel: embeddedTtsModels?.status("irodori-anime-int4") || null,
-      fp16SampleModel: embeddedTtsModels?.status("irodori-webgpu") || null,
-      int4SampleModel: embeddedTtsModels?.status("irodori-webgpu-int4") || null,
-      v3SampleModel: embeddedTtsModels?.status("irodori-500m-v3") || null,
-    },
-    kokoro: {
-      ...kokoroModelStatus(preferences.data.kokoroModelDirectory, kokoroWebGpuAvailable),
-      voices: KOKORO_VOICES,
-      voice: characterTts.kokoroVoice,
-      sampleModel: embeddedTtsModels?.status("kokoro") || null,
     },
     sbv2: {
       models: sbv2ModelLibrary?.publicModels(preferences.data.sbv2Models, sbv2Model?.id || "") || [],
@@ -5292,6 +5205,17 @@ function publicAppState() {
       hideMascot: "Ctrl+Shift+H",
     },
   };
+  state.ttsSetupIssue = configuredTtsSetupIssue(state);
+  state.voicePreviewIssue = state.ttsEnabled ? state.ttsSetupIssue : configuredTtsSetupIssue({ ...state, ttsEnabled: true });
+  state.sileroVad = {
+    installed: Boolean(embeddedSherpaVad?.isInstalled()),
+    usedByPc: ["streaming-local", "sherpa-onnx"].includes(state.speechInputProvider)
+      && state.voiceActivationMode === "vad" && (!state.inworldSavaEnabled || state.maaiVapEnabled),
+    usedByDevice: state.speechInputProvider !== "realtime" && (state.atomEcho?.enabled ||
+      state.characterDevices.some((device) => device.enabled && device.microphoneEnabled !== false)),
+  };
+  if (state.ttsSetupIssue) state.ttsSetupIssue.systemVoiceAvailable = process.platform === "win32" && !rlcd42SpeakerSelected();
+  return state;
 }
 
 function diagnosticRedactionOptions() {
@@ -5352,11 +5276,11 @@ async function supportDiagnostics() {
       realtimeAutoStartOnPet: state.realtimeAutoStartOnPet,
       voiceActivationMode: state.voiceActivationMode,
       vadSensitivity: state.vadSensitivity,
+      inworldSavaEnabled: state.inworldSavaEnabled,
       voiceAutoSend: state.voiceAutoSend,
       voiceAutoSendCountdown: state.voiceAutoSendCountdown,
       ttsEnabled: state.ttsEnabled,
       ttsProvider: state.ttsProvider,
-      kokoroDevice: state.kokoroDevice,
       codexChatModel: state.codexChatModel || "default",
       codexChatReasoningEffort: state.codexChatReasoningEffort || "default",
       codexWorkModel: state.codexWorkModel || "default",
@@ -5368,10 +5292,7 @@ async function supportDiagnostics() {
       openAiConfigured: Boolean(state.hasApiKey),
       sherpaOnnx: { installed: Boolean(state.sherpaModel?.installed), modelId: state.sherpaModel?.modelId || state.sherpaModelId || "" },
       streamingSpeech: { installed: Boolean(state.streamingSpeechModel?.installed), modelId: state.streamingSpeechModel?.modelId || state.streamingSpeechModelId || "" },
-      piperPlus: { ready: Boolean(state.piperPlus?.ready), sampleInstalled: Boolean(state.piperPlus?.sampleModel?.installed) },
       supertonic3: { ready: Boolean(state.supertonic?.ready), sampleInstalled: Boolean(state.supertonic?.sampleModel?.installed) },
-      irodori: { ready: Boolean(state.irodori?.ready), webgpu: state.irodori?.webgpuAvailable, sampleInstalled: Boolean(state.irodori?.sampleModel?.installed) },
-      kokoro: { ready: Boolean(state.kokoro?.ready), webgpu: state.kokoro?.webgpuAvailable, sampleInstalled: Boolean(state.kokoro?.sampleModel?.installed) },
       sbv2JpExtra: { ready: Boolean(state.sbv2?.ready), configuredDevice: state.sbv2?.device, modelCount: state.sbv2?.models?.length || 0 },
     },
     displays: (state.displays || []).map((display) => ({ label: display.label, primary: display.primary })),
@@ -5508,11 +5429,7 @@ function socialTurnEffort(client, text, hasTools = false) {
   return fastReasoningEffort(client.model, supported);
 }
 
-function codexAuthenticationOptions(forLive = false) {
-  if (forLive || preferences.data.codexAuthMode !== "chatgpt") return { authMode: "codex" };
-  return { authMode: "chatgpt", configOverrides: PROVIDER_ARGS,
-    accessTokenProvider: () => chatgptSignIn.getAccessToken() };
-}
+function codexAuthenticationOptions() { return { authMode: "codex" }; }
 
 function legacyCodexLoginClient() {
   if (!codexLoginClient || codexLoginClient.command !== codexCommand) {
@@ -5646,10 +5563,10 @@ function codexWorkspaceRuntime(directory, additionalDirectories = []) {
   return { cwd: nativeDirectory, spawnCwd: nativeDirectory, command: codexCommand, workspaceRoots: nativeAdditional };
 }
 
-function publicWorkHistory() {
+function publicWorkHistory(workspaceKey = workDirectoryKey()) {
   return scopedWorkHistory(workHistory, {
     characterId: activeCharacter().id,
-    workspaceKey: workDirectoryKey(),
+    workspaceKey,
   }).map((run) => ({
     id: run.id,
     startedAt: run.startedAt,
@@ -6186,7 +6103,7 @@ async function openDynamicWebPreview() {
   return true;
 }
 
-function currentSharedContinuityContext(maxBodyLength = 2_800) {
+function currentSharedContinuityContext(maxBodyLength = 2_800, includeChat = preferences.data.interactionMode !== "work") {
   const scope = currentContinuationScope();
   const scopeGuard = scope.type === "project"
     ? mainText(
@@ -6207,8 +6124,9 @@ function currentSharedContinuityContext(maxBodyLength = 2_800) {
   const durable = summary && !freshness.stale && freshness.reason !== "invalid-date"
     ? continuationPromptContext(summary, interfaceLanguage())
     : "";
+  // Work receives the selected quotes in the composer, plus its own scoped history.
   const recent = sharedContinuityContext({
-    conversationHistory,
+    conversationHistory: includeChat ? conversationHistory : [],
     workHistory,
     characterId: activeCharacter().id,
     workspaceKey: workDirectoryKey(),
@@ -6504,9 +6422,6 @@ async function steerActiveInteraction(message, {
 function broadcastAppState() {
   warmCharacterFillers();
   const state = publicAppState();
-  if (haruDialogue && (state.speechInputProvider !== "haru" || state.interactionMode !== "chat" || codexCompanion.state.enabled)) {
-    stopHaruDialogue();
-  }
   controlWindow?.webContents.send("app:stateChanged", state);
   mascotWindow?.webContents.send("mascot:mode", {
     language: state.language,
@@ -6524,6 +6439,8 @@ function broadcastAppState() {
     realtimeAutoStartOnPet: state.realtimeAutoStartOnPet,
     voiceActivationMode: codexCompanion.state.enabled ? "manual" : state.voiceActivationMode,
     vadSensitivity: state.vadSensitivity,
+    maaiVapEnabled: state.maaiVapEnabled,
+    inworldSavaEnabled: state.inworldSavaEnabled,
     voiceAutoSend: state.voiceAutoSend,
     voiceAutoSendCountdown: state.voiceAutoSendCountdown,
     voiceAutoSendDelayMs: state.voiceAutoSendDelayMs,
@@ -6897,54 +6814,6 @@ function artifactPreviewBoundsNearMascot() {
   return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
 }
 
-function stopHaruDialogue(current = haruDialogue, reason = "") {
-  if (!current || current !== haruDialogue) return;
-  haruDialogue = null;
-  current.connection?.close();
-  current.proxy?.stop();
-  haruServer.stop();
-  if (reason) diagnosticLog?.write("info", "haru-dialogue-ended", { reason });
-  if (!current.sender.isDestroyed()) current.sender.send("haru:ended", current.generation, reason);
-}
-async function startHaruDialogue(current, useBeatrice) {
-  const character = activeCharacter();
-  const beatrice = useBeatrice ? activeBeatriceStatus(character.id) : null;
-  if (beatrice && !beatrice.ready) {
-    throw new Error(mainText("Beatrice 2の本体とモデルを設定してください。", "Set up the Beatrice 2 runtime and model."));
-  }
-  const speechOrigin = await haruServer.start({
-    language: interfaceLanguage(),
-    name: character.name,
-    persona: character.personality,
-  });
-  if (haruDialogue !== current) return null;
-  if (beatrice) {
-    const { startHaruVoiceProxy } = require("./lib/haru-beatrice.cjs");
-    const options = beatriceHostOptions(beatrice, characterTtsSettings(character.id));
-    const proxy = await startHaruVoiceProxy(speechOrigin,
-      callbacks => new BeatriceHostClient({ ...options, ...callbacks }),
-      mainText(
-        "Beatrice 2で声を変換できませんでした。モデルの設定を確認するか、Haruの元の声を選んでください。",
-        "Beatrice 2 could not convert the voice. Check the model settings or choose Haru's original voice.",
-      ));
-    if (haruDialogue !== current) {
-      proxy.stop();
-      return null;
-    }
-    current.proxy = proxy;
-  }
-  const { HARU_SAMPLE_RATE, openHaruDialogue } = require("./lib/haru-dialogue.cjs");
-  current.connection = openHaruDialogue(current.proxy?.origin || speechOrigin, {
-    onAudio(pcm, caption) {
-      if (haruDialogue !== current || current.sender.isDestroyed()) return;
-      current.sender.send("haru:audio", current.generation, pcm, caption);
-    },
-    onEnd(reason) { stopHaruDialogue(current, reason); },
-  });
-  await current.connection.ready;
-  return haruDialogue === current ? HARU_SAMPLE_RATE : null;
-}
-
 function secureWindow(window, allowedPrefix) {
   secureWindowNavigation(window.webContents, {
     allowedPrefix,
@@ -7105,11 +6974,7 @@ function createMascotWindow() {
   const persist = () => scheduleBoundsSave("mascotBounds", mascotWindow);
   mascotWindow.on("move", () => { persist(); scheduleEdgeSnap(); });
   mascotWindow.on("resize", persist);
-  mascotWindow.on("hide", () => stopHaruDialogue());
-  mascotWindow.on("closed", () => stopHaruDialogue());
-  mascotWindow.webContents.on("render-process-gone", () => stopHaruDialogue());
   mascotWindow.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
-    if (mainFrame && !inPlace) stopHaruDialogue();
   });
   mascotWindow.on("close", (event) => {
     if (!quitting) {
@@ -7145,9 +7010,10 @@ function createControlWindow() {
   });
   controlWindow.setMenuBarVisibility(false);
   secureWindow(controlWindow, `${localServer.origin()}/desktop/`);
+  if (!preferences.data.onboardingComplete && !process.argv.includes("--hidden")) {
+    controlWindow.once("ready-to-show", showControlWindow);
+  }
   controlWindow.loadURL(`${localServer.origin()}/desktop/control.html`);
-  // The mascot is the primary surface. Keep the full control window out of the
-  // way until the tray, gear button, or shortcut explicitly opens it.
   const persist = () => scheduleBoundsSave("controlBounds", controlWindow);
   controlWindow.on("move", persist);
   controlWindow.on("resize", persist);
@@ -7857,14 +7723,12 @@ async function runSmokeTest() {
   })()`);
   if (!characterIdentityDialogReady) throw new Error("character identity dialog layout check failed");
   const ttsDownloadUiReady = await controlWindow.webContents.executeJavaScript(`[
-    'piperPlusModelDownloadButton', 'supertonicModelDownloadButton', 'kokoroModelDownloadButton', 'irodoriModelDownloadButton', 'irodoriV3ModelDownloadButton',
-    'piperPlusModelDownloadProgress', 'supertonicModelDownloadProgress', 'kokoroModelDownloadProgress', 'irodoriModelDownloadProgress', 'irodoriV3ModelDownloadProgress',
-    'irodoriVersionSelect', 'irodoriPrecisionSelect'
+    'supertonicModelDownloadButton', 'speechCppModelDownloadButton', 'speechCppModelSelect', 'speechCppModelDownloadProgress'
   ].every((id) => Boolean(document.getElementById(id)))`);
   if (!ttsDownloadUiReady) throw new Error("TTS model download controls check failed");
-  for (const provider of ["piper-plus", "supertonic-3", "kokoro", "irodori-webgpu", "irodori-webgpu-int4", "irodori-anime-int4", "irodori-500m-v3"]) {
+  for (const provider of ["supertonic-3", "speech-cpp-v5-pdd2", "speech-cpp-v5-pdd4", "speech-cpp-v5"]) {
     const model = embeddedTtsModels.status(provider);
-    const expectedSupported = provider !== "piper-plus" || process.platform === "win32";
+    const expectedSupported = process.platform === "win32" || provider === "supertonic-3";
     if (!model.label || !model.downloadBytes || model.supported !== expectedSupported) throw new Error(`TTS model manifest check failed: ${provider}`);
   }
   if (mascotWindow.isResizable()) throw new Error("transparent mascot must not expose a Windows resize frame");
@@ -8004,7 +7868,11 @@ async function runSmokeTest() {
   await mascotWindow.webContents.executeJavaScript("document.querySelector('#desktopMascotBubbleMore').click()");
   mascotWindow.webContents.send("mascot:mode", { backend: "codex", interactionMode: "work", workDirectoryName: "avatar_codex", hasWorkDirectory: true });
   await new Promise((resolve) => setTimeout(resolve, 180));
-  const workModeVisible = await mascotWindow.webContents.executeJavaScript("document.body.classList.contains('is-work-mode') && document.querySelector('#desktopMascotModeButton').textContent === 'Work'");
+  const workModeVisible = await mascotWindow.webContents.executeJavaScript(`
+    document.body.classList.contains('is-work-mode') &&
+    document.querySelector('#desktopMascotModeButton').getAttribute('aria-pressed') === 'true' &&
+    document.querySelector('#desktopMascotWorkTarget').textContent.includes('avatar_codex')
+  `);
   if (!workModeVisible) throw new Error("compact work mode preview check failed");
   const workLayout = await mascotWindow.webContents.executeJavaScript(`(() => {
     const inputElement = document.querySelector('#desktopMascotInput');
@@ -8100,19 +7968,19 @@ async function runSmokeTest() {
   if (!onboardingVisible) throw new Error("onboarding visibility check failed");
   fs.writeFileSync(path.join(outputDir, "control-onboarding-login.png"), (await controlWindow.capturePage()).toPNG());
   const onboardingCharacters = await controlWindow.webContents.executeJavaScript(`(async () => {
-    document.querySelector('#onboardingNextButton').disabled = false;
-    document.querySelector('#onboardingNextButton').click();
+    document.querySelector('#onboardingCustomizeButton').disabled = false;
+    document.querySelector('#onboardingCustomizeButton').click();
     await new Promise((resolve) => setTimeout(resolve, 220));
     return document.querySelectorAll('#onboardingCharacterGrid .onboarding-character').length;
   })()`);
   if (onboardingCharacters !== allCharacters().length) throw new Error("onboarding character selection check failed");
   fs.writeFileSync(path.join(outputDir, "control-onboarding-character.png"), (await controlWindow.capturePage()).toPNG());
   const onboardingFirstWork = await controlWindow.webContents.executeJavaScript(`(async () => {
-    document.querySelector('#onboardingNextButton').disabled = false;
-    document.querySelector('#onboardingNextButton').click();
+    document.querySelector('#onboardingCustomizeButton').disabled = false;
+    document.querySelector('#onboardingCustomizeButton').click();
     await new Promise((resolve) => setTimeout(resolve, 220));
     return document.querySelector('[data-onboarding-step="2"]').classList.contains('is-active') &&
-      document.querySelectorAll('.onboarding-progress i').length === 3 &&
+      document.querySelectorAll('.onboarding-progress i').length === 2 &&
       Boolean(document.querySelector('#onboardingFirstWorkGoal')) &&
       Boolean(document.querySelector('input[name="onboardingDelivery"][value="live"]'));
   })()`);
@@ -8241,7 +8109,7 @@ async function runSmokeTest() {
     search.value = '顔が向く範囲';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    return ready && document.querySelector('[data-page-panel="desktop"]').classList.contains('is-active') &&
+    return ready && document.querySelector('[data-page-panel="character"]').classList.contains('is-active') &&
       document.querySelector('#faceMotionSettings').open && document.querySelector('#rangeLeftInput').getClientRects().length > 0;
   })()`);
   if (!motionControlsReady) throw new Error("character motion controls check failed");
@@ -8306,38 +8174,27 @@ async function runSmokeTest() {
   })()`);
   if (!codexModelPickersReady) throw new Error("Codex model dropdown check failed");
   const audioSettingReady = await controlWindow.webContents.executeJavaScript(`(() => {
-    document.querySelector('[data-page="desktop"]').click();
+    document.querySelector('[data-page="voice"]').click();
     const provider = document.querySelector('#ttsProviderSelect');
     const inputProvider = document.querySelector('#speechInputProviderSelect');
     return Boolean(document.querySelector('#ttsToggle') && provider && inputProvider &&
       [...provider.options].some((option) => option.value === 'system') &&
       [...provider.options].some((option) => option.value === 'style-bert-vits2') &&
-      [...provider.options].some((option) => option.value === 'piper-plus') &&
       [...provider.options].some((option) => option.value === 'supertonic-3') &&
-      [...provider.options].some((option) => option.value === 'kokoro') &&
-      [...provider.options].some((option) => option.value === 'irodori-webgpu') &&
       ![...inputProvider.options].some((option) => ['auto', 'codex-audio'].includes(option.value)) &&
       ['realtime', 'streaming-local', 'sherpa-onnx', 'browser'].every((value) =>
         [...inputProvider.options].some((option) => option.value === value)) &&
       document.querySelector('#styleBertVits2UrlInput') &&
       document.querySelector('#styleBertVits2ModelIdInput') &&
       document.querySelector('#styleBertVits2SpeedInput') &&
-      document.querySelector('#piperPlusSettings') &&
-      document.querySelector('#piperPlusExecutableButton') &&
-      document.querySelector('#piperPlusModelButton') &&
-      document.querySelector('#piperPlusSpeedInput') &&
       document.querySelector('#supertonicModelButton') &&
       document.querySelector('#supertonicVoiceSelect') &&
-      document.querySelector('#kokoroVoiceSelect') &&
       document.querySelector('#realtimeVoiceSelect') &&
-      document.querySelector('#kokoroDeviceSelect') &&
-      document.querySelector('#irodoriModelButton') &&
       document.querySelector('#irodoriReferenceButton') &&
       document.querySelector('#irodoriModeSelect') &&
       document.querySelector('#irodoriCaptionInput') &&
       document.querySelector('#irodoriAutoEmotionToggle') &&
       document.querySelector('#irodoriEmotionStrengthSelect') &&
-      document.querySelector('#irodoriCfgExecutionSelect') &&
       document.querySelector('#englishPronunciationToggle') &&
       document.querySelector('#englishPronunciationDictionaryInput') &&
       document.querySelectorAll('input[name="mascotPointerMode"]').length === 3 &&
@@ -8346,10 +8203,6 @@ async function runSmokeTest() {
       document.querySelector('#ttsTestButton'));
   })()`);
   if (!audioSettingReady) throw new Error("audio output setting check failed");
-  await ensureIrodoriWindow();
-  if (irodoriWebGpuAvailable === null) throw new Error("Irodori WebGPU capability check failed");
-  await ensureKokoroWindow();
-  if (kokoroWebGpuAvailable === null) throw new Error("Kokoro WebGPU capability check failed");
   await new Promise((resolve) => setTimeout(resolve, 120));
   fs.writeFileSync(path.join(outputDir, "control-desktop.png"), (await controlWindow.capturePage()).toPNG());
   const supportPageReady = await controlWindow.webContents.executeJavaScript(`(async () => {
@@ -8365,7 +8218,8 @@ async function runSmokeTest() {
   if (!supportPageReady) throw new Error("support diagnostics page check failed");
   fs.writeFileSync(path.join(outputDir, "control-support.png"), (await controlWindow.capturePage()).toPNG());
   const sherpaSettingsReady = await controlWindow.webContents.executeJavaScript(`(() => {
-    document.querySelector('.settings-subnav [data-page="voice-input"]').click();
+    document.querySelector('.nav-tab[data-page="voice"]').click();
+    document.querySelector("#recognitionDetails").open = true;
     const provider = document.querySelector('#speechInputProviderSelect');
     provider.value = 'sherpa-onnx';
     const activation = document.querySelector('#voiceActivationSettings');
@@ -8391,13 +8245,14 @@ async function runSmokeTest() {
     return Boolean(document.querySelector('#streamingSpeechModelDownloadButton') &&
       document.querySelector('#streamingSpeechModelRemoveButton') &&
       document.querySelector('#streamingSpeechModelProgress') &&
-      document.querySelector('#streamingSpeechModelSelect')?.options.length === 1);
+      document.querySelector('#streamingSpeechModelSelect option[value="chibi-asr"]') &&
+      document.querySelector('#streamingSpeechModelSelect option[value="reazonspeech-streaming"]') !== null);
   })()`);
   if (!streamingSpeechSettingsReady) throw new Error("streaming speech recognition setting check failed");
   await new Promise((resolve) => setTimeout(resolve, 120));
   fs.writeFileSync(path.join(outputDir, "control-desktop-streaming-speech.png"), (await controlWindow.capturePage()).toPNG());
   const characterVoicePageOpened = await controlWindow.webContents.executeJavaScript(`(async () => {
-    document.querySelector('.settings-subnav [data-page="voice"]').click();
+    document.querySelector('.nav-tab[data-page="voice"]').click();
     document.querySelector('#standardVoiceDetails').open = true;
     await new Promise((resolve) => setTimeout(resolve, 80));
     return document.querySelector('#characterVoiceCard')?.closest('[data-page-panel="voice"]')?.classList.contains('is-active');
@@ -8432,20 +8287,8 @@ async function runSmokeTest() {
     throw new Error(`Style-Bert-VITS2 settings did not fit in the character voice panel: ${JSON.stringify(styleBertSettingsLayout)}`);
   }
   fs.writeFileSync(path.join(outputDir, "control-character-style-bert-vits2.png"), (await controlWindow.capturePage()).toPNG());
-  const piperPlusSettingsFit = await controlWindow.webContents.executeJavaScript(`(() => {
-    document.querySelector('#ttsProviderSelect').value = 'piper-plus';
-    document.querySelector('#styleBertVits2Settings').hidden = true;
-    const settings = document.querySelector('#piperPlusSettings');
-    settings.hidden = false;
-    settings.scrollIntoView({ block: 'center' });
-    return settings.getBoundingClientRect().width > 200;
-  })()`);
-  if (!piperPlusSettingsFit) throw new Error("piper-plus settings did not fit in the character voice panel");
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  fs.writeFileSync(path.join(outputDir, "control-character-piper-plus.png"), (await controlWindow.capturePage()).toPNG());
   const supertonicSettingsVisible = await controlWindow.webContents.executeJavaScript(`(() => {
     document.querySelector('#ttsProviderSelect').value = 'supertonic-3';
-    document.querySelector('#piperPlusSettings').hidden = true;
     const settings = document.querySelector('#supertonicSettings');
     settings.hidden = false;
     settings.scrollIntoView({ block: 'center' });
@@ -8454,41 +8297,16 @@ async function runSmokeTest() {
   if (!supertonicSettingsVisible) throw new Error("Supertonic 3 settings did not fit in the character voice panel");
   await new Promise((resolve) => setTimeout(resolve, 120));
   fs.writeFileSync(path.join(outputDir, "control-character-supertonic-3.png"), (await controlWindow.capturePage()).toPNG());
-  const kokoroSettingsVisible = await controlWindow.webContents.executeJavaScript(`(() => {
-    document.querySelector('#ttsProviderSelect').value = 'kokoro';
-    document.querySelector('#supertonicSettings').hidden = true;
-    const settings = document.querySelector('#kokoroSettings');
-    settings.hidden = false;
-    settings.scrollIntoView({ block: 'center' });
-    return settings.getBoundingClientRect().width > 200;
-  })()`);
-  if (!kokoroSettingsVisible) throw new Error("Kokoro settings did not fit in the character voice panel");
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  fs.writeFileSync(path.join(outputDir, "control-character-kokoro.png"), (await controlWindow.capturePage()).toPNG());
-  const irodoriSettingsVisible = await controlWindow.webContents.executeJavaScript(`(() => {
-    document.querySelector('#ttsProviderSelect').value = 'irodori-webgpu';
-    document.querySelector('#supertonicSettings').hidden = true;
-    document.querySelector('#kokoroSettings').hidden = true;
-    const settings = document.querySelector('#irodoriSettings');
-    settings.hidden = false;
-    settings.scrollIntoView({ block: 'center' });
-    return settings.getBoundingClientRect().width > 200;
-  })()`);
-  if (!irodoriSettingsVisible) throw new Error("Irodori TTS settings did not fit in the character voice panel");
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  fs.writeFileSync(path.join(outputDir, "control-character-irodori-webgpu.png"), (await controlWindow.capturePage()).toPNG());
   await controlWindow.webContents.executeJavaScript(`(() => {
     document.querySelector('#ttsProviderSelect').value = ${JSON.stringify(characterTtsSettings().provider)};
     document.querySelector('#styleBertVits2Settings').hidden = document.querySelector('#ttsProviderSelect').value !== 'style-bert-vits2';
-    document.querySelector('#piperPlusSettings').hidden = document.querySelector('#ttsProviderSelect').value !== 'piper-plus';
     document.querySelector('#supertonicSettings').hidden = document.querySelector('#ttsProviderSelect').value !== 'supertonic-3';
-    document.querySelector('#kokoroSettings').hidden = document.querySelector('#ttsProviderSelect').value !== 'kokoro';
-    document.querySelector('#irodoriSettings').hidden = document.querySelector('#ttsProviderSelect').value !== 'irodori-webgpu';
+    document.querySelector('#irodoriSettings').hidden = document.querySelector('#ttsProviderSelect').value !== 'speech-cpp';
   })()`);
   const previousMouseFollow = Boolean(preferences.data.mouseFollow);
   let settingsReloaded = waitForNextPageLoad(controlWindow);
   await controlWindow.webContents.executeJavaScript(`(() => {
-    document.querySelector('.nav-tab[data-page="desktop"]').click();
+    document.querySelector('.settings-subnav [data-page="desktop"]').click();
     const toggle = document.querySelector('#mouseFollowToggle');
     toggle.checked = ${JSON.stringify(!previousMouseFollow)};
     toggle.dispatchEvent(new Event('change', { bubbles: true }));
@@ -9274,23 +9092,21 @@ function scheduleStartupContinuation() {
   else offer();
 }
 
-function destroyIrodoriWindow(error = new Error("Irodori TTS WebGPUを終了しました。")) {
+function destroyIrodoriWindow(error = new Error("参照音声の変換を終了しました。")) {
   const window = irodoriWindow;
   irodoriWindow = null;
   irodoriReadyPromise = null;
   resolveIrodoriReady = null;
-  for (const pending of pendingIrodoriRequests.values()) {
-    clearTimeout(pending.timer);
-    pending.reject(error);
-  }
-  pendingIrodoriRequests.clear();
   for (const pending of pendingIrodoriConversions.values()) {
     clearTimeout(pending.timer);
     pending.reject(error);
   }
   pendingIrodoriConversions.clear();
-  for (const stream of irodoriTtsStreams.values()) clearTimeout(stream.timer);
-  irodoriTtsStreams.clear();
+  for (const [id, stream] of irodoriTtsStreams) {
+    if (!quitting) continue;
+    clearTimeout(stream.timer);
+    irodoriTtsStreams.delete(id);
+  }
   if (window && !window.isDestroyed()) window.destroy();
 }
 
@@ -9301,7 +9117,7 @@ async function ensureIrodoriWindow() {
   }
   irodoriReadyPromise = new Promise((resolve) => { resolveIrodoriReady = resolve; });
   irodoriWindow = new BrowserWindow({
-    title: "CharaDock Irodori TTS WebGPU",
+    title: "CharaDock 参照音声の変換",
     show: false,
     width: 320,
     height: 240,
@@ -9317,52 +9133,14 @@ async function ensureIrodoriWindow() {
   irodoriWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   irodoriWindow.webContents.on("will-navigate", (event) => event.preventDefault());
   irodoriWindow.webContents.on("render-process-gone", (_event, details) => {
-    destroyIrodoriWindow(new Error(`Irodori TTS WebGPUが停止しました（${details.reason}）。`));
+    destroyIrodoriWindow(new Error(`参照音声の変換が停止しました（${details.reason}）。`));
   });
   await irodoriWindow.loadFile(path.join(__dirname, "irodori.html"));
   await Promise.race([
     irodoriReadyPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("Irodori TTS WebGPUの起動が時間切れになりました。")), 15_000)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("参照音声の変換の起動が時間切れになりました。")), 15_000)),
   ]);
   return irodoriWindow;
-}
-
-async function synthesizeIrodoriSegment(text) {
-  const window = await ensureIrodoriWindow();
-  if (!irodoriWebGpuAvailable) throw new Error("この環境ではWebGPUを利用できません。GPUドライバーを確認してください。");
-  const requestId = `irodori-${Date.now()}-${nextIrodoriRequestId++}`;
-  const result = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pendingIrodoriRequests.delete(requestId);
-      reject(new Error("Irodori TTSの生成が10分以内に完了しませんでした。"));
-    }, 600_000);
-    pendingIrodoriRequests.set(requestId, { resolve, reject, timer });
-  });
-  const characterTts = characterTtsSettings();
-  const modelStatus = activeIrodoriStatus(null);
-  const caption = characterTts.irodoriVersion !== "500m-v3"
-    ? dynamicIrodoriCaption(characterTts.irodoriCaption, text, {
-      enabled: characterTts.irodoriAutoEmotion,
-      strength: characterTts.irodoriEmotionStrength,
-    })
-    : { caption: "", emotion: "neutral" };
-  window.webContents.send("irodori:synthesize", {
-    requestId,
-    text,
-    modelDirectory: activeIrodoriModelDirectory(),
-    referenceAudioPath: activeIrodoriVoicePath(),
-    version: characterTts.irodoriVersion,
-    mode: characterTts.irodoriMode,
-    precision: characterTts.irodoriPrecision,
-    modelRelease: modelStatus.modelRelease,
-    caption: caption.caption,
-    emotion: caption.emotion,
-    cfgExecution: preferences.data.irodoriCfgExecution,
-    numSteps: preferences.data.irodoriSteps,
-    tScheduleMode: preferences.data.irodoriSamplingMode,
-    seed: preferences.data.irodoriSeed,
-  });
-  return result;
 }
 
 function scheduleIrodoriStreamExpiry(streamId, stream) {
@@ -9373,7 +9151,7 @@ function scheduleIrodoriStreamExpiry(streamId, stream) {
 function beginIrodoriStreamChunk(streamId, stream) {
   if (stream.nextIndex >= stream.chunks.length) return false;
   const chunk = stream.chunks[stream.nextIndex++];
-  stream.pending = synthesizeIrodoriSegment(chunk).then(
+  stream.pending = stream.render(chunk).then(
     (audioDataUrl) => ({ audioDataUrl, text: chunk }),
     (error) => ({ error }),
   );
@@ -9386,7 +9164,10 @@ async function nextIrodoriTtsChunk(streamId, ownerId) {
   if (id.startsWith("speech-cpp-stream-")) return speechCpp.next(id, ownerId);
   const stream = irodoriTtsStreams.get(id);
   if (!stream || stream.ownerId !== ownerId) return { done: true };
+  if (stream.reading) throw new Error("音声の続きを重複して要求しました。");
+  stream.reading = true;
   const result = await stream.pending;
+  stream.reading = false;
   if (!irodoriTtsStreams.has(id)) return { done: true };
   stream.pending = null;
   if (result.error) {
@@ -9399,7 +9180,7 @@ async function nextIrodoriTtsChunk(streamId, ownerId) {
     clearTimeout(stream.timer);
     irodoriTtsStreams.delete(id);
   }
-  return { audioDataUrl: result.audioDataUrl, audioText: result.text, done: !hasMore, playbackRate: preferences.data.irodoriSpeed };
+  return { audioDataUrl: result.audioDataUrl, audioText: result.text, done: !hasMore, playbackRate: stream.playbackRate ?? preferences.data.irodoriSpeed };
 }
 
 function cancelIrodoriTtsStream(streamId, ownerId) {
@@ -9413,49 +9194,17 @@ function cancelIrodoriTtsStream(streamId, ownerId) {
   return true;
 }
 
-async function synthesizeIrodoriTts(text, ownerId = 0) {
-  const status = activeIrodoriStatus();
-  if (!status.modelReady) throw new Error("Irodori TTSのFP16モデルフォルダーを選択してください。");
-  if (status.referenceRequired && !status.referenceReady) throw new Error("Irodori TTSの参照音声を追加してください。");
+async function synthesizeSegmentedSpeech(text, ownerId, render, playbackRate) {
   const chunks = splitIrodoriText(text);
-  if (!chunks.length) return { audioDataUrls: [], playbackRate: preferences.data.irodoriSpeed };
-  const firstAudio = await synthesizeIrodoriSegment(chunks[0]);
-  if (chunks.length === 1) return { audioDataUrls: [firstAudio], audioTexts: [chunks[0]], playbackRate: preferences.data.irodoriSpeed };
+  if (!chunks.length) return { audioDataUrls: [], playbackRate };
+  const firstAudio = await render(chunks[0]);
+  const result = { audioDataUrls: [firstAudio], audioTexts: [chunks[0]], playbackRate };
+  if (chunks.length === 1) return result;
   const streamId = `irodori-stream-${Date.now()}-${nextIrodoriStreamId++}`;
-  const stream = { ownerId, chunks, nextIndex: 1, pending: null, timer: null };
+  const stream = { ownerId, chunks, render, playbackRate, nextIndex: 1, pending: null, timer: null };
   irodoriTtsStreams.set(streamId, stream);
   beginIrodoriStreamChunk(streamId, stream);
-  return { audioDataUrls: [firstAudio], audioTexts: [chunks[0]], playbackRate: preferences.data.irodoriSpeed, streamId };
-}
-
-function scheduleIrodoriPrewarm(delayMs = 3000) {
-  clearTimeout(irodoriPrewarmTimer);
-  const provider = characterTtsSettings().provider;
-  if (provider !== "speech-cpp") speechCpp.stop();
-  if (provider !== "irodori-webgpu") destroyIrodoriWindow();
-  if (!preferences?.data.ttsEnabled || provider !== "irodori-webgpu") return;
-  const referenceAudioPath = activeIrodoriVoicePath();
-  if (!activeIrodoriStatus(null).ready) return;
-  irodoriPrewarmTimer = setTimeout(async () => {
-    try {
-      const window = await ensureIrodoriWindow();
-      window.webContents.send("irodori:prewarm", {
-        modelDirectory: activeIrodoriModelDirectory(),
-        referenceAudioPath,
-        version: characterTtsSettings().irodoriVersion,
-        mode: characterTtsSettings().irodoriMode,
-        precision: characterTtsSettings().irodoriPrecision,
-        modelRelease: activeIrodoriStatus(null).modelRelease,
-        caption: characterTtsSettings().irodoriCaption,
-        cfgExecution: preferences.data.irodoriCfgExecution,
-        numSteps: preferences.data.irodoriSteps,
-        tScheduleMode: preferences.data.irodoriSamplingMode,
-        seed: preferences.data.irodoriSeed,
-      });
-    } catch (error) {
-      console.warn("Irodori WebGPU prewarm failed:", error.message);
-    }
-  }, delayMs);
+  return { ...result, streamId };
 }
 
 async function convertIrodoriReference(sourcePath) {
@@ -9471,85 +9220,8 @@ async function convertIrodoriReference(sourcePath) {
   window.webContents.send("irodori:convertReference", {
     requestId,
     sourcePath,
-    version: characterTtsSettings().irodoriVersion,
   });
   return result;
-}
-
-function destroyKokoroWindow(error = new Error("Kokoro TTSを終了しました。")) {
-  const window = kokoroWindow;
-  kokoroWindow = null;
-  kokoroReadyPromise = null;
-  resolveKokoroReady = null;
-  for (const pending of pendingKokoroRequests.values()) {
-    clearTimeout(pending.timer);
-    pending.reject(error);
-  }
-  pendingKokoroRequests.clear();
-  if (window && !window.isDestroyed()) window.destroy();
-}
-
-async function ensureKokoroWindow() {
-  if (kokoroWindow && !kokoroWindow.isDestroyed() && kokoroReadyPromise) {
-    await kokoroReadyPromise;
-    return kokoroWindow;
-  }
-  kokoroReadyPromise = new Promise((resolve) => { resolveKokoroReady = resolve; });
-  kokoroWindow = new BrowserWindow({
-    title: "CharaDock Kokoro TTS",
-    show: false,
-    width: 320,
-    height: 240,
-    webPreferences: {
-      preload: path.join(__dirname, "preload-kokoro.cjs"),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: false,
-      backgroundThrottling: false,
-    },
-  });
-  kokoroWindow.setMenuBarVisibility(false);
-  kokoroWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  kokoroWindow.webContents.on("will-navigate", (event) => event.preventDefault());
-  kokoroWindow.webContents.on("render-process-gone", (_event, details) => {
-    destroyKokoroWindow(new Error(`Kokoro TTSが停止しました（${details.reason}）。`));
-  });
-  await kokoroWindow.loadFile(path.join(__dirname, "kokoro.html"));
-  await Promise.race([
-    kokoroReadyPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("Kokoro TTSの起動が時間切れになりました。")), 15_000)),
-  ]);
-  return kokoroWindow;
-}
-
-async function synthesizeKokoroSegment(text) {
-  const status = kokoroModelStatus(preferences.data.kokoroModelDirectory, kokoroWebGpuAvailable);
-  if (!status.ready) throw new Error("Kokoroの日本語モデルをダウンロードしてください。");
-  const window = await ensureKokoroWindow();
-  const requestId = `kokoro-${Date.now()}-${nextKokoroRequestId++}`;
-  const result = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pendingKokoroRequests.delete(requestId);
-      reject(new Error("Kokoro TTSの生成が5分以内に完了しませんでした。"));
-    }, 300_000);
-    pendingKokoroRequests.set(requestId, { resolve, reject, timer });
-  });
-  window.webContents.send("kokoro:synthesize", {
-    requestId,
-    text,
-    modelDirectory: preferences.data.kokoroModelDirectory,
-    voice: characterTtsSettings().kokoroVoice,
-    speed: preferences.data.kokoroSpeed,
-    device: preferences.data.kokoroDevice,
-  });
-  return result;
-}
-
-async function synthesizeKokoroTts(text) {
-  const audioDataUrls = [];
-  const audioTexts = splitTtsText(String(text || ""));
-  for (const sentence of audioTexts) audioDataUrls.push(await synthesizeKokoroSegment(sentence));
-  return { audioDataUrls, audioTexts };
 }
 
 async function synthesizeSbv2Tts(text) {
@@ -9566,7 +9238,8 @@ async function synthesizeSbv2Tts(text) {
   const audioTexts = [];
   let actualDevice = "";
   for (const sentence of splitTtsText(String(text || ""))) {
-    const result = await sbv2Worker.synthesize({
+    const worker = preferences.data.sbv2Device === "aivis" ? aivisEngine : sbv2Worker;
+    const result = await worker.synthesize({
       text: sentence,
       modelPath: sbv2ModelLibrary.modelPath(model),
       speakerId: selection.speakerId,
@@ -9596,6 +9269,7 @@ function warmStandardVoice(source = "desktop") {
   if (provider === "sbv2-jp-extra") {
     const model = activeSbv2Model();
     if (model && sbv2ModelLibrary.isReady(model)) {
+      if (preferences.data.sbv2Device === "aivis") return;
       void sbv2Worker.prewarm({ modelPath: sbv2ModelLibrary.modelPath(model), device: preferences.data.sbv2Device })
         .catch(error => diagnosticLog?.write("warn", source + "-voice-prewarm-failed", String(error?.message || error)));
     }
@@ -9615,7 +9289,6 @@ function prepareListeningBackchannel() {
   const voice = characterTtsSettings();
   if (!remoteTtsProviderSupported(voice.provider)) return {};
   const options = voice.provider === "speech-cpp" ? activeSpeechCppOptions()
-    : voice.provider === "piper-plus" ? activePiperPlusOptions()
     : [preferences.data.irodoriSpeed, preferences.data.styleBertVits2Url,
       preferences.data.supertonicModelDirectory, preferences.data.supertonicSpeed,
       preferences.data.supertonicSteps, preferences.data.sbv2Device];
@@ -9642,7 +9315,7 @@ function prepareListeningBackchannel() {
       diagnosticLog?.write("info", "listening-backchannel-ready", { durationMs: entry.pcm.length / 32 });
     } finally {
       if (result?.streamId && voice.provider === "speech-cpp") speechCpp.cancel(result.streamId, owner);
-      if (result?.streamId && voice.provider === "irodori-webgpu") cancelIrodoriTtsStream(result.streamId, owner);
+      if (result?.streamId && voice.provider === "chibi-tts") cancelIrodoriTtsStream(result.streamId, owner);
     }
   }).catch(error => {
     diagnosticLog?.write("info", "listening-backchannel-unavailable", String(error?.message || error));
@@ -9655,38 +9328,34 @@ function prepareListeningBackchannel() {
 
 function pcListeningVoiceEnabled() {
   return preferences.data.ttsEnabled && !rlcd42SpeakerSelected() && !activeRealtimeStarting &&
-    !activeRealtimeTarget && !haruDialogue && !codexCompanion.state.enabled &&
+    !activeRealtimeTarget && !codexCompanion.state.enabled &&
     remoteTtsProviderSupported(characterTtsSettings().provider);
 }
 
-function synthesizeConfiguredTts(text, ownerId = 0, { enabled = preferences.data.ttsEnabled, wholeSentence = false, onEngineReady } = {}) {
-  const characterTts = characterTtsSettings();
+function selectedTtsSetupGuidance(provider, nativeOptions) {
+  let status;
+  switch (provider) {
+    case "speech-cpp": status = speechCppStatus(nativeOptions || activeSpeechCppOptions()); break;
+    case "supertonic-3": status = supertonicStatus(preferences.data.supertonicModelDirectory); break;
+    case "sbv2-jp-extra": status = { ready: Boolean(activeSbv2Model()) }; break;
+    default: return "";
+  }
+  return ttsSetupGuidance(provider, status, interfaceLanguage());
+}
+
+function synthesizeConfiguredTts(text, ownerId = 0, { enabled = preferences.data.ttsEnabled, wholeSentence = false, onEngineReady, previewChibi = false, previewReference = false } = {}) {
+  const settings = characterTtsSettings();
+  const characterTts = previewChibi ? { ...settings, provider: "chibi-tts" }
+    : previewReference ? { ...settings, provider: "speech-cpp", irodoriMode: "reference" } : settings;
   if (!enabled || !remoteTtsProviderSupported(characterTts.provider)) {
     return Promise.resolve({ audioDataUrls: [] });
   }
   const spokenText = configuredSpeechText(text);
   if (!spokenText) return Promise.resolve({ audioDataUrls: [] });
-  const setupStatus = characterTts.provider === "speech-cpp"
-    ? speechCppStatus(activeSpeechCppOptions())
-    : characterTts.provider === "piper-plus"
-    ? piperPlusStatus(activePiperPlusOptions())
-    : characterTts.provider === "supertonic-3"
-      ? supertonicStatus(preferences.data.supertonicModelDirectory)
-      : characterTts.provider === "irodori-webgpu"
-        ? activeIrodoriStatus()
-        : characterTts.provider === "kokoro"
-          ? kokoroModelStatus(preferences.data.kokoroModelDirectory, kokoroWebGpuAvailable)
-          : characterTts.provider === "sbv2-jp-extra"
-            ? { ready: Boolean(activeSbv2Model()) }
-          : null;
-  const setupGuidance = setupStatus ? ttsSetupGuidance(characterTts.provider, setupStatus, interfaceLanguage()) : "";
+  const nativeOptions = characterTts.provider === "speech-cpp" ? activeSpeechCppOptions() : null;
+  if (previewReference) nativeOptions.mode = "reference";
+  const setupGuidance = selectedTtsSetupGuidance(characterTts.provider, nativeOptions);
   if (setupGuidance) return Promise.reject(new Error(setupGuidance));
-  if (characterTts.provider === "piper-plus") {
-    return synthesizePiperPlus({
-      text: spokenText,
-      ...activePiperPlusOptions(),
-    });
-  }
   if (characterTts.provider === "supertonic-3") {
     return synthesizeSupertonicInWorker({
       text: spokenText,
@@ -9697,13 +9366,19 @@ function synthesizeConfiguredTts(text, ownerId = 0, { enabled = preferences.data
     });
   }
   if (characterTts.provider === "speech-cpp") {
-    const chunks = splitIrodoriText(spokenText).map(text => ({ text, instructions: dynamicIrodoriCaption(characterTts.irodoriCaption, text, {
-      enabled: characterTts.irodoriAutoEmotion, strength: characterTts.irodoriEmotionStrength,
-    }).caption }));
-    return speechCpp.start({ ownerId, chunks, wholeSentence, onEngineReady, ...activeSpeechCppOptions() });
+    const options = nativeOptions;
+    const chunks = splitIrodoriText(spokenText).map(text => {
+      const caption = dynamicIrodoriCaption(characterTts.irodoriCaption, text, {
+        enabled: characterTts.irodoriAutoEmotion, strength: characterTts.irodoriEmotionStrength,
+      });
+      return nativeSpeechChunk(text, characterTts, options.referenceAudioPath, caption, options.playbackRate);
+    });
+    return speechCpp.start({ ownerId, chunks, wholeSentence, onEngineReady, ...options });
   }
-  if (characterTts.provider === "irodori-webgpu") return synthesizeIrodoriTts(spokenText, ownerId);
-  if (characterTts.provider === "kokoro") return synthesizeKokoroTts(spokenText);
+  if (characterTts.provider === "chibi-tts") {
+    const { chibiVoice, chibiSpeed } = characterTts;
+    return synthesizeSegmentedSpeech(spokenText, ownerId, chunk => chibiTts.speak(chunk, chibiVoice, chibiSpeed), 1);
+  }
   if (characterTts.provider === "sbv2-jp-extra") return synthesizeSbv2Tts(spokenText);
   return synthesizeStyleBertVits2({
     text: spokenText,
@@ -9713,12 +9388,12 @@ function synthesizeConfiguredTts(text, ownerId = 0, { enabled = preferences.data
   });
 }
 
-async function synthesizeConfiguredTtsForRenderer(text, ownerId = 0) {
+async function synthesizeConfiguredTtsForRenderer(text, ownerId = 0, options) {
   try {
     // Renderer requests belong to the PC (Chat, Work, mascot and previews).
     // Enabling a peripheral speaker must not steal their output. Device-origin
     // replies and the explicit device speaker test call playRlcd42Speech directly.
-    return await synthesizeConfiguredTts(text, ownerId);
+    return options ? await synthesizeConfiguredTts(text, ownerId, options) : await synthesizeConfiguredTts(text, ownerId);
   } catch (error) {
     // Electron logs every rejected ipcRenderer.invoke handler as an internal
     // transport failure. TTS availability is a recoverable product state, so
@@ -10227,7 +9902,6 @@ async function startCodexRealtimeVoice(payload, target = "control") {
   if (preferences.data.backend !== "codex") throw new Error("GPT-Live / Codex VoiceはCodex app-server接続時のみ利用できます。");
   const sdp = String(payload?.sdp || "");
   if (!sdp.startsWith("v=0") || sdp.length > 300_000) throw new Error("音声接続情報が正しくありません。");
-  stopHaruDialogue();
   const workMode = preferences.data.interactionMode === "work";
   const initialTurnSkillIds = workMode ? normalizeTurnSkillIds(payload?.selectedSkillIds) : [];
   const initialTurnMcpServerIds = normalizeTurnMcpServerIds(payload?.selectedMcpServerIds);
@@ -10318,9 +9992,21 @@ async function startCodexRealtimeVoice(payload, target = "control") {
   };
   let pendingNativeWorkRequest = "";
   const jevMediaGate = new JevMediaGate({
-    classify: text => classifyJevMedia(text),
-    execute: (args, key) => mediaController.call(args, `live:${realtimeClient.threadId}:${key}`),
-    enabled: () => activeRealtimeClient === realtimeClient && process.platform === "win32" && jevEnabled("jevMediaEnabled"),
+    classify: async text => {
+      const id = await matchInfrared(text);
+      if (id) return "infrared:" + id;
+      return process.platform === "win32" && jevEnabled("jevMediaEnabled") ? classifyJevMedia(text) : null;
+    },
+    execute: async (args, key) => {
+      if (args.action.startsWith("infrared:")) {
+        const result = await transmitInfrared(args.action.slice(9));
+        return { ok: result.ok, accepted: result.ok, infrared: true };
+      }
+      if (!jevEnabled("jevMediaEnabled")) return { ok: false, accepted: false };
+      return mediaController.call(args, `live:${realtimeClient.threadId}:${key}`);
+    },
+    enabled: () => activeRealtimeClient === realtimeClient && (stackchanInfrared.actions.length > 0 ||
+      (process.platform === "win32" && jevEnabled("jevMediaEnabled"))),
   });
   const liveInputDecisions = new LiveInputDecisions({
     media: jevMediaGate,
@@ -10331,6 +10017,9 @@ async function startCodexRealtimeVoice(payload, target = "control") {
     onReceipt: (result, ticket) => {
       // Only a compact operation receipt, never player metadata or raw
       // external text, is injected as trusted application context.
+      if (result.infrared) return realtimeClient.appendRealtimeText(result.ok
+        ? "CharaDock transmitted the requested infrared signal once. Acknowledge transmission only. Appliance state is unknown."
+        : "CharaDock could not confirm infrared transmission. Report this and do not retry.", "developer");
       const receipt = JSON.stringify({ action: ticket.action, ok: result.ok === true, accepted: result.accepted === true });
       return realtimeClient.appendRealtimeText(`CharaDock handled the current music command. Receipt: ${receipt}. Do not execute that command again. Acknowledge success only if ok and accepted are true; otherwise explain it could not be completed.`, "developer");
     },
@@ -11227,7 +10916,6 @@ async function setCharacter(characterId) {
   resetConversationClient();
   localServer.setSnapshot(buildAvatarSnapshot(character.id));
   codexClient?.setPersona(personaInstructions(configured));
-  if (haruDialogue) stopHaruDialogue();
   mascotWindow?.webContents.send("mascot:character", configured);
   mascotWindow?.webContents.send("mascot:conversationHistory", conversationHistory);
   mascotWindow?.webContents.send("mascot:tts", {
@@ -11235,7 +10923,6 @@ async function setCharacter(characterId) {
     provider: characterTtsSettings(character.id).provider,
   });
   mascotWindow?.showInactive();
-  scheduleIrodoriPrewarm();
   scheduleMcpPrewarm(100);
   scheduleRlcd42PresentationSync();
   return publicAppState();
@@ -11575,7 +11262,7 @@ async function transcribeLocalSpeech(payload = {}) {
   if (!preferences.data.speechEnhancementEnabled) return embeddedSherpaOnnx.transcribe(payload);
   const input = payload.samples instanceof Float32Array ? payload.samples : new Float32Array(payload.samples || []);
   const samples = resampleLinear(input, payload.sampleRate);
-  const enhanced = await speechEnhancement.enhance({ samples, sampleRate: 16000 });
+  const enhanced = await speechEnhancement.enhance({samples, sampleRate: 16000});
   return embeddedSherpaOnnx.transcribe(enhanced);
 }
 
@@ -11602,7 +11289,7 @@ async function remoteStreamingSpeechStart(payload = {}) {
   if (preferences.data.speechInputProvider !== "streaming-local") throw new Error("PC設定でストリーミング音声認識を選択してください。");
   const sessionId = remoteStreamingSpeechSessionId(payload);
   return publicStreamingSpeechResult(
-    await startStreamingSpeechSession(sessionId, preferences.data.streamingSpeechModelId),
+    await startStreamingSpeechSession(sessionId, preferences.data.streamingSpeechModelId, maaiVap),
     payload.sessionId,
   );
 }
@@ -11638,11 +11325,11 @@ function debugStreamingSpeech(event, detail = {}) {
   try { diagnosticLog?.write("info", `streaming-stt-${event}`, detail); } catch {}
 }
 
-async function startStreamingSpeechSession(sessionId, modelId) {
+async function startStreamingSpeechSession(sessionId, modelId, turnEngine) {
   const startedAt = Date.now();
   try {
     await speechEnhancement.prepare();
-    const result = await streamingSpeechRecognition.start(sessionId, modelId);
+    const result = await streamingSpeechRecognition.start(sessionId, modelId, turnEngine);
     debugStreamingSpeech("ready", { modelId: result.modelId, elapsedMs: Date.now() - startedAt });
     return result;
   } catch (error) {
@@ -11717,73 +11404,11 @@ function registerIpc() {
     if (event.sender === beatriceAudioOwner) stopBeatriceHost();
     return { stopped: true };
   });
-  ipcMain.on("kokoro:ready", (event, payload = {}) => {
-    if (event.sender !== kokoroWindow?.webContents) return;
-    kokoroWebGpuAvailable = Boolean(payload.webgpuAvailable);
-    resolveKokoroReady?.(true);
-    resolveKokoroReady = null;
-    controlWindow?.webContents.send("app:stateChanged", publicAppState());
-  });
-  ipcMain.on("kokoro:result", (event, payload = {}) => {
-    if (event.sender !== kokoroWindow?.webContents) return;
-    const requestId = String(payload.requestId || "");
-    const pending = pendingKokoroRequests.get(requestId);
-    if (!pending) return;
-    pendingKokoroRequests.delete(requestId);
-    clearTimeout(pending.timer);
-    if (payload.error) pending.reject(new Error(String(payload.error)));
-    else if (typeof payload.audioDataUrl === "string" && payload.audioDataUrl.startsWith("data:audio/wav;base64,")) {
-      if (payload.fallbackFrom === "webgpu" && preferences.data.kokoroDevice !== "wasm") {
-        preferences.patch({ kokoroDevice: "wasm" });
-        controlWindow?.webContents.send("app:stateChanged", publicAppState());
-      }
-      pending.resolve(payload.audioDataUrl);
-    }
-    else pending.reject(new Error("Kokoro TTSから正しいWAV音声を受け取れませんでした。"));
-  });
   ipcMain.on("irodori:ready", (event, payload = {}) => {
     if (event.sender !== irodoriWindow?.webContents) return;
-    irodoriWebGpuAvailable = Boolean(payload.webgpuAvailable);
     resolveIrodoriReady?.(true);
     resolveIrodoriReady = null;
     controlWindow?.webContents.send("app:stateChanged", publicAppState());
-  });
-  ipcMain.on("irodori:result", (event, payload = {}) => {
-    if (event.sender !== irodoriWindow?.webContents) return;
-    const pending = pendingIrodoriRequests.get(String(payload.requestId || ""));
-    if (!pending) return;
-    pendingIrodoriRequests.delete(String(payload.requestId));
-    clearTimeout(pending.timer);
-    if (payload.error) pending.reject(new Error(String(payload.error)));
-    else if (typeof payload.audioDataUrl === "string" && payload.audioDataUrl.startsWith("data:audio/wav;base64,")) {
-      const metrics = payload.metrics || {};
-      console.info("Irodori WebGPU:", {
-        elapsedMs: Math.round(Number(metrics.elapsedMs) || 0),
-        audioSeconds: Number(Number(metrics.audioSeconds || 0).toFixed(2)),
-        flowMs: Math.round(Number(metrics.flowMs) || 0),
-        decodeMs: Math.round(Number(metrics.decodeMs) || 0),
-        referenceCacheHit: Boolean(metrics.referenceCacheHit),
-        speakerCacheHit: Boolean(metrics.speakerCacheHit),
-        modelVersion: String(metrics.modelVersion || ""),
-        modelPrecision: String(metrics.modelPrecision || ""),
-        modelRelease: String(metrics.modelRelease || ""),
-        generationSchedule: String(metrics.generationSchedule || ""),
-        generationSteps: Math.round(Number(metrics.generationSteps) || 0),
-        generationCfgExecution: String(metrics.generationCfgExecution || ""),
-        textLength: Math.round(Number(metrics.textLength) || 0),
-        captionLength: Math.round(Number(metrics.captionLength) || 0),
-        sequenceLength: Math.round(Number(metrics.sequenceLength) || 0),
-        trimmedSequenceLength: Math.round(Number(metrics.trimmedSequenceLength) || 0),
-        trailingUtteranceTrimmed: Boolean(metrics.trailingUtteranceTrimmed),
-      });
-      pending.resolve(payload.audioDataUrl);
-    }
-    else pending.reject(new Error("Irodori TTSから正しいWAV音声を受け取れませんでした。"));
-  });
-  ipcMain.on("irodori:prewarmed", (event, payload = {}) => {
-    if (event.sender !== irodoriWindow?.webContents) return;
-    if (payload.error) console.warn("Irodori WebGPU prewarm failed:", payload.error);
-    else console.info("Irodori WebGPU prewarmed:", `${Math.round(Number(payload.metrics?.elapsedMs) || 0)}ms`);
   });
   ipcMain.on("irodori:referenceConverted", (event, payload = {}) => {
     if (event.sender !== irodoriWindow?.webContents) return;
@@ -11951,15 +11576,29 @@ function registerIpc() {
   });
   ipcMain.handle("mascotInline:vadStart", async (event, sensitivity) => {
     assertTrustedSender(event, "mascot");
-    return embeddedSherpaVad.start(sensitivity);
+    pcVap?.stop();
+    pcVap = null;
+    const useVap = preferences.data.maaiVapEnabled === true && maaiVap.status().installed;
+    savaListening = preferences.data.inworldSavaEnabled === true && !useVap;
+    if (savaListening) {
+      await inworldInput.request("reset",null,sensitivity);
+      return {engine:"sava",sensitivity,installed:true};
+    }
+    const detector = embeddedSherpaVad.startForPc(sensitivity);
+    if (detector.installed && useVap)
+      pcVap = new VapDetector(embeddedSherpaVad, maaiVap);
+    return { ...detector, vap: Boolean(pcVap) };
   });
-  ipcMain.handle("mascotInline:vadAccept", (event, samples) => {
+  ipcMain.handle("mascotInline:vadAccept", (event, samples, playback, partial) => {
     assertTrustedSender(event, "mascot");
+    if (savaListening) return inworldInput.request("accept",samples);
+    if (pcVap) return pcVap.accept(samples, playback, partial);
     return embeddedSherpaVad.accept(samples);
   });
   ipcMain.handle("mascotInline:vadReset", (event) => {
     assertTrustedSender(event, "mascot");
-    return embeddedSherpaVad.reset();
+    if (savaListening) return inworldInput.request("reset");
+    return (pcVap || embeddedSherpaVad).reset();
   });
   ipcMain.handle("mascotInline:prepareListeningCue", (event) => {
     assertTrustedSender(event, "mascot");
@@ -11967,13 +11606,17 @@ function registerIpc() {
   });
   ipcMain.handle("mascotInline:listeningCue", (event, { audio = false } = {}) => {
     assertTrustedSender(event, "mascot");
-    if (codexCompanion.state.enabled || activeRealtimeStarting || activeRealtimeTarget || haruDialogue) return null;
+    if (codexCompanion.state.enabled || activeRealtimeStarting || activeRealtimeTarget) return null;
     localServer.pushInput({ ...currentCursorInput(), listeningNod: true });
     const pcm = audio === true && pcListeningVoiceEnabled() ? prepareListeningBackchannel().pcm : null;
     return pcm ? { pcm: pcm.toString("base64") } : null;
   });
   ipcMain.handle("mascotInline:vadStop", (event) => {
     assertTrustedSender(event, "mascot");
+    savaListening = false;
+    inworldInput.stop();
+    pcVap?.clear();
+    pcVap = null;
     return embeddedSherpaVad.stop();
   });
   ipcMain.handle("mascotInline:realtimeStart", async (event, payload) => {
@@ -12150,6 +11793,27 @@ function registerIpc() {
     await withCharacterDevice(selectedCharacterDeviceId, () => syncRlcd42Presentation({ includePortrait: true }));
     return broadcastAppState();
   });
+  ipcMain.handle("stackchan:infrared", async (event, command, input) => {
+    assertTrustedSender(event);
+    if (command === "learn") await stackchanInfrared.learn(input, () => {
+      diagnosticLog?.write("info", "stackchan-infrared-listening");
+      if (!event.sender.isDestroyed()) event.sender.send("stackchan:infraredListening");
+    });
+    else if (command === "diagnose") {
+      if (stackchanInfrared.session) throw new Error("信号を学習中です。");
+      const { gateway } = stackchanInfrared.connected();
+      if (!gateway.status().capabilities?.infrared?.opticalCheck) throw new Error("対応ファームウェアが必要です。");
+      const result = await gateway.infraredCommand("diagnose");
+      if (result.length !== 2 || result[0] > 1) throw new Error("本体の受光部を準備できませんでした。");
+      return { detected: result[0] === 1, busOutputEnabled: result[1] === 1 };
+    }
+    else if (command === "cancel") stackchanInfrared.cancel();
+    else if (command === "test") await stackchanInfrared.send(input);
+    else if (command === "delete") stackchanInfrared.remove(input);
+    else throw new Error("Unknown infrared operation");
+    if (command === "learn" || command === "delete") broadcastAppState();
+    return { ok: true };
+  });
   ipcMain.handle("stackchan:cameraPreview", async (event) => withCharacterDevice("stackchan-default", async () => {
     assertTrustedSender(event);
     const gateway = characterDevice().gateway?.activeGateway();
@@ -12315,7 +11979,6 @@ function registerIpc() {
   });
   ipcMain.handle("codex:models", async (event) => {
     assertTrustedSender(event);
-    if (preferences.data.codexAuthMode === "chatgpt") return chatgptSignIn.models();
     return codexClient.listModels();
   });
   ipcMain.handle("codex:realtimeVoices", async (event) => {
@@ -12363,6 +12026,55 @@ function registerIpc() {
     }
     return { proxy };
   });
+  ipcMain.handle("settings:maaiVap", async (event, action) => {
+    assertTrustedSender(event);
+    if (action === "enable") {
+      await embeddedSherpaVad.ensureModel();
+      await maaiVap.download(({ progress }) => {
+        if (controlWindow && !controlWindow.isDestroyed())
+          controlWindow.webContents.send("maaiVap:progress", progress);
+      });
+    } else if (action === "disable" || action === "remove") {
+      if (action === "remove") await maaiVap.remove();
+      else maaiVap.stop();
+    } else throw new Error("Unknown MaAI VAP action");
+    preferences.patch({ maaiVapEnabled: action === "enable" });
+    broadcastAppState();
+    return publicAppState();
+  });
+  ipcMain.handle("settings:downloadSileroVad", async (event) => {
+    assertTrustedSender(event);
+    await embeddedSherpaVad.ensureModel();
+    return true;
+  });
+  ipcMain.handle("settings:skipVoiceSetup", (event) => {
+    assertTrustedSender(event);
+    preferences.patch({ voiceSetupSkipped: true });
+    return publicAppState();
+  });
+  ipcMain.handle("settings:enableLocalInput", (event) => {
+    assertTrustedSender(event);
+    if (preferences.data.speechInputProvider !== "browser" || !streamingSpeechRecognition.status().installed
+        || remoteBusy || activeWorkRunId || currentRealtimeClient()) {
+      throw new Error(mainText("音声入力の設定を確認してください。", "Check the voice input settings."));
+    }
+    preferences.patch({ speechInputProvider: "streaming-local" });
+    return broadcastAppState();
+  });
+  ipcMain.handle("settings:useSystemVoice", (event, selection) => {
+    assertTrustedSender(event);
+    if (remoteBusy || activeWorkRunId || currentRealtimeClient()) {
+      throw new Error(mainText("応答やLiveが終わってから声を切り替えてください。", "Switch voices after the reply or Live session finishes."));
+    }
+    const current = publicAppState();
+    if (selection?.characterId !== current.characterId || selection?.provider !== current.ttsProvider ||
+        !current.ttsSetupIssue?.systemVoiceAvailable) {
+      throw new Error(mainText("現在の音声設定を確認してください。", "Check the current voice settings."));
+    }
+    preferences.patch({ characterTtsProfiles: updatedCharacterTtsProfiles(current.characterId, { provider: "system" }) });
+    mascotWindow?.webContents.send("mascot:tts", { enabled: current.ttsEnabled, provider: "system" });
+    return broadcastAppState();
+  });
   ipcMain.handle("settings:save", async (event, patch) => {
     assertTrustedSender(event);
     const previousBackend = preferences.data.backend;
@@ -12377,10 +12089,10 @@ function registerIpc() {
     const previousUpdateChannel = preferences.data.updateChannel === "beta" ? "beta" : "stable";
     const requestedDisplayId = String(patch?.preferredDisplayId || "");
     const displayId = screen.getAllDisplays().some((display) => String(display.id) === requestedDisplayId) ? requestedDisplayId : "";
-    const ttsProvider = ["system", "style-bert-vits2", "piper-plus", "supertonic-3", "irodori-webgpu", "speech-cpp", "kokoro", "sbv2-jp-extra"].includes(patch?.ttsProvider) ? patch.ttsProvider : "system";
+    const ttsProvider = TTS_PROVIDERS.has(patch?.ttsProvider) ? patch.ttsProvider : characterTtsSettings(activeCharacterId).provider;
     const styleBertVits2Url = String(patch?.styleBertVits2Url || preferences.data.styleBertVits2Url || "http://localhost:5000").trim().slice(0, 300);
     if (ttsProvider === "style-bert-vits2") styleBertVoiceEndpoint(styleBertVits2Url);
-    const speechInputProvider = ["realtime", "haru", "streaming-local", "sherpa-onnx", "browser"].includes(patch?.speechInputProvider)
+    const speechInputProvider = ["realtime", "streaming-local", "sherpa-onnx", "browser"].includes(patch?.speechInputProvider)
       ? patch.speechInputProvider : "browser";
     const sherpaModelId = embeddedSherpaOnnx.hasModel(patch?.sherpaModelId)
       ? String(patch.sherpaModelId) : preferences.data.sherpaModelId;
@@ -12407,15 +12119,12 @@ function registerIpc() {
     const requestedIrodoriVoiceId = String(patch?.irodoriVoiceId || "");
     const irodoriVoiceId = preferences.data.irodoriVoices.some((voice) => voice.id === requestedIrodoriVoiceId)
       ? requestedIrodoriVoiceId : activeIrodoriVoice(activeCharacterId)?.id || "";
-    const irodoriVersion = ["500m-v3", "v4-small", "v4-anime", "v4-mf"].includes(patch?.irodoriVersion)
-      ? patch.irodoriVersion : characterTtsSettings(activeCharacterId).irodoriVersion;
-    const irodoriPrecision = irodoriVersion === "v4-mf" ? "fp16" : irodoriVersion === "v4-anime" ? "int4" : ["fp16", "int4"].includes(patch?.irodoriPrecision)
-      ? patch.irodoriPrecision : characterTtsSettings(activeCharacterId).irodoriPrecision;
     const irodoriMode = ["reference", "design"].includes(patch?.irodoriMode) ? patch.irodoriMode : "reference";
     const irodoriCaption = String(patch?.irodoriCaption || "自然で明瞭な日本語。落ち着いた親しみやすい口調で話す。").trim().slice(0, 1000);
     const irodoriAutoEmotion = patch?.irodoriAutoEmotion !== false;
     const irodoriEmotionStrength = normalizeIrodoriEmotionStrength(patch?.irodoriEmotionStrength);
-    const kokoroVoice = normalizeKokoroVoice(patch?.kokoroVoice || characterTtsSettings(activeCharacterId).kokoroVoice);
+    const chibiVoice = normalizeChibiVoice(patch?.chibiVoice ?? characterTtsSettings(activeCharacterId).chibiVoice);
+    const chibiSpeed = normalizeChibiSpeed(patch?.chibiSpeed ?? characterTtsSettings(activeCharacterId).chibiSpeed);
     const realtimeVoice = normalizeRealtimeVoice(patch?.realtimeVoice || characterTtsSettings(activeCharacterId).realtimeVoice);
     const realtimeVoiceConversion = normalizeBeatriceMode(patch?.realtimeVoiceConversion ?? characterTtsSettings(activeCharacterId).realtimeVoiceConversion);
     const requestedBeatriceModelId = String(patch?.beatriceModelId || characterTtsSettings(activeCharacterId).beatriceModelId || "");
@@ -12434,9 +12143,11 @@ function registerIpc() {
     const sbv2Selection = validSbv2VoiceSelection(sbv2Model, patch?.sbv2SpeakerId, patch?.sbv2StyleId);
     const sbv2StyleWeight = Number.isFinite(Number(patch?.sbv2StyleWeight))
       ? Math.max(0, Math.min(2, Number(patch.sbv2StyleWeight))) : 1;
+    const currentVariant = activeSpeechCppVariant(activeCharacterId);
+    const selectedVariant = speechCppVariant(patch?.speechCppModelVariant ?? currentVariant);
     const characterTtsProfiles = updatedCharacterTtsProfiles(activeCharacterId, {
+      speechCppModelVariant: selectedVariant,
       provider: ttsProvider,
-      piperPlusReferenceEnabled: typeof patch?.piperPlusReferenceEnabled === "boolean" ? patch.piperPlusReferenceEnabled : characterTtsSettings(activeCharacterId).piperPlusReferenceEnabled,
       styleBertVits2ModelId: Math.min(9999, Math.max(0, Math.round(Number(patch?.styleBertVits2ModelId ?? characterTtsSettings(activeCharacterId).styleBertVits2ModelId) || 0))),
       realtimeVoice,
       realtimeVoiceConversion,
@@ -12451,13 +12162,12 @@ function registerIpc() {
       beatricePitchCorrectionType,
       supertonicVoice,
       irodoriVoiceId,
-      irodoriVersion,
-      irodoriPrecision,
       irodoriMode,
       irodoriCaption,
       irodoriAutoEmotion,
       irodoriEmotionStrength,
-      kokoroVoice,
+      chibiVoice,
+      chibiSpeed,
       sbv2ModelId: sbv2Model?.id || "",
       sbv2SpeakerId: sbv2Selection.speakerId,
       sbv2StyleId: sbv2Selection.styleId,
@@ -12466,7 +12176,7 @@ function registerIpc() {
     const allowed = {
       language: ["ja", "en"].includes(patch?.language) ? patch.language : interfaceLanguage(),
       backend: "codex",
-      codexAuthMode: ["chatgpt", "codex"].includes(patch?.codexAuthMode) ? patch.codexAuthMode : preferences.data.codexAuthMode,
+      codexAuthMode: "codex",
       codexModel: String(patch?.codexModel ?? preferences.data.codexModel).slice(0, 120),
       codexChatModel: String(patch?.codexChatModel ?? preferences.data.codexChatModel).trim().slice(0, 120),
       codexChatReasoningEffort,
@@ -12493,33 +12203,28 @@ function registerIpc() {
       styleBertVits2Url,
       styleBertVits2ModelId: Math.min(9999, Math.max(0, Math.round(Number(patch?.styleBertVits2ModelId) || 0))),
       styleBertVits2Speed: Math.min(2, Math.max(.5, Number(patch?.styleBertVits2Speed) || 1)),
-      piperPlusSpeed: Math.min(2, Math.max(.5, Number(patch?.piperPlusSpeed) || 1)),
-      ...normalizeSpeechCppSettings({ ...preferences.data, ...patch }),
+      ...normalizeSpeechCppSettings({ ...preferences.data, ...patch,
+        speechCppModelVariant: preferences.data.speechCppModelVariant }),
+      inworldSavaEnabled: patch?.inworldSavaEnabled ?? preferences.data.inworldSavaEnabled,
       speechEnhancementEnabled: typeof patch?.speechEnhancementEnabled === "boolean" ? patch.speechEnhancementEnabled : preferences.data.speechEnhancementEnabled,
       supertonicVoice,
       supertonicSpeed: Math.min(2, Math.max(.5, Number(patch?.supertonicSpeed) || 1)),
       supertonicSteps: Math.min(20, Math.max(2, Math.round(Number(patch?.supertonicSteps) || 8))),
       irodoriVoiceId,
-      irodoriVersion,
-      irodoriPrecision,
       irodoriMode,
       irodoriCaption,
       irodoriAutoEmotion,
       irodoriEmotionStrength,
       irodoriSpeed: Math.min(2, Math.max(.5, Number(patch?.irodoriSpeed) || 1)),
-      irodoriSteps: Math.min(40, Math.max(4, Math.round(Number(patch?.irodoriSteps) || 8))),
-      irodoriSamplingMode: ["linear", "sway"].includes(patch?.irodoriSamplingMode) ? patch.irodoriSamplingMode : "sway",
       irodoriSeed: Math.min(2147483647, Math.max(0, Math.round(Number(patch?.irodoriSeed) || 0))),
-      irodoriCfgExecution: ["sequential", "batched"].includes(patch?.irodoriCfgExecution) ? patch.irodoriCfgExecution : "sequential",
-      kokoroVoice,
-      kokoroSpeed: Math.min(2, Math.max(.5, Number(patch?.kokoroSpeed) || 1)),
-      kokoroDevice: ["auto", "webgpu", "wasm"].includes(patch?.kokoroDevice) ? patch.kokoroDevice : "auto",
+      chibiVoice,
+      chibiSpeed,
       sbv2ModelId: sbv2Model?.id || "",
       sbv2SpeakerId: sbv2Selection.speakerId,
       sbv2StyleId: sbv2Selection.styleId,
       sbv2StyleWeight,
       sbv2Speed: Math.min(2, Math.max(.5, Number(patch?.sbv2Speed) || 1)),
-      sbv2Device: ["auto", "webgpu", "cpu"].includes(patch?.sbv2Device) ? patch.sbv2Device : "auto",
+      sbv2Device: ["auto", "webgpu", "cpu", "aivis"].includes(patch?.sbv2Device) ? patch.sbv2Device : preferences.data.sbv2Device,
       englishPronunciationEnabled: patch?.englishPronunciationEnabled !== false,
       englishPronunciationDictionary: String(patch?.englishPronunciationDictionary || "").slice(0, 12_000),
       speechInputProvider,
@@ -12549,7 +12254,11 @@ function registerIpc() {
         });
       });
     }
-    if (allowed.speechCppModelVariant !== preferences.data.speechCppModelVariant) speechCpp.stop();
+    if (selectedVariant !== currentVariant || allowed.speechCppRuntime !== preferences.data.speechCppRuntime) speechCpp.stop();
+    if (allowed.sbv2Device !== preferences.data.sbv2Device) {
+      aivisEngine.stop();
+      sbv2RuntimeProgress = null;
+    }
     if (allowed.speechEnhancementEnabled !== preferences.data.speechEnhancementEnabled) {
       streamingSpeechRecognition.close();
       speechEnhancement.stop();
@@ -12566,7 +12275,6 @@ function registerIpc() {
       await client?.interruptActiveTurn?.().catch(() => {});
     }
     if (controlChanged) await syncPersonalTabs();
-    if (allowed.speechInputProvider !== "haru" || allowed.language !== previousLanguage) stopHaruDialogue();
     if (allowed.codexAuthMode !== previousAuthMode) refreshAuthenticatedClients();
     await resetAtomEchoLiveBridgeForProviderChange(previousSpeechInputProvider, allowed.speechInputProvider);
     if (allowed.updateChannel !== previousUpdateChannel) appUpdateStatus = null;
@@ -12580,9 +12288,7 @@ function registerIpc() {
     ];
     if (realtimeSettingKeys.some((key) => previousRealtimeSettings[key] !== nextRealtimeSettings[key])) {
       await stopRealtimeForBeatriceSettingsChange();
-      if (preferences.data.haruOutputVoice === "beatrice-v2") stopHaruDialogue();
     }
-    scheduleIrodoriPrewarm();
     embeddedSherpaOnnx.selectModel(allowed.sherpaModelId);
     streamingSpeechRecognition.selectModel(allowed.streamingSpeechModelId);
     if (allowed.speechInputProvider === "streaming-local"
@@ -12647,9 +12353,12 @@ function registerIpc() {
     }
     return result;
   });
-  ipcMain.handle("tts:synthesize", (event, text) => {
+  ipcMain.handle("tts:synthesize", (event, text, preview) => {
     assertTrustedSender(event);
-    return synthesizeConfiguredTtsForRenderer(String(text || "").slice(0, 1000), event.sender.id);
+    const options = preview === "chibi-tts" ? { enabled: true, previewChibi: true }
+      : preview === "reference" ? { enabled: true, previewReference: true }
+      : preview === true ? { enabled: true } : undefined;
+    return synthesizeConfiguredTtsForRenderer(String(text || "").slice(0, 1000), event.sender.id, options);
   });
   ipcMain.handle("tts:nextChunk", (event, streamId) => {
     assertTrustedSender(event);
@@ -12665,154 +12374,44 @@ function registerIpc() {
     const status = await embeddedTtsModels.download(normalizedProvider, (progress) => {
       controlWindow?.webContents.send("tts:modelProgress", progress);
     });
-    if (normalizedProvider === "piper-plus") {
-      preferences.patch({
-        piperPlusExecutablePath: status.executablePath,
-        piperPlusModelPath: status.modelPath,
-        piperPlusSpeed: preferences.data.piperPlusSpeed === 1 ? .67 : preferences.data.piperPlusSpeed,
-      });
-    } else if (["speech-cpp", "speech-cpp-small"].includes(normalizedProvider)) {
-      speechCpp.stop();
-      const key = normalizedProvider === "speech-cpp-small" ? "speechCppSmallModelPath" : "speechCppModelPath";
-      preferences.patch({ [key]: status.modelPath, ...(!preferences.data.speechCppExecutablePath || key === "speechCppModelPath" ? { speechCppExecutablePath: status.executablePath } : {}) });
+    if (embeddedTtsModels.modelForId(normalizedProvider)?.engine === "speech-cpp") {
+      await speechCpp.stopAndWait();
+      void embeddedTtsModels.cleanupSpeechCppVersions(normalizedProvider);
     } else if (normalizedProvider === "supertonic-3") {
       preferences.patch({ supertonicModelDirectory: status.modelDirectory });
-    } else if (normalizedProvider === "irodori-webgpu") {
-      preferences.patch({ irodoriV4ModelDirectory: status.modelDirectory });
-      destroyIrodoriWindow();
-      scheduleIrodoriPrewarm();
-    } else if (normalizedProvider === "irodori-anime-int4") {
-      preferences.patch({ irodoriV41AnimeModelDirectory: status.modelDirectory });
-      destroyIrodoriWindow();
-      scheduleIrodoriPrewarm();
-    } else if (normalizedProvider === "irodori-webgpu-int4") {
-      preferences.patch({ irodoriV4Int4ModelDirectory: status.modelDirectory });
-      destroyIrodoriWindow();
-      scheduleIrodoriPrewarm();
-    } else if (normalizedProvider === "irodori-500m-v3") {
-      preferences.patch({ irodoriModelDirectory: status.modelDirectory });
-      destroyIrodoriWindow();
-      scheduleIrodoriPrewarm();
-    } else if (normalizedProvider === "kokoro") {
-      preferences.patch({ kokoroModelDirectory: status.modelDirectory });
-      destroyKokoroWindow();
     }
     const result = publicAppState();
-    const progressState = result[{
-      "speech-cpp": "speechCpp",
-      "speech-cpp-small": "speechCpp",
-      "piper-plus": "piperPlus",
-      "supertonic-3": "supertonic",
-      "irodori-webgpu": "irodori",
-      "irodori-webgpu-int4": "irodori",
-      "irodori-anime-int4": "irodori",
-      "irodori-500m-v3": "irodori",
-      kokoro: "kokoro",
-    }[normalizedProvider]];
-    const progressModel = normalizedProvider === "irodori-anime-int4" ? progressState?.animeSampleModel : normalizedProvider === "irodori-500m-v3"
-      ? progressState?.v3SampleModel
-      : normalizedProvider === "irodori-webgpu-int4"
-        ? progressState?.int4SampleModel
-        : normalizedProvider === "irodori-webgpu"
-          ? progressState?.fp16SampleModel
-          : normalizedProvider === "speech-cpp-small" ? progressState?.smallSampleModel
-            : normalizedProvider === "speech-cpp" ? progressState?.mfSampleModel : progressState?.sampleModel;
+    const progressModel = embeddedTtsModels.status(normalizedProvider);
     controlWindow?.webContents.send("tts:modelProgress", progressModel);
     broadcastAppState();
     return result;
   });
-  ipcMain.handle("tts:modelRemove", (event, provider) => {
-    assertTrustedSender(event);
-    const normalizedProvider = String(provider || "");
-    const managedPaths = embeddedTtsModels.installedPaths(normalizedProvider);
-    if (["speech-cpp", "speech-cpp-small"].includes(normalizedProvider)) speechCpp.stop();
-    embeddedTtsModels.remove(normalizedProvider);
-    if (normalizedProvider === "piper-plus") {
-      const patch = {};
-      if (preferences.data.piperPlusExecutablePath === managedPaths.executablePath) patch.piperPlusExecutablePath = "";
-      if (preferences.data.piperPlusModelPath === managedPaths.modelPath) patch.piperPlusModelPath = "";
-      if (Object.keys(patch).length) preferences.patch(patch);
-    } else if (["speech-cpp", "speech-cpp-small"].includes(normalizedProvider)) {
-      const key = normalizedProvider === "speech-cpp-small" ? "speechCppSmallModelPath" : "speechCppModelPath";
-      if (preferences.data.speechCppExecutablePath === managedPaths.executablePath) preferences.patch({ speechCppExecutablePath: "" });
-      if (preferences.data[key] === managedPaths.modelPath) preferences.patch({ [key]: "" });
-    } else if (normalizedProvider === "supertonic-3") {
-      if (preferences.data.supertonicModelDirectory === managedPaths.modelDirectory) preferences.patch({ supertonicModelDirectory: "" });
-    } else if (normalizedProvider === "irodori-webgpu") {
-      if (preferences.data.irodoriV4ModelDirectory === managedPaths.modelDirectory) preferences.patch({ irodoriV4ModelDirectory: "" });
-      destroyIrodoriWindow();
-    } else if (normalizedProvider === "irodori-webgpu-int4") {
-      if (preferences.data.irodoriV4Int4ModelDirectory === managedPaths.modelDirectory) preferences.patch({ irodoriV4Int4ModelDirectory: "" });
-      destroyIrodoriWindow();
-    } else if (normalizedProvider === "irodori-anime-int4") {
-      if (preferences.data.irodoriV41AnimeModelDirectory === managedPaths.modelDirectory) preferences.patch({ irodoriV41AnimeModelDirectory: "" });
-      destroyIrodoriWindow();
-    } else if (normalizedProvider === "irodori-500m-v3") {
-      if (preferences.data.irodoriModelDirectory === managedPaths.modelDirectory) preferences.patch({ irodoriModelDirectory: "" });
-      destroyIrodoriWindow();
-    } else if (normalizedProvider === "kokoro") {
-      if (preferences.data.kokoroModelDirectory === managedPaths.modelDirectory) preferences.patch({ kokoroModelDirectory: "" });
-      destroyKokoroWindow();
+  function voiceModelUsers(id) {
+    const characters = new Map(allCharacters().map(c => [c.id, effectiveCharacter(c).name]));
+    for (const key of Object.keys(preferences.data.characterTtsProfiles || {})) {
+      if (!characters.has(key)) characters.set(key, key);
     }
-    broadcastAppState();
-    return publicAppState();
-  });
-  ipcMain.handle("tts:piperChooseExecutable", async (event) => {
-    assertTrustedSender(event);
-    const options = {
-      title: mainText("piper-plusの実行ファイルを選択", "Choose the piper-plus executable"),
-      properties: ["openFile"],
-    };
-    if (process.platform === "win32") options.filters = [{ name: "piper-plus", extensions: ["exe"] }];
-    const result = await dialog.showOpenDialog(controlWindow, options);
-    if (result.canceled || !result.filePaths[0]) return publicAppState();
-    const executablePath = validatePiperPlusExecutable(result.filePaths[0]);
-    preferences.patch({ piperPlusExecutablePath: executablePath });
-    return publicAppState();
-  });
-  ipcMain.handle("tts:piperChooseModel", async (event) => {
-    assertTrustedSender(event);
-    const result = await dialog.showOpenDialog(controlWindow, {
-      title: mainText("piper-plusの音声モデルを選択", "Choose the piper-plus voice model"),
-      properties: ["openFile"],
-      filters: [{ name: mainText("ONNX音声モデル", "ONNX voice model"), extensions: ["onnx"] }],
+    return [...characters].flatMap(([key, name]) => {
+      const { provider } = characterTtsSettings(key);
+      const selected = provider === "speech-cpp" ? SPEECH_CPP_VARIANTS[activeSpeechCppVariant(key)].provider : provider;
+      return selected === id ? [name] : [];
     });
-    if (result.canceled || !result.filePaths[0]) return publicAppState();
-    const modelPath = validatePiperPlusModel(result.filePaths[0]);
-    preferences.patch({ piperPlusModelPath: modelPath });
-    return publicAppState();
-  });
-  ipcMain.handle("tts:piperChooseReference", async (event) => {
+  }
+  ipcMain.handle("tts:storage", async event => {
     assertTrustedSender(event);
-    const characterId = preferences.data.characterId;
-    const result = await dialog.showOpenDialog(controlWindow, {
-      title: mainText("参照音声を選択", "Choose reference audio"),
-      properties: ["openFile"], filters: [{ name: "WAV", extensions: ["wav"] }],
+    return voiceStorage(embeddedTtsModels.baseDirectory, voiceModelUsers);
+  });
+  ipcMain.handle("tts:modelRemove", async (event, id) => {
+    assertTrustedSender(event);
+    if (Object.values(SPEECH_CPP_VARIANTS).some(model => model.provider === id)) await speechCpp.stopAndWait();
+    const managed = embeddedTtsModels.installedPaths(id);
+    await trashVoiceModel(embeddedTtsModels.baseDirectory, id, voiceModelUsers, async directory => {
+      if (embeddedTtsModels.downloadPromise) throw new Error("ダウンロードの完了後にもう一度お試しください。");
+      await shell.trashItem(directory);
     });
-    if (result.canceled || !result.filePaths[0]) return publicAppState();
-    const referenceAudioPath = validatePiperPlusReference(result.filePaths[0]);
-    preferences.patch({ characterTtsProfiles: updatedCharacterTtsProfiles(characterId, { piperPlusReferenceAudioPath: referenceAudioPath }) });
-    broadcastAppState();
-    return publicAppState();
-  });
-  ipcMain.handle("tts:piperClearReference", async (event) => {
-    assertTrustedSender(event);
-    preferences.patch({ characterTtsProfiles: updatedCharacterTtsProfiles(preferences.data.characterId, {
-      piperPlusReferenceAudioPath: "", piperPlusReferenceEnabled: false,
-    }) });
-    broadcastAppState();
-    return publicAppState();
-  });
-  ipcMain.handle("tts:piperChooseEncoder", async (event) => {
-    assertTrustedSender(event);
-    const result = await dialog.showOpenDialog(controlWindow, {
-      title: mainText("話者エンコーダーを選択", "Choose speaker encoder"),
-      properties: ["openFile"], filters: [{ name: "ONNX", extensions: ["onnx"] }],
-    });
-    if (result.canceled || !result.filePaths[0]) return publicAppState();
-    const encoderPath = result.filePaths[0];
-    if (path.extname(encoderPath).toLowerCase() !== ".onnx" || !fs.statSync(encoderPath).isFile()) throw new Error("話者エンコーダーのONNXファイルを選んでください。");
-    preferences.patch({ piperPlusSpeakerEncoderPath: encoderPath });
+    if (id === "supertonic-3" && preferences.data.supertonicModelDirectory === managed.modelDirectory) {
+      preferences.patch({ supertonicModelDirectory: "" });
+    }
     broadcastAppState();
     return publicAppState();
   });
@@ -12825,28 +12424,6 @@ function registerIpc() {
     if (result.canceled || !result.filePaths[0]) return publicAppState();
     const modelDirectory = validateSupertonicDirectory(result.filePaths[0]);
     preferences.patch({ supertonicModelDirectory: modelDirectory });
-    return publicAppState();
-  });
-  ipcMain.handle("tts:irodoriChooseModel", async (event) => {
-    assertTrustedSender(event);
-    const settings = characterTtsSettings();
-    const version = settings.irodoriVersion;
-    const versionLabel = version === "v4-mf" ? "Irodori TTS v4.1 Small MF FP16" : version === "v4-anime" ? "Irodori TTS v4.1 Anime INT4" : version === "500m-v3" ? "Irodori TTS 500M-v3" : `Irodori TTS v4.1 Small ${settings.irodoriPrecision.toUpperCase()}`;
-    const result = await dialog.showOpenDialog(controlWindow, {
-      title: mainText(`${versionLabel}のモデルフォルダーを選択`, `Choose the ${versionLabel} model folder`),
-      properties: ["openDirectory"],
-    });
-    if (result.canceled || !result.filePaths[0]) return publicAppState();
-    const modelDirectory = validateIrodoriModelDirectory(result.filePaths[0], version);
-    preferences.patch(version === "500m-v3"
-      ? { irodoriModelDirectory: modelDirectory }
-      : version === "v4-anime" ? { irodoriV41AnimeModelDirectory: modelDirectory }
-      : version === "v4-mf" ? { irodoriMfModelDirectory: modelDirectory }
-      : settings.irodoriPrecision === "int4"
-        ? { irodoriV4Int4ModelDirectory: modelDirectory }
-        : { irodoriV4ModelDirectory: modelDirectory });
-    destroyIrodoriWindow();
-    scheduleIrodoriPrewarm();
     return publicAppState();
   });
   ipcMain.handle("tts:irodoriChooseReference", async (event) => {
@@ -12873,7 +12450,6 @@ function registerIpc() {
       characterTtsProfiles: updatedCharacterTtsProfiles(preferences.data.characterId, { irodoriVoiceId: imported.record.id }),
     });
     broadcastAppState();
-    scheduleIrodoriPrewarm();
     return publicAppState();
   });
   ipcMain.handle("tts:irodoriSelectVoice", (event, voiceId) => {
@@ -12887,7 +12463,6 @@ function registerIpc() {
       characterTtsProfiles: updatedCharacterTtsProfiles(preferences.data.characterId, { irodoriVoiceId: id }),
     });
     broadcastAppState();
-    scheduleIrodoriPrewarm();
     return publicAppState();
   });
   ipcMain.handle("tts:irodoriRenameVoice", (event, payload = {}) => {
@@ -12978,11 +12553,10 @@ function registerIpc() {
       "最初の仕事を始めるにはCodexをインストールしてください。",
       "Install Codex before starting the first task.",
     ));
-    const account = request.delivery === "live" || preferences.data.codexAuthMode !== "chatgpt"
-      ? await legacyCodexLoginClient().getAccount() : { account: chatgptSignIn.state().signedIn };
+    const account = await legacyCodexLoginClient().getAccount();
     if (!account?.account) throw new Error(mainText(
-      "最初の仕事を始めるにはChatGPTへログインしてください。",
-      "Sign in to ChatGPT before starting the first task.",
+      "最初の仕事を始めるにはCodexへログインしてください。",
+      "Sign in to Codex before starting the first task.",
     ));
     await activateWorkProject(HOME_PROJECT_ID);
     const nextPreferences = { onboardingComplete: true, interactionMode: "work" };
@@ -13410,7 +12984,6 @@ function registerIpc() {
     }
     if (payload.reset || updatesIdentity) return setCharacter(character.id);
     localServer.setSnapshot(buildAvatarSnapshot(character.id));
-    stopHaruDialogue();
     mascotWindow?.webContents.send("mascot:character", configured);
     return broadcastAppState();
   });
@@ -13494,19 +13067,9 @@ function registerIpc() {
   ipcMain.handle("backend:test", async (event, backend) => {
     assertTrustedSender(event);
     if (backend && backend !== "codex") throw new Error("APIキーを使う会話は廃止しました。 / API-key conversation is no longer available.");
-    if (preferences.data.codexAuthMode === "chatgpt") {
-      const client = new CodexAppServerClient({ cwd: codexWorkingDirectory || projectRoot, command: codexCommand,
-        ...codexAuthenticationOptions(), ...conversationCodexSettings(), webSearchMode: "disabled",
-        developerInstructions: "Reply with exactly CHARADOCK_CONNECTION_OK. Do not use tools." });
-      try {
-        const response = await client.sendMessage("Reply with exactly CHARADOCK_CONNECTION_OK. Do not use tools.");
-        if (response.text.trim() !== "CHARADOCK_CONNECTION_OK") throw new Error("ChatGPT接続を確認できませんでした。 / Could not verify the ChatGPT connection.");
-        return { ok: true, message: mainText("ChatGPTから応答を受信しました。", "Received a response from ChatGPT.") };
-      } finally { client.stop(); }
-    }
     const account = await legacyCodexLoginClient().getAccount();
     if (account?.requiresOpenaiAuth && !account?.account) {
-      throw new Error("Codex app-serverへ接続しました。ChatGPTログインが必要です。");
+      throw new Error("Codexに接続しました。Codexでログインしてください。");
     }
     const suffix = account?.account?.type === "chatgpt" ? `（ChatGPT ${account.account.planType || ""}）` : "";
     return { ok: true, message: `Codex app-serverへ接続できました${suffix}。` };
@@ -13514,7 +13077,6 @@ function registerIpc() {
   ipcMain.handle("codex:account", async (event) => {
     assertTrustedSender(event);
     if (!codexCommand) await refreshCodexInstallation();
-    if (preferences.data.codexAuthMode === "chatgpt") return { ...chatgptSignIn.state(), available: Boolean(codexCommand), requiresAuth: !chatgptSignIn.state().signedIn };
     if (!codexCommand) {
       return { available: false, signedIn: false, requiresAuth: true, type: null, planType: null };
     }
@@ -13530,7 +13092,6 @@ function registerIpc() {
   ipcMain.handle("codex:login", async (event) => {
     assertTrustedSender(event);
     assertAuthenticationMutable();
-    if (preferences.data.codexAuthMode === "chatgpt") return chatgptSignIn.beginSignIn();
     if (!codexCommand) await refreshCodexInstallation();
     if (!codexCommand) throw new Error(mainText(
       "Codexが見つかりません。公式WindowsアプリまたはCodex CLIをインストールしてから再確認してください。",
@@ -13545,8 +13106,7 @@ function registerIpc() {
   ipcMain.handle("codex:logout", async (event) => {
     assertTrustedSender(event);
     assertAuthenticationMutable();
-    if (preferences.data.codexAuthMode === "chatgpt") chatgptSignIn.logout();
-    else await legacyCodexLoginClient().logout();
+    await legacyCodexLoginClient().logout();
     refreshAuthenticatedClients();
     return { loggedOut: true };
   });
@@ -13592,20 +13152,51 @@ function registerIpc() {
     assertTrustedSender(event);
     return interruptActiveInteraction();
   });
-  ipcMain.handle("work:getHistory", (event) => {
+  function historyForProject(projectId) {
+    if (!projectId) return publicWorkHistory();
+    const directory = projectId === HOME_PROJECT_ID ? activeCharacterHomeDirectory()
+      : activeCharacterWorkspace().projects.find(project => project.id === projectId)?.path;
+    if (!directory) return [];
+    return publicWorkHistory(workDirectoryKey(directory));
+  }
+  function assertCanChangeWorkspace() {
+    if (codexCompanion.state.enabled || activeWorkRunId || activeRealtimeStarting ||
+        codexClient?.hasActiveTurn?.() || workCodexClient?.hasActiveTurn?.() || activeControlSession?.active) {
+      throw new Error(mainText("応答や操作を終了してから作業先を変更してください。", "Finish the current task before switching workspaces."));
+    }
+  }
+  ipcMain.handle("work:getHistory", (event, projectId) => {
     assertTrustedSender(event);
-    return { activeWorkRunId, runs: publicWorkHistory() };
+    return { activeWorkRunId, runs: historyForProject(projectId) };
+  });
+  ipcMain.handle("work:leave", async (event) => {
+    assertTrustedSender(event);
+    assertCanChangeWorkspace();
+    return setInteractionMode("chat");
+  });
+  ipcMain.handle("work:continue", async (event, projectId, runId) => {
+    assertTrustedSender(event);
+    assertCanChangeWorkspace();
+    const run = historyForProject(projectId).find(entry => entry.id === runId);
+    if (!run || !projectId) throw new Error(mainText("この作業先では再開できません。", "Cannot resume in this workspace."));
+    if (projectId === activeWorkspaceProject().id && validWorkDirectory() && publicWorkHistory().some(entry => entry.id === runId)) {
+      return setInteractionMode("work");
+    }
+    return activateWorkProject(projectId);
   });
   ipcMain.handle("work:chooseDirectory", async (event) => {
     assertTrustedSender(event);
+    assertCanChangeWorkspace();
     return chooseWorkDirectory();
   });
   ipcMain.handle("work:activateProject", async (event, projectId) => {
     assertTrustedSender(event);
+    assertCanChangeWorkspace();
     return activateWorkProject(projectId);
   });
   ipcMain.handle("work:detachProject", async (event, projectId) => {
     assertTrustedSender(event);
+    assertCanChangeWorkspace();
     return detachWorkProject(projectId);
   });
   ipcMain.handle("work:openDirectory", async (event) => {
@@ -13722,52 +13313,6 @@ function registerIpc() {
     const status = embeddedSherpaOnnx.remove(modelId);
     broadcastAppState();
     return status;
-  });
-  ipcMain.handle("haru:download", async (event) => {
-    assertTrustedSender(event);
-    try {
-      await haruServer.download(status => controlWindow?.webContents.send("haru:progress", status));
-      return haruServer.status();
-    } finally {
-      broadcastAppState();
-    }
-  });
-  ipcMain.handle("haru:outputVoice", (event, mode) => {
-    assertTrustedSender(event);
-    if (mode !== preferences.data.haruOutputVoice) stopHaruDialogue();
-    return preferences.patch({ haruOutputVoice: mode }).haruOutputVoice;
-  });
-  ipcMain.handle("haru:start", async (event, generation) => {
-    assertTrustedSender(event, "mascot");
-    assertConversationRole();
-    if (event.sender !== mascotWindow?.webContents || !Number.isSafeInteger(generation) || generation < 1 ||
-      preferences.data.speechInputProvider !== "haru" || preferences.data.interactionMode === "work") return null;
-    if (haruDialogue || activeRealtimeStarting || activeRealtimeTarget || remoteRealtimeStartReservation ||
-      currentRealtimeClient() || activeWorkRunId || ["connecting", "live"].includes(atomEchoLiveStatus.state)) {
-      throw new Error(mainText("進行中の音声会話を終了してください。", "End the active voice conversation first."));
-    }
-    if (!haruServer.status().installed) {
-      throw new Error(mainText("設定のHaru 4Bからモデルをダウンロードしてください。", "Download the model in Haru 4B settings."));
-    }
-    const current = haruDialogue = { sender: event.sender, generation };
-    try {
-      return await startHaruDialogue(current, preferences.data.haruOutputVoice === "beatrice-v2");
-    } catch (error) {
-      if (haruDialogue === current) stopHaruDialogue(current, error.message);
-      return null;
-    }
-  });
-  ipcMain.on("haru:pcm", (event, generation, pcm) => {
-    if (!isTrustedSender(event, "mascot") || event.sender !== haruDialogue?.sender || haruDialogue.generation !== generation) return;
-    haruDialogue.connection?.append(pcm);
-  });
-  ipcMain.handle("haru:stop", (event, generation) => {
-    assertTrustedSender(event, "mascot");
-    if (event.sender === haruDialogue?.sender && haruDialogue.generation === generation) stopHaruDialogue();
-  });  ipcMain.handle("haru:remove", (event) => {
-    assertTrustedSender(event);
-    if (haruDialogue) throw new Error(mainText("Haruの会話を終了してから削除してください。", "End Haru voice chat before removing the model."));
-    return haruServer.remove();
   });
   ipcMain.handle("speechEnhancement:modelDownload", async (event) => {
     assertTrustedSender(event);
@@ -14140,8 +13685,8 @@ function ensureBrowserWindow(browserSession, newTab = false, manualRestore = fal
   browserSession.tabs ??= new Map();
   if (browserSession.tabs.size >= 12) throw Error("Browser tab limit reached.");
   speechCpp.stop();
+  chibiTts?.stop();
   destroyIrodoriWindow();
-  destroyKokoroWindow();
   return bindControlTab(browserSession, new BrowserWindow({
     width: 1080,
     height: 760,
@@ -15094,6 +14639,16 @@ async function handleMascotConversation(message, deliveryOptions = {}) {
     if (!newRequest) return { text: paused.question + " " + paused.detail, permissionRequest: paused };
     revokeControlAuthorization({ closeWindow: true });
   }
+  if (!hasAttachments && !deliveryOptions.localImagePath && !deliveryOptions.forceWork &&
+      !deliveryOptions.selectedWindow && !deliveryOptions.selectedMcpServerIds?.length &&
+      !deliveryOptions.selectedSkillIds?.length && stackchanInfrared?.actions.length) {
+    const id = await matchInfrared(text);
+    if (id) {
+      const answer = (await transmitInfrared(id)).text;
+      rememberConversationTurn(text, answer);
+      return { text: answer, displayText: answer, provider: "local" };
+    }
+  }
   const motion = !hasAttachments && !deliveryOptions.forceWork && stackchanVoiceMotion(text, { directed: deliveryOptions.stackchanVoice });
   if (motion) {
     const answer = await executeStackchanVoiceMotion(motion);
@@ -15185,13 +14740,13 @@ async function sendChatMessage(message, {
   selectedMcpServerIds = [],
   remoteTtsOutput = false,
   capturedSubmitRoute = "",
+  stackchanVoice = false,
   onReplyText = null,
   onDeviceFiller = null,
 } = {}) {
   const text = String(message || "").trim().slice(0, 12_000);
   assertConversationRole();
   if (!text && !localAttachments.length) throw new Error("メッセージを入力してください。");
-  if (haruDialogue) stopHaruDialogue();
   const requestText = text || mainText("添付したファイルを確認してください。", "Please review the attached files.");
   const requestedInteractionMode = forceWork ? "work" : forceChat ? "chat"
     : preferences.data.interactionMode === "work" ? "work" : "chat";
@@ -15273,7 +14828,7 @@ async function sendChatMessage(message, {
     explicitSkills,
   );
   if (workMode && skillMutationActive) throw new Error(mainText("Skillの追加・更新が終わってからWorkを開始してください。", "Wait for the Skill change to finish before starting Work."));
-  const context = currentSharedContinuityContext();
+  const context = currentSharedContinuityContext(2_800, !workMode);
   const memoryContext = characterMemoryContext();
   const resolvedArtifactTarget = workMode ? activeArtifactContextTarget(artifactTarget) : null;
   if (artifactTarget && !resolvedArtifactTarget) throw new Error(mainText("修正対象の成果物が見つかりません。プレビューを開き直してください。", "The output to revise is unavailable. Reopen its preview."));
@@ -15313,9 +14868,11 @@ async function sendChatMessage(message, {
   const sendStream = publishChatStream;
   const activeTtsProvider = characterTtsSettings().provider;
   const speechSegmenter = new StreamingTextSegmenter({
-    maxLength: activeTtsProvider === "irodori-webgpu" ? IRODORI_CHUNK_LENGTH + IRODORI_CHUNK_OVERFLOW : 64,
+    maxLength: 64,
   });
-  const streamTtsEnabled = Boolean(preferences.data.ttsEnabled) && !realtimeOutput && !suppressPcAudio;
+  const pcReadAloud = Boolean(preferences.data.ttsEnabled) && !suppressPcAudio
+    && !(preferences.data.voiceSetupSkipped === true && selectedTtsSetupGuidance(activeTtsProvider));
+  const streamTtsEnabled = pcReadAloud && !realtimeOutput;
   const remoteTtsEnabled = remoteTurnTtsEnabled({
     remoteTtsOutput,
     realtimeOutput,
@@ -15324,6 +14881,7 @@ async function sendChatMessage(message, {
   });
   sendStream({
     phase: "start",
+    deviceSpeech: Boolean(onReplyText),
     character: activeCharacter().name,
     mode: workMode ? "work" : "chat",
     ttsEnabled: streamTtsEnabled,
@@ -15500,7 +15058,15 @@ async function sendChatMessage(message, {
   let activeMessageClient = null;
   try {
     let result;
-    if (browserSession) {
+    const greeting = stackchanVoice && onReplyText && !realtimeOutput && stackchanGreetingReply(requestText, {
+      stackchanVoice, capturedSubmitRoute, fastSocialTurn, mode: requestedInteractionMode,
+    });
+    if (greeting) {
+      // Keep the usual streaming, speech, history and turn completion path.
+      diagnosticLog?.write("info", "stackchan-local-greeting");
+      result = { text: greeting, provider: "local" };
+      onDelta(greeting, greeting);
+    } else if (browserSession) {
       browserSession.onActivity = (label) => {
         updateWorkRun(workRun, { activity: label });
         sendStream({ phase: "activity", text: label, mode: workMode ? "work" : "chat" });
@@ -15773,7 +15339,7 @@ async function sendChatMessage(message, {
       for (const segment of finalSpeechSegments) pushMascotExpression(segment.expression);
     }
     const deliverViaRealtime = Boolean(realtimeOutput && currentRealtimeClient() && activeRealtimeWorkSpeech);
-    const fallbackTtsEnabled = Boolean(realtimeOutput && !deliverViaRealtime && preferences.data.ttsEnabled && !suppressPcAudio);
+    const fallbackTtsEnabled = Boolean(realtimeOutput && !deliverViaRealtime && pcReadAloud);
     sendStream({
       phase: "done",
       text: result.text,
@@ -15798,10 +15364,10 @@ async function sendChatMessage(message, {
           kind: "completion",
           text: displayText,
           displayText,
-          ttsEnabled: Boolean(preferences.data.ttsEnabled),
+          ttsEnabled: pcReadAloud,
           ttsProvider: activeTtsProvider,
           speechLanguage: preferences.data.speechLanguage || "ja-JP",
-          speechSegments: preferences.data.ttsEnabled ? finalSpeechSegments : [],
+          speechSegments: pcReadAloud ? finalSpeechSegments : [],
         });
       }
       sendStream({ phase: "realtime-work-complete", mode: "work", realtimeOutput: true, workRunId: workRun?.id || "" });
@@ -15858,7 +15424,6 @@ async function sendChatMessage(message, {
 
 async function generateCharacterFromImage(payload) {
   if (preferences.data.backend !== "codex") throw new Error("この機能はCodex app-server接続時のみ利用できます。");
-  if (preferences.data.codexAuthMode === "chatgpt") throw new Error(mainText("画像生成にはAI接続で「Codexのログイン」を選んでください。", "Select Codex sign-in in AI Connection to generate images."));
   if (generationInProgress) throw new Error("別のキャラクターを生成中です。完了までお待ちください。");
   const bytes = payload?.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array(payload?.bytes || []);
   if (bytes.byteLength < 128) throw new Error("画像データが空です。");
@@ -15874,7 +15439,7 @@ async function generateCharacterFromImage(payload) {
   try {
     emitGenerationProgress("start", "Codexへ画像を渡す準備をしています…");
     const account = await codexClient.getAccount();
-    if (!account?.account) throw new Error("先にAI接続画面からChatGPTへログインしてください。");
+    if (!account?.account) throw new Error("先にAI接続画面からCodexにログインしてください。");
     jobDirectory = fs.mkdtempSync(path.join(app.getPath("temp"), "charadock-keshin-"));
     const sourceImagePath = path.join(jobDirectory, "source.png");
     fs.writeFileSync(sourceImagePath, sourceImage.toPNG());
@@ -16099,6 +15664,9 @@ async function runRlcd42AudioVerification() {
       stackchanGestures.beginTurn();
       stackchanGestures.waitForReply();
     }
+    // Reproduce the renderer's asynchronous start notification racing a
+    // fast device reply. No conversation or history entry is created.
+    if (verifyStaging) publishChatStream({ phase: "start", mode: "chat", deviceSpeech: true, ttsEnabled: false });
     result = await playRlcd42Speech(verifyStaging ? mainText(
       "川沿いをゆっくり歩いてきたよ。少し風が出てきたね。そろそろ家に帰ろうか。",
       "I went for a walk by the river. The wind is picking up. Let's head home.",
@@ -16110,6 +15678,7 @@ async function runRlcd42AudioVerification() {
     "This is the first sentence. The caption now changes to the next sentence. The caption check is complete.",
     ), RLCD42_TTS_OWNER_ID, { stageAudio: !simulateTransferLoss });
   } finally {
+    if (verifyStaging) publishChatStream({ phase: "done", mode: "chat", ttsEnabled: false });
     if (simulateTransferLoss || verifyStaging) transport.writeFramesWithAck = writeFrames;
     if (simulateTransferLoss) transport.handleFrame = handleFrame;
     await characterDevice().gateway.requireGateway().setCaptureMode(profile.captureMode, profile.vadThreshold, profile.microphoneEnabled);
@@ -16121,6 +15690,19 @@ async function runRlcd42AudioVerification() {
   if (verifyStaging && (commits !== 3 || staged !== 2))
     throw new Error(`Expected three clauses with two staged plays, got ${commits} and ${staged}.`);
   if (!result?.spoken || result?.interrupted) throw new Error("RLCD 4.2 audio verification did not complete playback.");
+  if (verifyStaging && process.argv.includes("--verify-stackchan-greeting")) {
+    const greeting = stackchanGreetingReply("こんにちは", {
+      stackchanVoice: true, capturedSubmitRoute: "new-turn", fastSocialTurn: true, mode: "chat",
+    });
+    const phrases = new StreamingReplyPhrases({ openingClause: true });
+    publishChatStream({ phase: "start", mode: "chat", deviceSpeech: true, ttsEnabled: false });
+    phrases.push(greeting);
+    const playback = playRlcd42Speech("", RLCD42_TTS_OWNER_ID, { phrases });
+    phrases.finish(greeting);
+    publishChatStream({ phase: "done", mode: "chat", text: greeting, ttsEnabled: false });
+    const answer = await playback;
+    if (!answer.spoken || answer.interrupted) throw new Error("Immediate StackChan greeting was interrupted.");
+  }
   const speaker = await readStackchanVerificationSpeaker(status, gateway);
   const verified = {
     port: status.port,
@@ -16265,6 +15847,9 @@ async function boot() {
   preferences = new Preferences(path.join(app.getPath("userData"), "preferences.json"), safeStorage);
   keshinAvatarStore = new KeshinAvatarStore(path.join(app.getPath('userData'), 'keshin-avatars'));
   livlivAvatarStore = new LivlivAvatarStore(path.join(app.getPath("userData"), "livliv-avatars"));
+  stackchanInfrared = new (require("./lib/stackchan-infrared.cjs").StackchanInfrared)(
+    path.join(app.getPath("userData"), "stackchan-infrared.json"),
+    () => withCharacterDevice("stackchan-default", () => characterDevice().gateway?.activeGateway()));
   livlivControlStore = new LivlivControlStore(path.join(app.getPath("userData"), "livliv-controls.json"));
   meshAvatarStore = new MeshAvatarStore(path.join(app.getPath("userData"), "mesh-avatars"));
   selectedCharacterDeviceId = characterDeviceIdForBoard(preferences.data.characterDeviceType);
@@ -16355,15 +15940,18 @@ async function boot() {
     modelId: preferences.data.sherpaModelId,
   });
   embeddedSherpaVad = new EmbeddedSherpaVad(path.join(app.getPath("userData"), "sherpa-onnx-models"), modelDownloadOptions);
-  const { HaruServer } = require("./lib/haru-server.cjs");
-  haruServer = new HaruServer(path.join(app.getPath("userData"), "haru-models"), modelDownloadOptions);
+  maaiVap = new MaaiVap(path.join(app.getPath("userData"), "turn-taking-models"), {
+    ...modelDownloadOptions,
+    getEnabled: () => preferences.data.maaiVapEnabled === true,
+    onFailure: reason => diagnosticLog?.write("warn", "vap-fallback", { reason }),
+  });
   speechEnhancement = new SpeechEnhancement(path.join(app.getPath("userData"), "speech-enhancement-models"), {
     ...modelDownloadOptions,
     getEnabled: () => preferences.data.speechEnhancementEnabled === true,
   });
   streamingSpeechRecognition = new StreamingSpeechRecognition(path.join(app.getPath("userData"), "streaming-speech-models"), {
     ...modelDownloadOptions,
-    enhanceFinal: async (samples, signal) => (await speechEnhancement.enhance({ samples, sampleRate: 16000 }, { signal })).samples,
+    enhanceFinal: async (samples, signal) => (await speechEnhancement.enhance({samples, sampleRate: 16000}, {signal})).samples,
     modelId: preferences.data.streamingSpeechModelId,
     sherpaBaseDirectory: path.join(app.getPath("userData"), "sherpa-onnx-models"),
   });
@@ -16375,28 +15963,22 @@ async function boot() {
       });
     }, 800);
   }
+  chibiTts = new ChibiTts(path.join(app.getPath("userData"), "tts-models"));
   embeddedTtsModels = new EmbeddedTtsModels(path.join(app.getPath("userData"), "tts-models"), modelDownloadOptions);
-  const piperUpgrade = embeddedTtsModels.upgradedPiperPlusPaths({
-    executablePath: preferences.data.piperPlusExecutablePath, modelPath: preferences.data.piperPlusModelPath,
-  });
-  if (Object.keys(piperUpgrade).length) preferences.patch(piperUpgrade);
-  const speechCppUpgrade = embeddedTtsModels.upgradedSpeechCppPaths({
-    executablePath: preferences.data.speechCppExecutablePath,
-    modelPath: preferences.data.speechCppModelPath,
-    smallModelPath: preferences.data.speechCppSmallModelPath,
-  });
-  if (Object.keys(speechCppUpgrade).length) preferences.patch(speechCppUpgrade);
-
-  const installedSpeechCpp = embeddedTtsModels.installedPaths("speech-cpp");
-  if (!preferences.data.speechCppExecutablePath && installedSpeechCpp.executablePath) {
-    preferences.patch({ speechCppExecutablePath: installedSpeechCpp.executablePath, speechCppModelPath: installedSpeechCpp.modelPath });
+  if (bundledIrodoriCpu) {
+    const gpu = await app.getGPUInfo("basic").catch(() => null);
+    if (Array.isArray(gpu?.gpuDevice)) hasSpeechGpu = gpu.gpuDevice.some(
+      device => [0x10de, 0x1002, 0x8086].includes(Number(device.vendorId)));
   }
-  const installedSpeechCppSmall = embeddedTtsModels.installedPaths("speech-cpp-small");
-  if (!preferences.data.speechCppSmallModelPath && installedSpeechCppSmall.modelPath) preferences.patch({ speechCppSmallModelPath: installedSpeechCppSmall.modelPath });
-  const localMfDirectory = path.join(app.getPath("userData"), "tts-models", "irodori-v41-mf-webgpu");
-  if (!preferences.data.irodoriMfModelDirectory && irodoriModelStatus(localMfDirectory, "", null, { version: "v4-mf", mode: "design" }).modelReady) {
-    preferences.patch({ irodoriMfModelDirectory: localMfDirectory });
-  }
+  void embeddedTtsModels.cleanupSpeechCppVersions();
+  const onSbv2Progress = progress => {
+    sbv2RuntimeProgress = progress;
+    controlWindow?.webContents.send("tts:sbv2Progress", progress);
+  };
+  const { InworldInput } = require("./lib/inworld-input.cjs");
+  inworldInput = new InworldInput(app.getPath("userData"), { ...modelDownloadOptions, getProxy: () => preferences.data.modelDownloadProxy });
+  const { AivisEngine } = require("./lib/aivis-engine.cjs");
+  aivisEngine = new AivisEngine(app.getPath("userData"), { ...modelDownloadOptions, onProgress: onSbv2Progress, inspect: file => sbv2Worker.inspect(file), getProxy: () => preferences.data.modelDownloadProxy });
   const sbv2Assets = createSbv2AssetDownload(modelDownloadOptions.fetchImpl);
   localServer = new MascotStaticServer(projectRoot, {
     getKeshinAsset: readSelectedKeshinAsset,
@@ -16414,10 +15996,7 @@ async function boot() {
     cacheDirectory: path.join(app.getPath("userData"), "sbv2-cache"),
     assetOrigin: localServer.origin(),
     assetToken: sbv2Assets.token,
-    onProgress: (progress) => {
-      sbv2RuntimeProgress = progress;
-      controlWindow?.webContents.send("tts:sbv2Progress", progress);
-    },
+    onProgress: onSbv2Progress,
   });
   if (!process.argv.includes("--smoke-test")) {
     if (rlcd42SpeakerSelected() && !atomEchoUsesRealtime()) warmCharacterDeviceStandardVoice();
@@ -16447,11 +16026,6 @@ async function boot() {
       remoteLastError = mainText("プライベートLANが見つかりません。", "No private LAN connection was found.");
     }
   }
-  chatgptSignIn = new ChatGPTSignIn({ directory: path.join(app.getPath("userData"), "chatgpt-connection"),
-    safeStorage, openExternal: url => shell.openExternal(url), onChange: () => {
-      if (!preferences || quitting) return;
-      broadcastAppState();
-    } });
   codexCommand = await resolveCodexCommand({ cacheDirectory: path.join(app.getPath("userData"), "codex-bin") });
   warmCharacterFillers();
   wslCodexCommand = await resolveInstalledWslCodexCommand({ cacheDirectory: path.join(app.getPath("userData"), "codex-bin") });
@@ -16554,7 +16128,6 @@ async function boot() {
   });
   if (process.argv.includes("--verify-rlcd42-audio")) await startupDevices;
   startCursorLoop();
-  scheduleIrodoriPrewarm();
   scheduleMcpPrewarm();
   scheduleAppUpdateCheck();
   scheduleStartupContinuation();
@@ -16594,14 +16167,18 @@ else {
     diagnosticLog?.write("error", "startup-failed", error?.stack || error?.message || error);
     console.error("Desktop mascot startup failed:", error);
     if (process.argv.includes("--smoke-test") || process.argv.includes("--verify-rlcd42-audio")
-      || process.argv.some(argument => argument.startsWith("--verify-stackchan-live="))) app.exit(1);
-    else app.quit();
+      || process.argv.some(argument => argument.startsWith("--verify-stackchan-live="))) process.exitCode = 1;
+    app.quit();
   });
 }
 
 app.on("window-all-closed", () => {});
 app.on("activate", showControlWindow);
+let deviceShutdownStarted = false;
+let deviceShutdownDone = false;
 app.on("before-quit", (event) => {
+  if (deviceShutdownDone) return;
+  if (deviceShutdownStarted) { event.preventDefault(); return; }
   quitting = true;
   controlIndicator?.close();
   personalTabs?.close();
@@ -16611,7 +16188,6 @@ app.on("before-quit", (event) => {
     closing.finally(() => app.quit());
     return;
   }
-  stopHaruDialogue();
   characterFillerLibrary?.close();
   fillerGenerationClient?.stop();
   codexCompanion.stop(false);
@@ -16624,7 +16200,6 @@ app.on("before-quit", (event) => {
   clearTimeout(snapBoundsTimer);
   stopMascotSnapAnimation();
   globalShortcut.unregisterAll();
-  chatgptSignIn?.dispose();
   codexLoginClient?.stop();
   codexClient?.stop();
   workCodexClient?.stop();
@@ -16637,22 +16212,37 @@ app.on("before-quit", (event) => {
   if (browserWindow && !browserWindow.isDestroyed()) browserWindow.destroy();
   if (artifactPreviewWindow && !artifactPreviewWindow.isDestroyed()) artifactPreviewWindow.destroy();
   speechCpp.stop();
+  chibiTts?.stop();
   destroyIrodoriWindow();
-  destroyKokoroWindow();
   streamingSpeechRecognition?.close();
+  inworldInput?.stop();
+  aivisEngine?.stop();
+  maaiVap?.stop();
   speechEnhancement?.stop();
   sbv2Worker?.stop();
   remoteServer?.stop().catch(() => {});
-  atomEchoGateway?.disconnect().catch(() => {});
+  // Native serial callbacks must finish before Electron tears down Node,
+  // including when a second display still has its USB port open.
+  event.preventDefault();
+  deviceShutdownStarted = true;
+  const closingDevices = [atomEchoGateway?.disconnect()];
   for (const { id, sceneTimer, captionTimer, recoveryTimer, liveAudioRoute, gateway } of characterDevices.values()) {
     for (const timer of [sceneTimer, captionTimer, recoveryTimer]) clearTimeout(timer);
-    void withCharacterDevice(id, async () => {
+    closingDevices.push(withCharacterDevice(id, async () => {
       await liveAudioRoute?.interrupt().catch(() => {});
       await stopRlcd42Speech().catch(() => {});
-      await gateway?.disconnect().catch(() => {});
-    });
+      await gateway?.disconnect();
+    }));
   }
   localServer?.stop();
+  const finish = () => {
+    if (deviceShutdownDone) return;
+    deviceShutdownDone = true;
+    clearTimeout(timeout);
+    setImmediate(() => process.exitCode === 1 ? app.exit(1) : app.quit());
+  };
+  const timeout = setTimeout(finish, 2500);
+  Promise.allSettled(closingDevices).then(finish);
 });
 
 module.exports = { AVATAR_IMAGE_FILES, OPTIONAL_AVATAR_IMAGE_FILES, CHARACTERS, buildAvatarSnapshot, messageExpression, responseExpression };

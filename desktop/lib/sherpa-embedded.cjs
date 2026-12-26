@@ -137,13 +137,17 @@ class EmbeddedSherpaOnnx {
     return this.isModelInstalled(this.modelId);
   }
 
+  releaseRecognizer() {
+    this.recognizerPromise = null;
+    this.recognizerModelId = null;
+  }
+
   selectModel(modelId) {
     const model = modelForId(modelId);
     if (!model) throw new Error("対応していないsherpa-onnxモデルです。");
     if (model.id !== this.modelId) {
       this.modelId = model.id;
-      this.recognizerPromise = null;
-      this.recognizerModelId = null;
+      this.releaseRecognizer();
     }
     return this.status();
   }

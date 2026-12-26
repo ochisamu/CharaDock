@@ -59,7 +59,7 @@ function renderer(surface, backend, { hiddenHistory = false } = {}) {
     streamTtsConfig: { enabled: false }, streamTtsFinished: false, streamTtsDraining: false, streamFillerPending: false,
     streamTtsQueue: [], ttsBusy: false, bubbleHideDuration: 9000, hideTimer: null,
     localized: (_ja, en) => en, uiText: (_ja, en) => en,
-    friendlyConversationErrorMessage: (error) => error?.message || error,
+    showConversationError() {},
     friendlyInteractionErrorMessage: (error) => error?.message || error,
     historyShowsMode: () => !hiddenHistory, historyViewForMode: () => "conversation", setChatHistoryView() {},
     appendMessage: () => node("#reply"), appendWorkArtifactActions() {}, syncCharacterSwitchAvailability() {},
@@ -312,4 +312,18 @@ test("desktop drops an unplayed filler before queuing the first answer", () => {
   r.emit({ phase: "delta", text: "" });
   r.emit({ phase: "delta", text: "Answer", speechSegments: [{ text: "Answer" }] });
   assert.deepEqual(speech, ["Hmm", "cancel pending", "Answer"]);
+});
+
+test("a delayed mascot start must not stop an already synthesizing device answer", () => {
+  const r = renderer("mascot", backendHarness());
+  let localStops = 0, deviceStops = 0;
+  r.c.stopTtsPlayback = ({ localOnly = false } = {}) => {
+    localStops++;
+    if (!localOnly) deviceStops++;
+  };
+  r.emit({ phase: "start", ttsEnabled: false, deviceSpeech: true });
+  assert.equal(localStops, 1);
+  assert.equal(deviceStops, 0);
+  r.emit({ phase: "start", ttsEnabled: true });
+  assert.equal(deviceStops, 1);
 });

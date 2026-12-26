@@ -2,18 +2,18 @@
   "id": "re-use",
   "label": "RE-USE · 音声入力のノイズ低減",
   "description": "録音を端末内で整えてからローカル認識します。",
-  "directoryName": "re-use-v0.11.0",
-  "downloadBytes": 68245016,
+  "directoryName": "re-use-v0.12.0",
+  "downloadBytes": 68317667,
   "platforms": [
     "win32"
   ],
   "sourceUrl": "https://github.com/nyosegawa/speech.cpp",
   "licenseUrl": "https://huggingface.co/sakasegawa/NVIDIA-NemotronLabs-RE-USE-GGUF/resolve/117011d06bba5522006f5fcfeadfdb714b58b236/LICENSE.OpenMDW-1.1",
   "runtime": {
-    "archiveName": "speech-0.11.0-windows-x64-vulkan.zip",
-    "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.11.0/speech-0.11.0-windows-x64-vulkan.zip",
-    "bytes": 29718214,
-    "sha256": "b64f498179fc46d08149317eaea9fe6f24e6fa0cd194557b374c97e76ccc9c67"
+    "archiveName": "speech-0.12.0-windows-x64-vulkan.zip",
+    "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.12.0/speech-0.12.0-windows-x64-vulkan.zip",
+    "bytes": 29790865,
+    "sha256": "5270153c3ba690953a29469188c537fe3e801330ba52cae02dd525e298b2b5a9"
   },
   "files": [
     {
@@ -40,7 +40,8 @@
   ],
   "engine": "speech-cpp",
   "reuseDirectoryNames": [
+    "re-use-v0.11.0",
     "re-use-v0.10.1"
   ],
-  "incrementalDownloadBytes": 29718214
+  "incrementalDownloadBytes": 29790865
 }

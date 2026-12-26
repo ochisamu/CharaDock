@@ -265,12 +265,12 @@ test("new installs enable onboarding and desktop positioning defaults", () => {
   assert.equal(state.remoteStartupGreetingEnabled, true);
   assert.equal(state.managedSkills, undefined);
   assert.equal(state.skillAssignments, undefined);
-  assert.equal(state.ttsProvider, "system");
+  assert.equal(state.ttsProvider, "chibi-tts");
   assert.equal(state.realtimeVoice, "cove");
   assert.equal(state.styleBertVits2Url, "http://localhost:5000");
   assert.equal(state.styleBertVits2ModelId, 0);
   assert.equal(state.styleBertVits2Speed, 1);
-  assert.equal(state.piperPlusSpeed, .8);
+  assert.equal(state.piperPlusSpeed, undefined);
   assert.equal(state.piperPlusExecutablePath, undefined);
   assert.equal(state.piperPlusModelPath, undefined);
   assert.equal(state.englishPronunciationEnabled, true);
@@ -279,29 +279,29 @@ test("new installs enable onboarding and desktop positioning defaults", () => {
   assert.equal(state.realtimeAutoStartOnText, true);
   assert.equal(state.realtimeAutoStartOnPet, false);
   assert.equal(state.sherpaModelId, "reazonspeech-ja-int8");
-  assert.equal(state.streamingSpeechModelId, "reazonspeech-streaming");
+  assert.equal(state.streamingSpeechModelId, "chibi-asr");
   assert.equal(state.supertonicVoice, "F1");
   assert.equal(state.supertonicSpeed, 1);
   assert.equal(state.supertonicSteps, 8);
   assert.equal(state.supertonicModelDirectory, undefined);
-  assert.equal(state.irodoriSteps, 12);
-  assert.equal(state.irodoriSamplingMode, "sway");
+  assert.equal(state.irodoriSteps, undefined);
+  assert.equal(state.irodoriSamplingMode, undefined);
   assert.equal(state.irodoriSpeed, 1.1);
   assert.equal(state.irodoriVoiceId, "builtin-kohaku");
   assert.equal(state.irodoriSeed, 0);
-  assert.equal(state.irodoriVersion, "v4-small");
-  assert.equal(state.irodoriPrecision, "fp16");
+  assert.equal(state.irodoriVersion, undefined);
+  assert.equal(state.irodoriPrecision, undefined);
   assert.equal(state.irodoriMode, "reference");
   assert.match(state.irodoriCaption, /日本語/);
   assert.equal(state.irodoriAutoEmotion, true);
   assert.equal(state.irodoriEmotionStrength, "natural");
-  assert.equal(state.irodoriCfgExecution, "sequential");
+  assert.equal(state.irodoriCfgExecution, undefined);
   assert.equal(state.irodoriModelDirectory, undefined);
   assert.equal(state.irodoriV4Int4ModelDirectory, undefined);
   assert.equal(state.irodoriReferenceAudioPath, undefined);
-  assert.equal(state.kokoroVoice, "jf_alpha");
-  assert.equal(state.kokoroSpeed, 1);
-  assert.equal(state.kokoroDevice, "auto");
+  assert.equal(state.kokoroVoice, undefined);
+  assert.equal(state.kokoroSpeed, undefined);
+  assert.equal(state.kokoroDevice, undefined);
   assert.equal(state.kokoroModelDirectory, undefined);
   assert.equal(state.voiceActivationMode, "vad");
   assert.equal(state.vadSensitivity, "normal");
@@ -328,13 +328,13 @@ test("new installs enable onboarding and desktop positioning defaults", () => {
   assert.equal(state.workDirectoryName, "");
   assert.deepEqual(preferences.data.irodoriVoices.map((voice) => voice.id), ["builtin-hiro", "builtin-kohaku"]);
   assert.deepEqual(
-    Object.fromEntries(Object.entries(preferences.data.characterTtsProfiles).map(([id, profile]) => [id, profile.provider])),
+    Object.fromEntries(Object.entries(preferences.data.characterTtsProfiles).map(([id, profile]) => [id, [profile.provider, profile.chibiVoice]])),
     {
-      "amber-avatar": "irodori-webgpu",
-      "bronze-avatar": "supertonic-3",
-      "towa-avatar": "irodori-webgpu",
-      "sage-avatar": "supertonic-3",
-      "nike-avatar": "system",
+      "amber-avatar": ["chibi-tts", "mio"],
+      "bronze-avatar": ["chibi-tts", "mio"],
+      "towa-avatar": ["chibi-tts", "yamato"],
+      "sage-avatar": ["chibi-tts", "yamato"],
+      "nike-avatar": ["chibi-tts", "mio"],
     },
   );
   assert.equal(preferences.data.characterTtsProfiles["amber-avatar"].irodoriVoiceId, "builtin-kohaku");
@@ -344,15 +344,8 @@ test("new installs enable onboarding and desktop positioning defaults", () => {
   assert.match(preferences.data.characterTtsProfiles["bronze-avatar"].irodoriCaption, /落ち着いた/);
   assert.match(preferences.data.characterTtsProfiles["towa-avatar"].irodoriCaption, /道具/);
   assert.match(preferences.data.characterTtsProfiles["sage-avatar"].irodoriCaption, /知的/);
-  for (const [id, profile] of Object.entries(preferences.data.characterTtsProfiles)) {
-    if (id === "nike-avatar") {
-      assert.equal(profile.irodoriVersion, "v4-small");
-      assert.equal(profile.irodoriPrecision, "int4");
-      continue;
-    }
-    assert.equal(profile.irodoriVersion, "500m-v3");
-    assert.equal(profile.irodoriPrecision, "fp16");
-  }
+  assert.equal(state.speechCppRuntime, "auto");
+  assert.equal(state.speechCppModelVariant, "v5-pdd2");
 });
 
 test("preferences migrate a removed streaming speech model to ReazonSpeech", () => {
@@ -437,91 +430,6 @@ test("preferences retain bounded skill metadata and assignments without exposing
   assert.equal(preferences.publicState().managedSkills, undefined);
   assert.equal(preferences.publicState().skillAssignments, undefined);
   fs.rmSync(directory, { recursive: true, force: true });
-});
-
-test("Irodori INT4 selection is normalized globally and per character", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-preferences-irodori-int4-"));
-  const file = path.join(root, "preferences.json");
-  fs.writeFileSync(file, JSON.stringify({
-    irodoriPrecision: "int4",
-    irodoriV4Int4ModelDirectory: "C:/models/irodori-int4",
-    characterTtsProfiles: {
-      "custom-avatar": { provider: "irodori-webgpu", irodoriVersion: "v4-small", irodoriPrecision: "int4" },
-      "sage-avatar": { provider: "irodori-webgpu", irodoriVersion: "v4-small", irodoriPrecision: "invalid" },
-    },
-  }));
-  const preferences = new Preferences(file);
-  assert.equal(preferences.data.irodoriPrecision, "int4");
-  assert.equal(preferences.data.characterTtsProfiles["custom-avatar"].irodoriPrecision, "int4");
-  assert.equal(preferences.data.characterTtsProfiles["sage-avatar"].irodoriPrecision, "int4");
-  assert.equal(preferences.publicState().irodoriV4Int4ModelDirectory, undefined);
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-test("Anime INT4 persists independently without leaking model paths or changing other characters", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-preferences-anime-"));
-  try {
-    const file = path.join(root, "preferences.json");
-    fs.writeFileSync(file, JSON.stringify({
-      irodoriVersion: "v4-anime", irodoriPrecision: "fp16",
-      irodoriV41AnimeModelDirectory: "C:/models/anime",
-      irodoriV4Int4ModelDirectory: "C:/models/small",
-      characterTtsProfiles: {
-        "custom-avatar": { provider: "irodori-webgpu", irodoriVersion: "v4-anime", irodoriPrecision: "fp16" },
-        "sage-avatar": { provider: "irodori-webgpu", irodoriVersion: "v4-small", irodoriPrecision: "fp16" },
-      },
-    }));
-    const preferences = new Preferences(file);
-    assert.equal(preferences.data.irodoriPrecision, "int4");
-    assert.equal(preferences.data.characterTtsProfiles["custom-avatar"].irodoriVersion, "v4-anime");
-    assert.equal(preferences.data.characterTtsProfiles["custom-avatar"].irodoriPrecision, "int4");
-    assert.equal(preferences.data.characterTtsProfiles["sage-avatar"].irodoriVersion, "v4-small");
-    assert.equal(preferences.data.characterTtsProfiles["sage-avatar"].irodoriPrecision, "fp16");
-    assert.equal(preferences.data.irodoriV4Int4ModelDirectory, "C:/models/small");
-    assert.equal(preferences.publicState().irodoriV41AnimeModelDirectory, undefined);
-    preferences.patch({ irodoriVersion: "v4-anime" });
-    assert.equal(new Preferences(file).data.irodoriV41AnimeModelDirectory, "C:/models/anime");
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test("MF persists as FP16 without changing other character models or exposing local paths", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-preferences-mf-"));
-  try {
-    const file = path.join(root, "preferences.json");
-    fs.writeFileSync(file, JSON.stringify({irodoriVersion:"v4-mf",irodoriPrecision:"int4",irodoriMfModelDirectory:"C:/models/mf",characterTtsProfiles:{
-      "custom-avatar":{provider:"irodori-webgpu",irodoriVersion:"v4-mf",irodoriPrecision:"int4"},
-      "sage-avatar":{provider:"irodori-webgpu",irodoriVersion:"v4-small",irodoriPrecision:"int4"},
-    }}));
-    const preferences = new Preferences(file);
-    assert.equal(preferences.data.irodoriPrecision,"fp16");
-    assert.equal(preferences.data.characterTtsProfiles["custom-avatar"].irodoriPrecision,"fp16");
-    assert.equal(preferences.data.characterTtsProfiles["sage-avatar"].irodoriPrecision,"int4");
-    assert.equal(preferences.publicState().irodoriMfModelDirectory,undefined);
-    preferences.patch({irodoriVersion:"v4-mf"});
-    assert.equal(new Preferences(file).data.irodoriMfModelDirectory,"C:/models/mf");
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
-});
-
-test("built-in Kohaku and Hiro profiles keep the legacy Irodori model unless explicitly changed", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-preferences-irodori-builtins-"));
-  const file = path.join(root, "preferences.json");
-  fs.writeFileSync(file, JSON.stringify({
-    irodoriVersion: "v4-small",
-    characterTtsProfiles: {
-      "amber-avatar": { provider: "irodori-webgpu", irodoriVoiceId: "builtin-kohaku" },
-      "towa-avatar": { provider: "irodori-webgpu", irodoriVoiceId: "builtin-hiro" },
-      "custom-avatar": { provider: "irodori-webgpu", irodoriVoiceId: "custom-voice" },
-      "sage-avatar": { provider: "irodori-webgpu", irodoriVoiceId: "builtin-hiro", irodoriVersion: "v4-small" },
-    },
-  }));
-
-  const profiles = new Preferences(file).data.characterTtsProfiles;
-
-  assert.equal(profiles["amber-avatar"].irodoriVersion, "500m-v3");
-  assert.equal(profiles["towa-avatar"].irodoriVersion, "500m-v3");
-  assert.equal(profiles["custom-avatar"].irodoriVersion, "v4-small");
-  assert.equal(profiles["sage-avatar"].irodoriVersion, "v4-small");
-  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("preferences migrate legacy click-through and clamp voice countdown delay", () => {
@@ -672,7 +580,8 @@ test("preferences promote the former generated Towa to the bundled character", (
   assert.equal(preferences.data.characterId, "towa-avatar");
   assert.deepEqual(preferences.data.customCharacters.map((character) => character.id), ["user-avatar-other"]);
   assert.equal(preferences.data.characterProfiles["towa-avatar"].name, "トワ改");
-  assert.equal(preferences.data.characterTtsProfiles["towa-avatar"].provider, "kokoro");
+  assert.equal(preferences.data.characterTtsProfiles["towa-avatar"].provider, "chibi-tts");
+  assert.equal(preferences.data.characterTtsProfiles["towa-avatar"].chibiVoice, "yamato");
   assert.equal(preferences.data.characterMemories["towa-avatar"][0].content, "工具が好き");
   assert.deepEqual(preferences.data.skillAssignments.characters["towa-avatar"], ["skill-demo"]);
   assert.equal(Object.prototype.hasOwnProperty.call(preferences.data.characterProfiles, "user-avatar-ms5afs58"), false);
@@ -816,52 +725,6 @@ test("preferences restore bounded per-character conversations and work history",
   assert.equal(Object.prototype.hasOwnProperty.call(restored.publicState(), "workHistory"), false);
 });
 
-test("preferences migrate the former Irodori default to Sway 8", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-preferences-"));
-  const file = path.join(root, "preferences.json");
-  fs.writeFileSync(file, JSON.stringify({
-    irodoriSteps: 16,
-    irodoriAutoEmotion: false,
-    irodoriEmotionStrength: "expressive",
-    characterTtsProfiles: {
-      "amber-avatar": { provider: "irodori-webgpu", irodoriAutoEmotion: false, irodoriEmotionStrength: "subtle" },
-    },
-  }));
-  const preferences = new Preferences(file);
-  const state = preferences.publicState();
-  assert.equal(state.irodoriSamplingMode, "sway");
-  assert.equal(state.irodoriSteps, 8);
-  assert.equal(state.irodoriAutoEmotion, false);
-  assert.equal(state.irodoriEmotionStrength, "expressive");
-  assert.equal(preferences.data.characterTtsProfiles["amber-avatar"].irodoriAutoEmotion, false);
-  assert.equal(preferences.data.characterTtsProfiles["amber-avatar"].irodoriEmotionStrength, "subtle");
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-test("preferences retain Irodori 500M-v3 globally and per character", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-preferences-irodori-v3-"));
-  const file = path.join(root, "preferences.json");
-  fs.writeFileSync(file, JSON.stringify({
-    irodoriVersion: "500m-v3",
-    irodoriModelDirectory: "C:/models/irodori-v3",
-    characterTtsProfiles: {
-      "amber-avatar": { provider: "irodori-webgpu", irodoriVersion: "500m-v3" },
-    },
-  }));
-  const preferences = new Preferences(file);
-  assert.equal(preferences.data.irodoriVersion, "500m-v3");
-  assert.equal(preferences.data.characterTtsProfiles["amber-avatar"].irodoriVersion, "500m-v3");
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-test("preferences migrate a pre-version Irodori model folder to 500M-v3", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-preferences-irodori-legacy-"));
-  const file = path.join(root, "preferences.json");
-  fs.writeFileSync(file, JSON.stringify({ irodoriModelDirectory: "C:/models/irodori-v3" }));
-  assert.equal(new Preferences(file).data.irodoriVersion, "500m-v3");
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
 test("preferences expose only the work folder name to renderer windows", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-work-"));
   const preferences = new Preferences(path.join(directory, "preferences.json"));
@@ -872,19 +735,56 @@ test("preferences expose only the work folder name to renderer windows", () => {
   assert.equal(Object.prototype.hasOwnProperty.call(state, "workDirectory"), false);
 });
 
-test("Piper references persist independently per character and local paths stay private", (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-piper-prefs-"));
+test("retired voice and sign-in settings migrate without losing the selected synthesis engine or Decisions key", t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "charadock-voice-upgrade-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, "preferences.json");
-  const prefs = new Preferences(file);
-  prefs.patch({ piperPlusSpeakerEncoderPath: "/private/encoder.onnx", characterTtsProfiles: {
-    amber: { provider: "piper-plus", piperPlusReferenceEnabled: true, piperPlusReferenceAudioPath: "/private/amber.wav" },
-    sage: { provider: "piper-plus", piperPlusReferenceEnabled: false, piperPlusReferenceAudioPath: "/private/sage.wav" },
-  } });
-  const restored = new Preferences(file);
-  assert.equal(restored.data.characterTtsProfiles.amber.piperPlusReferenceEnabled, true);
-  assert.equal(restored.data.characterTtsProfiles.sage.piperPlusReferenceEnabled, false);
-  assert.equal(restored.data.characterTtsProfiles.amber.piperPlusReferenceAudioPath, "/private/amber.wav");
-  assert.equal(restored.data.piperPlusSpeakerEncoderPath, "/private/encoder.onnx");
-  assert.equal(JSON.stringify(restored.publicState()).includes("/private/"), false);
+  const safeStorage = { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "dpapi",
+    encryptString: value => Buffer.from(value), decryptString: bytes => bytes.toString() };
+  const prefs = new Preferences(file, safeStorage);
+  prefs.setDecisionApiKey("decision-test");
+  const legacy = JSON.parse(fs.readFileSync(file));
+  Object.assign(legacy, {codexAuthMode:"chatgpt", speechInputProvider:"haru", sbv2Device:"aivis"});
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const migrated = new Preferences(file, safeStorage);
+  assert.equal(migrated.data.codexAuthMode, "codex");
+  assert.equal(migrated.data.speechInputProvider, "browser");
+  assert.equal(migrated.data.sbv2Device, "aivis");
+  assert.equal(migrated.getDecisionApiKey(), "decision-test");
+  migrated.patch({inworldSavaEnabled:true, codexAuthMode:"chatgpt"});
+  const state = new Preferences(file).publicState();
+  assert.equal(state.codexAuthMode, "codex");
+  assert.equal(state.inworldSavaEnabled, true);
+});
+
+test("retired voices migrate offline and keep reference voices and other character settings after restart", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "voice-migrate-"));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, "preferences.json");
+  fs.writeFileSync(file, JSON.stringify({
+    ttsProvider: "irodori-webgpu", characterId: "towa-avatar", speechCppModelVariant: "mf",
+    characterTtsProfiles: {
+      "towa-avatar": { provider: "irodori-webgpu", irodoriVoiceId: "builtin-hiro", irodoriCaption: "元気な声" },
+      "bronze-avatar": { provider: "kokoro" },
+      "sage-avatar": { provider: "piper-plus" },
+      "amber-avatar": { provider: "chibi-tts", chibiVoice: "kohaku", chibiSpeed: 1.2 },
+      other: { provider: "speech-cpp", speechCppModelVariant: "v5-pdd4" },
+    },
+  }));
+  for (let i = 0; i < 2; i++) {
+    const { data } = new Preferences(file);
+    const profiles = data.characterTtsProfiles;
+    assert.equal(data.ttsProvider, "chibi-tts");
+    assert.equal(data.chibiVoice, "yamato");
+    assert.equal(data.speechCppModelVariant, "v5-pdd2");
+    for (const [id, voice] of [["towa-avatar","yamato"],["bronze-avatar","mio"],["sage-avatar","yamato"],["amber-avatar","kohaku"]]) {
+      assert.equal(profiles[id].provider, "chibi-tts");
+      assert.equal(profiles[id].chibiVoice, voice);
+    }
+    assert.equal(profiles["amber-avatar"].chibiSpeed, 1.2);
+    assert.equal(profiles["towa-avatar"].irodoriCaption, "元気な声");
+    assert.equal(profiles["towa-avatar"].irodoriVoiceId, "builtin-hiro");
+    assert.equal(profiles.other.speechCppModelVariant, "v5-pdd4");
+  }
+  assert.doesNotMatch(fs.readFileSync(file,"utf8"), /irodori-webgpu|piper-plus|kokoro/);
 });

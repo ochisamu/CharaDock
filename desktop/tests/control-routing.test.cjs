@@ -20,6 +20,7 @@ function functionSource(name) {
 function coordinator(computerBrowserControlEnabled, mode) {
   const nothing = () => {};
   const context = vm.createContext({
+    stackchanInfrared: {actions: []},
     ...require("../lib/control-handoff.cjs"), ...require("../lib/control-route.cjs"),
     desktopExecutable: () => null, DESKTOP_TOOLS: [],
     mainText: (ja) => ja, AbortController, clearTimeout, ...browser, ...computer, commandControlRequest, explicitControlInstruction, randomBytes: require("node:crypto").randomBytes,

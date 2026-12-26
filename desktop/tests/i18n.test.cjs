@@ -29,7 +29,7 @@ test("interface translator supports exact and dynamic English labels", () => {
 test("first-run setup has complete English labels for Codex and Live", () => {
   const labels = new Map([
     ["キャラクターと始める", "Start with a character"],
-    ["仕事を任せる準備", "Prepare Codex for work"],
+    ["文字で話してみよう", "Start a text conversation"],
     ["公式アプリを入手", "Get the official app"],
     ["一緒に最初の成果物を作る", "Create your first output together"],
     ["キャラクターとの進め方", "How to work with your character"],
@@ -42,8 +42,8 @@ test("first-run setup has complete English labels for Codex and Live", () => {
 
   const control = fs.readFileSync(path.join(desktopRoot, "control.html"), "utf8");
   assert.equal((control.match(/data-onboarding-step="\d"/g) || []).length, 3);
-  assert.match(control, /name="onboardingDelivery" value="live" checked/);
-  assert.match(control, /name="onboardingDelivery" value="text"/);
+  assert.match(control, /name="onboardingDelivery" value="live"/);
+  assert.match(control, /name="onboardingDelivery" value="text" checked/);
 });
 
 test("Skills management UI has complete English labels", () => {
@@ -98,7 +98,7 @@ test("MCP connection UI explains scope, authentication, and secret handling in E
   ]);
   for (const [japanese, english] of labels) assert.equal(translateText(japanese, "en"), english, japanese);
   const control = fs.readFileSync(path.join(desktopRoot, "control.html"), "utf8");
-  assert.match(control, /data-settings-group="skills"[^>]*>[\s\S]*?<nav class="settings-subnav"[^>]*>[\s\S]*?data-page="skills"[\s\S]*?data-page="mcp"/);
+  assert.match(control, /data-settings-group="remote"[^>]*>[\s\S]*?<nav class="settings-subnav"[^>]*>[\s\S]*?data-page="skills"[\s\S]*?data-page="mcp"/);
   assert.match(control, /data-page-panel="mcp"[\s\S]*id="mcpServersCard"/);
   const connectionPage = control.match(/data-page-panel="connection"[\s\S]*?(?=<section class="page" data-page-panel="desktop")/)?.[0] || "";
   assert.doesNotMatch(connectionPage, /id="mcpServersCard"/);
@@ -107,28 +107,14 @@ test("MCP connection UI explains scope, authentication, and secret handling in E
   assert.match(control, /id="mcpServerAuthSelect"[\s\S]*value="none"[\s\S]*value="api-key"/);
 });
 
-test("Irodori V4 presents its fixed generation profile without hiding V3 tuning", () => {
-  const labels = new Map([
-    ["安定性優先の生成設定", "Stability-focused generation"],
-    ["FP16とINT4は、末尾の余分な発話を抑えるため検証済みの設定で生成します。", "FP16 and INT4 use a validated profile to reduce unrelated trailing speech."],
-    ["Linear・16ステップ以上・逐次処理", "Linear · 16+ steps · Sequential"],
-    ["500M-v3の生成品質", "500M-v3 generation quality"],
-    ["500M-v3ではSwayによる高速生成を選べます。音質が合わない場合はステップ数を増やすかLinearへ戻してください。", "500M-v3 can use accelerated Sway generation. Increase the steps or switch to Linear if quality is unstable."],
-    ["再生速度とシード", "Playback speed and seed"],
-  ]);
-  for (const [japanese, english] of labels) assert.equal(translateText(japanese, "en"), english, japanese);
-
+test("Irodori presents three purpose-based v5 models with advanced engine settings", () => {
   const control = fs.readFileSync(path.join(desktopRoot, "control.html"), "utf8");
-  const v4Start = control.indexOf('id="irodoriV4Panel"');
-  const v3Start = control.indexOf('id="irodoriV3Panel"');
-  assert.ok(v4Start >= 0 && v3Start > v4Start, "Irodori generation panels should be ordered V4 then V3");
-  const v4Panel = control.slice(v4Start, v3Start);
-  assert.match(v4Panel, /class="irodori-generation-profile"[\s\S]*Linear・16ステップ以上・逐次処理/);
-  assert.match(v4Panel, /id="irodoriCfgExecutionSelect" type="hidden" value="sequential"/);
-  assert.doesNotMatch(v4Panel, /id="irodoriSamplingModeSelect"|id="irodoriStepsInput"|>CFG実行</);
-  assert.match(control, /id="irodoriV3GenerationSettings"[\s\S]*id="irodoriSamplingModeSelect"[\s\S]*id="irodoriStepsInput"[\s\S]*id="irodoriGenerationHint"/);
-  assert.equal((control.match(/id="irodoriSamplingModeSelect"/g) || []).length, 1);
-  assert.equal((control.match(/id="irodoriStepsInput"/g) || []).length, 1);
+  assert.doesNotMatch(control, /irodoriV[34]Panel|value="(?:v5-mf|irodori-webgpu|piper-plus|kokoro)"/);
+  for (const [id, label] of [["v5-pdd2","速度優先（PDD 2step）"],["v5-pdd4","音質優先（PDD 4step）"],["v5","演技・表現重視（v5 Small）"]]) {
+    assert.ok(control.includes('value="' + id + '">' + label));
+    assert.notEqual(translateText(label, "en"), label);
+  }
+  assert.match(control, /高度な音声設定[\s\S]*speechCppRuntimeSelect[\s\S]*value="auto"/);
 });
 
 test("Live automatic-start controls explain microphone behavior in English", () => {

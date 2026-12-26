@@ -1932,7 +1932,9 @@
     return output;
   }
 
+  let vapFinishAt = null;
   function queueStreamingSpeechAppend(sessionId, samples) {
+    const capturedAt = performance.now();
     streamingSpeechQueue = streamingSpeechQueue.then(async () => {
       if (!dictationArmed || streamingSpeechSessionId !== sessionId) return;
       const result = await request("/api/streaming-speech/append", {
@@ -1940,6 +1942,7 @@
         body: JSON.stringify({ sessionId, pcm16Base64: pcm16Base64(samples) }),
       });
       if (streamingSpeechSessionId !== sessionId) return;
+      vapFinishAt = result?.vap === "finish" ? capturedAt : null;
       streamingSpeechPartial = result?.text || "";
       if (!streamingSpeechPartial) return;
       $("#messageInput").value = streamingSpeechPartial;
@@ -1954,6 +1957,7 @@
     streamingSpeechSpeaking = true;
     streamingSpeechEndpoint?.reset();
     streamingSpeechPartial = "";
+    vapFinishAt = null;
     streamingSpeechStartedAt = performance.now();
     streamingSpeechSilentSince = 0;
     const preRoll = streamingSpeechPreRoll.splice(0);
@@ -2069,7 +2073,10 @@
       // not submit a one-word prefix as a complete command. Keep a small merge
       // window beyond the configured VAD silence only for local streaming.
       const commitSilenceMs = Math.max(1350, Math.min(2050, (Number(appState?.voice?.commitSilenceMs) || 900) + 650));
-      const candidate = Boolean(streamingSpeechSilentSince && now - streamingSpeechSilentSince >= commitSilenceMs
+      // A delayed HTTP response must not shorten a new pause after resumed speech.
+      const early = vapFinishAt !== null && vapFinishAt >= streamingSpeechSilentSince
+        && now - vapFinishAt <= 260 && now - streamingSpeechSilentSince >= 400;
+      const candidate = Boolean(streamingSpeechSilentSince && (early || now - streamingSpeechSilentSince >= commitSilenceMs)
         && now - streamingSpeechStartedAt >= 500);
       const finish = streamingSpeechEndpoint
         ? streamingSpeechEndpoint.update({

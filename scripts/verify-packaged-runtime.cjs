@@ -11,10 +11,12 @@ assertPatchedRuntime();
 assert.equal(process.versions.electron, '43.8.3');
 const archive = path.join(application, 'resources', 'app.asar');
 const wanted = [
+  ...require('./prepare-chibi.cjs').files.map(file => 'desktop/chibi/' + file.relative),
+  'desktop/lib/irodori-cpu-release.json', 'desktop/lib/speech-cpp-client.cjs',
   'desktop/main.cjs', 'desktop/control.html', 'desktop/preload-mascot.cjs', 'desktop/pcm-speech-player.js',
   'desktop/lib/remote-server.cjs', 'desktop/lib/live-input-decisions.cjs',
   'desktop/remote/remote.js', 'desktop/remote/live-capture-worklet.js', 'desktop/remote/service-worker.js',
-  'desktop/tests/chatgpt-sign-in.test.cjs',
+  'desktop/lib/aivis-engine.cjs',
   'desktop/tests/speech-cpp-settings.test.cjs',
   '.agents/skills/build-windows-binaries/scripts/build-windows.cmd',
 ];
@@ -23,6 +25,8 @@ const metadata = JSON.parse(extractFile(archive, 'package.json'));
 assert.equal(metadata.version, JSON.parse(fs.readFileSync(path.join(source, 'package.json'))).version);
 assert.ok(fs.statSync(path.join(application, 'resources/app.asar.unpacked/node_modules/sherpa-onnx-win-x64/sherpa-onnx.node')).size > 0);
 assert.ok(fs.statSync(path.join(application, 'resources/bin/charadock-beatrice-host.exe')).size > 0);
+const { isPrepared } = require('./prepare-irodori-cpu.cjs');
+assert.ok(isPrepared(path.join(application, 'resources/bin/irodori-cpu')), 'Windows Irodori release files must match the pinned fork');
 const plain = Buffer.from('CharaDock valid Brotli transport check');
 assert.deepEqual(zlib.brotliDecompressSync(zlib.brotliCompressSync(plain)), plain);
 fs.mkdirSync(path.dirname(output), { recursive: true });

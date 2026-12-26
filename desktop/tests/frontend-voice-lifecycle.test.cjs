@@ -49,7 +49,7 @@ function vadHarness(transcription) {
     form: { requestSubmit() { events.push("submit"); } },
     appState: { voiceAutoSend: true, voiceAutoSendCountdown: false },
     autoSendCountdownTimer: null, autoSendCountdownCommand: "", autoSendCountdownEndsAt: 0,
-    vadGeneration: 0, vadActive: true, vadStream: {}, vadFrame: 0, vadSpeaking: false,
+    vadEngine: "silero", vadGeneration: 0, vadActive: true, vadStream: {}, vadFrame: 0, vadSpeaking: false,
     vadChunks: [], vadPreRoll: [], vadStreamingPreRoll: [], vadStreamingError: null,
     vadStreamingSessionId: "", vadStreamingQueue: Promise.resolve(), vadProcessing: false,
     vadMergedSegments: false, vadPendingSegment: null, vadPartialText: "",
@@ -122,6 +122,22 @@ test("cancelled streaming VAD finalization never schedules a command", async () 
   assert.equal(timers.size, 0);
 });
 
+test("SAVA finalizes a completed turn without waiting for a second silence gate", async () => {
+  const d = deferred();
+  const { context: c, events } = vadHarness(d);
+  c.vadEngine = "sava";
+  c.vadSpeaking = true;
+  c.vadStreamingSessionId = "sava-turn";
+  c.vadSileroSegmentComplete = true;
+  c.vadSileroSegmentSamples = new Float32Array([1, 2]);
+  c.actions.updateSileroEndpoint(900);
+  await new Promise(setImmediate);
+  assert.equal(c.vadSpeaking, false);
+  assert.ok(events.some(event => /streamingSpeechFinish|transcribeStreamingSpeech/.test(event)));
+  d.resolve({text:"こんにちは"});
+  await new Promise(setImmediate);
+});
+
 test("mascot decodes all ordered audio once after speech resumes across a tentative Silero boundary", async () => {
   const d = deferred();
   const { context: c, events, timers } = vadHarness(d);
@@ -149,7 +165,7 @@ test("mascot decodes all ordered audio once after speech resumes across a tentat
 test("Link submits one final transcript after a connector and a longer pause", async () => {
   const requests = [], composer = { value: "" };
   const processor = { connect() {} };
-  let now = 0, partial = "明日のことなんだけど", submitted = 0;
+  let now = 0, partial = "明日のことなんだけど", submitted = 0, vap;
   const endText = "明日のことなんだけど予定を教えて";
   const c = vm.createContext({
     AudioContext: class {
@@ -169,7 +185,7 @@ test("Link submits one final transcript after a connector and a longer pause", a
     async request(url) {
       const action = url.split("/").at(-1);
       requests.push(action);
-      if (action === "append") return { text: partial };
+      if (action === "append") return { text: partial, vap };
       if (action === "finish") return { text: endText };
       return {};
     },
@@ -202,6 +218,19 @@ test("Link submits one final transcript after a connector and a longer pause", a
   assert.equal(requests.filter(item => item === "finish").length, 1);
   assert.equal(submitted, 1);
   assert.equal(composer.value, endText);
+
+  // A stale prediction during speech cannot shorten the next pause.
+  vap = "finish";
+  await audio(640, .12);
+  vap = null;
+  await audio(640, 0);
+  assert.equal(submitted, 1);
+  // Fresh predictions can finish once the microphone itself is quiet.
+  vap = "finish";
+  await audio(160, 0);
+  assert.equal(submitted, 2);
+  await audio(720, 0);
+  assert.equal(submitted, 2);
 });
 
 test("an active VAD transcription still auto-sends normally", async () => {

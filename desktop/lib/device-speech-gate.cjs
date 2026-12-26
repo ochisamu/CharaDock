@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Transport-independent, 16kHz PCM16 admission gate. No ASR or conversation
 // side effects until Silero confirms speech. Each device owns its detector.
+const { VapDetector } = require("./vap-detector.cjs");
 const { createSpeechEndpoint, suggestsContinuation } = require("../speech-endpoint.js");
 
 class DeviceSpeechGate {
@@ -22,14 +23,17 @@ class DeviceSpeechGate {
   async requestCaptureEnd(session) {
     if (this.current !== session || session.endRequested) return;
     session.endRequested = true;
-    await this.requestEnd();
+    if (session.captureControl) {
+      // On lost ACK or a stale start the hardware silence limit still applies.
+      if (session.endpointNegotiated) await session.captureControl(1).catch(() => {});
+    } else await this.requestEnd();
   }
 
-  async begin({ bypass = false, handsfree = false, localEndpoint = false, adaptiveEndpoint = false,
-    negotiateEndpoint, onBackchannel, allowInterruption } = {}) {
+  async begin({ bypass = false, handsfree = false, tap = false, localEndpoint = false, adaptiveEndpoint = false,
+    negotiateEndpoint, onBackchannel, allowInterruption, turnEngine, captureControl } = {}) {
     this.cancel();
     const endpoint = localEndpoint && adaptiveEndpoint ? createSpeechEndpoint() : null;
-    const session = this.current = { bypass, handsfree, localEndpoint, endpoint, negotiateEndpoint,
+    const session = this.current = { bypass, handsfree, tap, localEndpoint, endpoint, negotiateEndpoint, captureControl,
       allowInterruption, accepted: bypass, buffers: [], buffered: 0, samples: 0, squared: 0, measured: 0 };
     if (handsfree && endpoint && onBackchannel) {
       session.backchannel = { send: onBackchannel, peak: 0, voiced: 0, quiet: 0 };
@@ -45,9 +49,9 @@ class DeviceSpeechGate {
         if (this.current === session && admitted === false) this.cancel();
         return admitted;
       }
-      const vad = await this.createVad();
+      const vad = await this.createVad({ tap });
       if (this.current !== session) { vad.stop(); return; }
-      session.vad = vad;
+      session.vad = endpoint && turnEngine ? new VapDetector(vad, turnEngine) : vad;
     } catch (error) {
       if (this.current === session) this.cancel();
       throw error; // Fail closed if the model cannot initialize.
@@ -63,9 +67,11 @@ class DeviceSpeechGate {
   async forwardLocalSpeech(session, bytes, vad, rms) {
     const partial = await this.onChunk(bytes);
     if (this.current !== session) return true;
-    // The hardware's ordinary 500 ms endpoint is faster for short answers.
-    // Ask it to keep this capture open only when ASR sees a continuation.
-    if (session.endpoint && session.negotiateEndpoint && suggestsContinuation(partial?.text)) {
+    session.partial = partial?.text;
+    // Negotiate before the 500 ms firmware watchdog can truncate a pause.
+    // Without VAP, only a continuation in the transcript needs a longer wait.
+    if (session.endpoint && session.negotiateEndpoint &&
+        (session.vad.turn?.live || suggestsContinuation(partial?.text))) {
       const negotiate = session.negotiateEndpoint;
       session.negotiateEndpoint = null;
       session.endpointNegotiated = await negotiate();
@@ -147,7 +153,7 @@ class DeviceSpeechGate {
         s.squared += squared;
         s.measured += samples.length;
         const rms = Math.sqrt(squared / samples.length);
-        const result = s.vad.accept(samples);
+        const result = s.vad.accept(samples, null, s.partial);
         if (s.accepted) {
           if (await this.forwardLocalSpeech(s, block, result, rms)) return;
           continue;
@@ -176,7 +182,7 @@ class DeviceSpeechGate {
         if (offset + block.length < bytes.length) await this.onChunk(bytes.subarray(offset + block.length));
         return;
       }
-      if (s.localEndpoint && !s.accepted && s.samples >= 24_000) {
+      if (s.localEndpoint && !s.accepted && s.samples >= (s.tap ? 80_000 : 24_000)) {
         await this.requestCaptureEnd(s);
       }
     } catch (error) {

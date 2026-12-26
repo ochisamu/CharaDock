@@ -42,6 +42,15 @@ test("Silero VAD sensitivity raises the speech threshold in noisy environments",
   assert.ok(SILERO_VAD_PROFILES.low.minSilenceDuration > SILERO_VAD_PROFILES.high.minSilenceDuration);
 });
 
+test("PC hands-free uses volume without downloading and picks up an explicitly installed model", () => {
+  const vad = new EmbeddedSherpaVad(".", {fetchImpl: () => assert.fail("PC microphone startup must not download")});
+  vad.isInstalled = () => false;
+  assert.deepEqual(vad.startForPc("high"), {engine: "energy", sensitivity: "high", installed: false});
+  vad.isInstalled = () => true;
+  vad.startInstalled = sensitivity => ({engine: "silero", sensitivity, installed: true});
+  assert.deepEqual(vad.startForPc("normal"), {engine: "silero", sensitivity: "normal", installed: true});
+});
+
 test("Silero VAD returns a copied authoritative segment before popping it", () => {
   const vad = new EmbeddedSherpaVad(".");
   const nativeSamples = Float32Array.of(.1, .2, .3);

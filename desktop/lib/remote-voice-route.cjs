@@ -2,11 +2,9 @@
 
 const REMOTE_TTS_PROVIDERS = new Set([
   "style-bert-vits2",
-  "piper-plus",
   "supertonic-3",
-  "irodori-webgpu",
   "speech-cpp",
-  "kokoro",
+  "chibi-tts",
   "sbv2-jp-extra",
 ]);
 

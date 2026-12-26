@@ -26,7 +26,7 @@ const save=()=>fs.writeFileSync(path.join(output,'ui-verification.json'),JSON.st
  const js=code=>control.webContents.executeJavaScript(code);
  await wait(()=>js("Boolean(window.mascotDesktop && document.querySelector('#speechEnhancementToggle'))"));await sleep(700);
  assert.equal(app.getPath('userData'),profile);
- await js("document.querySelector('[data-page=voice-input]').click();document.querySelector('#speechNoiseDetails').open=true;document.querySelector('#speechEnhancementSettings').scrollIntoView({block:'center'})");
+ await js("document.querySelector('[data-page=voice]').click();document.querySelector('#recognitionDetails').open=true;document.querySelector('#speechNoiseDetails').open=true;document.querySelector('#speechEnhancementSettings').scrollIntoView({block:'center'})");
  control.showInactive();
  const state=await js('window.mascotDesktop.getState()');assert.equal(state.speechEnhancement.installed,true);assert.equal(state.speechEnhancementEnabled,true);
  assert.equal(await js("document.querySelector('#speechEnhancementToggle').disabled"),false);result.checks.push('installed and enabled in local-input settings');save();

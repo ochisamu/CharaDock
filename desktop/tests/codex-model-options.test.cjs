@@ -53,10 +53,12 @@ test("unknown future models are added automatically; hidden and invalid entries 
   assert.equal(chat.value, "future-model");
 });
 
-test("ChatGPT sign-in uses its own catalog without injecting unavailable fallback models", () => {
-  const { ctx, chat } = pickerContext([{ model: "gpt-6.1-terra", displayName: "Terra" }], "chatgpt");
+test("legacy sign-in profiles keep their saved model in the Codex catalog", () => {
+  const { ctx, chat } = pickerContext([{ model: "listed-model" }], "chatgpt");
   ctx.setCodexModelOptions(chat, "saved-model");
-  assert.deepEqual(chat.options.map(option => option.value), ["", "gpt-6.1-terra", "saved-model"]);
+  assert.equal(chat.value, "saved-model");
+  assert.ok(chat.options.some(option => option.value === "listed-model"));
+  assert.ok(chat.options.some(option => option.value === "gpt-6-sol"));
 });
 
 test("refresh preserves current Chat and Work selections and automatically adds newly returned IDs", async () => {
@@ -81,13 +83,13 @@ test("latest refresh wins and late errors cannot replace its catalog or status",
   assert.deepEqual(errors, []);
 });
 
-test("auth switches and logout discard old catalog responses", async () => {
-  for (const change of [ctx => { ctx.state.codexAuthMode = "chatgpt"; }, ctx => { ctx.loginPollEpoch++; }]) {
-    const { ctx, chat, pending } = pickerContext();
-    const refresh = ctx.refreshCodexModels(); change(ctx);
-    pending[0].resolve([{ model: "old-account-model" }]); await refresh;
-    assert.equal(chat.options.length, 0);
-  }
+test("logout discards an in-flight model catalog response", async () => {
+  const { ctx, chat, pending } = pickerContext();
+  const refresh = ctx.refreshCodexModels();
+  ctx.loginPollEpoch++;
+  pending[0].resolve([{ model: "old-account-model" }]);
+  await refresh;
+  assert.equal(chat.options.length, 0);
 });
 
 test("a failed refresh retains the last successful catalog and selections", async () => {

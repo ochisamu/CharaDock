@@ -1,0 +1,10 @@
+{
+  "version": "0.2.1",
+  "revision": 1,
+  "archiveSha256": "d21bf0149f75ace1ccd430b7292c0ade04247e7c16e74917accad987af35d970",
+  "files": {
+    "irodori-cpu.exe": "f3076009b61bd2922748784f9935ce471001354f4ad09de71cac7f768433a2b1",
+    "LICENSE": "36dbd4235ba07efde1f88e70f553403b04a0d964892d21afbcdb28f41bcd3bd8",
+    "NOTICE.txt": "f803bf639f512d1be4572328bac7666061051f0ac1c19cacd215e6470934cfdc"
+  }
+}

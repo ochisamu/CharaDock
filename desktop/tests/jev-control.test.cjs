@@ -27,7 +27,7 @@ test("control preload exposes only the agreed Jev config and test IPC methods", 
 function renderer(api = {}) {
   const nodes = new Map();
   const $ = (id) => {
-    if (!nodes.has(id)) nodes.set(id, { checked: false, disabled: false, value: "", textContent: "" });
+    if (!nodes.has(id)) nodes.set(id, { dataset: {}, checked: false, disabled: false, value: "", textContent: "" });
     return nodes.get(id);
   };
   const context = vm.createContext({
@@ -46,6 +46,8 @@ function renderer(api = {}) {
 test("Jev UI gates features and tests behind opt-in and saves flags without draft secrets", async () => {
   let payload;
   const { context, $ } = renderer({ setJevConfig: async (value) => { payload = value; return { jevEnabled: value.enabled, jevMediaEnabled: value.mediaEnabled, jevExpressionEnabled: value.expressionEnabled }; } });
+  assert.equal($("#decisionFeaturesCard").hidden, true);
+  assert.equal($("#decisionConnection").open, false);
   assert.equal($("#jevMediaEnabledToggle").checked, true);
   assert.equal($("#jevMediaEnabledToggle").disabled, true);
   assert.equal($("#jevExpressionEnabledToggle").disabled, true);
@@ -54,6 +56,8 @@ test("Jev UI gates features and tests behind opt-in and saves flags without draf
   $("#jevEnabledToggle").checked = true;
   await context.saveJevConfig();
   assert.deepEqual(JSON.parse(JSON.stringify(payload)), { provider: "jev", enabled: true, mediaEnabled: true, expressionEnabled: true, fillerEnabled: true, nikePerformanceEnabled: false, kohakuPerformanceEnabled: false, addressMode: "off" });
+  assert.equal($("#decisionFeaturesCard").hidden, false);
+  assert.equal($("#decisionConnection").open, true);
   assert.equal($("#thinkingFillerEnabledToggle").disabled, false);
   assert.equal($("#jevMediaEnabledToggle").disabled, false);
   assert.equal($("#testJevConnectionButton").disabled, true);

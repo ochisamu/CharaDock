@@ -13,7 +13,7 @@ function fakeWorker({ready = true,onRequest = () => {}} = {}) {
   child.messages = []; child.send = m => child.stdout.write(JSON.stringify(m)+"\n");
   child.stdin = new EventEmitter(); child.stdin.write = value => { const m = JSON.parse(value); child.messages.push(m); onRequest(m,child); };
   child.kill = () => {child.killed = true;};
-  if (ready) setImmediate(() => child.send({type:"ready",protocol:3,version:"0.8.3",model:{sample_rate:48000}}));
+  if (ready) setImmediate(() => child.send({type:"ready",protocol:4,version:"0.15.0",model:{sample_rate:48000}}));
   return child;
 }
 function response(m,c) { if (m.type === "synthesize") { c.send({type:"chunk",id:m.id,seq:0,pcm}); c.send({type:"chunk",id:m.id,seq:1,pcm}); c.send({type:"end",id:m.id,samples:960,stop:"complete"}); } }
@@ -69,7 +69,7 @@ test("malformed protocol and wrong chunk sequences fail instead of hanging",asyn
     const child=fakeWorker({ready:false});const client=new SpeechCppClient({spawnImpl:()=>child});
     const pending=client.start({...options,ownerId:1,chunks:[{text:"確認。"}]});
     if(mode==="ready")child.send({type:"ready",protocol:2,version:"0.8.3",model:{sample_rate:48000}});
-    else{child.send({type:"ready",protocol:3,version:"0.8.3",model:{sample_rate:48000}});await new Promise(r=>setImmediate(r));if(mode==="exit")child.emit("exit",1);else child.send({type:"chunk",id:child.messages[0].id,seq:4,pcm});}
+    else{child.send({type:"ready",protocol:4,version:"0.15.0",model:{sample_rate:48000}});await new Promise(r=>setImmediate(r));if(mode==="exit")child.emit("exit",1);else child.send({type:"chunk",id:child.messages[0].id,seq:4,pcm});}
     await assert.rejects(pending);assert.equal(child.killed,true);client.stop();
   }
 });
@@ -259,24 +259,132 @@ test("terminal bursts are withheld until validated EOF, removed for PC/Link/WAV,
   }
 });
 
-test("selected MF and Small step counts reach real synthesis without changing captions",async()=>{
-  for(const [variant,steps,expected] of [["mf",4,4],["mf",12,12],["small",undefined,16],["small",32,32],["mf",1000,64],["small",0,1]]) {
-    const child=fakeWorker({onRequest:response}),client=new SpeechCppClient({spawnImpl:()=>child});
-    try {
-      const first=await client.start({...options,variant,steps,ownerId:9,chunks:[{text:"音声テストです。"},{text:"これからよろしくね。"}]});
-      await drain(client,first,9);
-      const requests=child.messages.filter(m=>m.type==="synthesize");
-      assert.deepEqual(requests.map(m=>m.steps),[expected,expected]);
-      assert.deepEqual(requests.map(m=>m.text),["音声テストです。","これからよろしくね。"]);
-    } finally {client.stop();}
-  }
-});
-
-test("speech.cpp 0.11.0 protocol 4 keeps native synthesis compatible", async () => {
+test("v5 refuses a retired speech.cpp worker even with the same protocol", async () => {
   const child = fakeWorker({ ready: false, onRequest: response }); const client = new SpeechCppClient({ spawnImpl: () => child });
   try {
     const pending = client.start({ ...options, ownerId: 77, chunks: [{ text: '最新版です。' }] });
     child.send({ type: 'ready', protocol: 4, version: '0.11.0', model: { sample_rate: 48000 } });
-    const first = await pending; assert.equal(first.sampleRate, 48000); assert.ok(first.pcmChunk);
+    await assert.rejects(pending, /バージョン/);
+    assert.equal(child.messages.length, 0);
   } finally { client.stop(); }
+});
+
+test("v5 worker receives voice and acting separately and streams plain subtitles without a v4 timing probe", async () => {
+  const { nativeSpeechChunk } = require("../lib/speech-cpp-delivery.cjs");
+  const text = "会えて嬉しい。";
+  for (const mode of ["design", "reference"]) {
+    const child = fakeWorker({ ready: false, onRequest: response });
+    const client = new SpeechCppClient({ spawnImpl: () => child });
+    try {
+      const chunk = nativeSpeechChunk(text, { irodoriMode: mode, irodoriCaption: "低い声。" }, __filename,
+        { dynamic: true, emotion: "happy", caption: "親しみやすく。", instruction: "嬉しそうに。" }, 1);
+      const starting = client.start({ ...options, mode, variant: "v5", guardReferenceDuration: true,
+        wholeSentence: true, ownerId: 5, chunks: [chunk] });
+      child.send({ type: "ready", protocol: 4, version: "0.15.0", model: { sample_rate: 48000 } });
+      const result = await starting;
+      assert.deepEqual(result.audioTexts, [text]);
+      const requests = child.messages.filter(m => m.type === "synthesize");
+      assert.equal(requests.length, 1);
+      const [m] = requests;
+      assert.match(m.text, /<fast>/);
+      assert.equal(m.cfg_scale_tag, 7);
+      assert.equal(m.cfg_scale_instructions, 6);
+      assert.equal(m.steps, 40);
+      assert.equal(m.voice, mode === "design" ? "none" : "character");
+      assert.equal(m.voice_caption, mode === "design" ? "低い声。" : undefined);
+      assert.equal(m.instructions, mode === "design" ? "嬉しそうに。" : "親しみやすく。");
+    } finally { client.stop(); }
+  }
+});
+
+for (const steps of [2, 4]) {
+  test(`PDD ${steps} streams tags and captions without timing probes, steps or guidance`, async () => {
+    const { nativeSpeechChunk } = require("../lib/speech-cpp-delivery.cjs");
+    for (const mode of ["reference", "design"]) {
+      const text = "会えて嬉しい。";
+      const chunk = nativeSpeechChunk(text, { irodoriMode: mode, irodoriCaption: "明るい声。" }, __filename,
+        { dynamic: true, emotion: "happy", caption: "嬉しそうに。", instruction: "元気に。" }, 1);
+      const child = fakeWorker({ ready: false, onRequest: response });
+      const client = new SpeechCppClient({ spawnImpl: (_, args) => {
+        assert.ok(!args.includes("--threads"));
+        return child;
+      } });
+      try {
+        const start = codecDecoder => client.start({ ...options, mode, variant: `v5-pdd${steps}`, steps: 38,
+          codecDecoder, guardReferenceDuration: true, ownerId: 7, chunks: [chunk] });
+        const first = start("w384-48k");
+        child.send({ type: "ready", protocol: 4, version: "0.19.0", model: { sample_rate: 48000, finetune: `PDD-${steps}step` } });
+        const result = await first;
+        assert.equal(result.audioText, text);
+        assert.ok(result.pcmChunk);
+        client.cancel(result.streamId, 7);
+        await start("original");
+        const requests = child.messages.filter(m => m.type === "synthesize");
+        assert.deepEqual(requests.map(m => m.codec_decoder), ["w384-48k", "original"]);
+        for (const message of requests) {
+          assert.match(message.text, /<fast>/);
+          assert.equal(message.instructions, mode === "design" ? "元気に。" : "嬉しそうに。");
+          assert.equal(message.voice, mode === "design" ? "none" : "character");
+          assert.equal(message.voice_caption, mode === "design" ? "明るい声。" : undefined);
+          assert.ok(!Object.keys(message).some(key => key === "steps" || key.startsWith("cfg_")));
+        }
+      } finally { client.stop(); }
+    }
+  });
+}
+
+test("PDD rejects a mismatched checkpoint and older worker before requesting synthesis", async () => {
+  for (const [version, finetune] of [["0.16.0", "PDD-2step"], ["0.19.0", "PDD-4step"]]) {
+    const child = fakeWorker({ ready: false });
+    const client = new SpeechCppClient({ spawnImpl: () => child });
+    const start = client.start({ ...options, variant: "v5-pdd2", ownerId: 7, chunks: [{text: "テスト"}] });
+    child.send({ type: "ready", protocol: 4, version, model: { sample_rate: 48000, finetune } });
+    await assert.rejects(start, /バージョン/);
+    assert.equal(child.messages.length, 0);
+    client.stop();
+  }
+});
+
+test("native model removal waits for the worker to release its loaded DLLs", async () => {
+  const child = fakeWorker({ onRequest: response });
+  const client = new SpeechCppClient({ spawnImpl: () => child });
+  await client.ensureWorker(options);
+  let released = false;
+  const done = client.stopAndWait().then(() => { released = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(child.killed, true);
+  assert.equal(released, false);
+  child.emit("exit", 0);
+  await done;
+  assert.equal(released, true);
+  await client.stopAndWait();
+});
+
+test("irodori-cpu requires a matching v5 worker and terminates when switching back", async t => {
+  const cpu = { ...options, variant: "v5-pdd2", runtime: "irodori-cpu", executablePath: "irodori-cpu.exe" };
+  const ready = { type: "ready", protocol: 4, runtime: "irodori-cpu", version: require("../lib/irodori-cpu-release.json").version,
+    variant: "irodori-tts-v5-pdd2", model: { precision: "int8", sample_rate: 48000 } };
+  let child, args;
+  const client = new SpeechCppClient({ spawnImpl: (exe, argv) => {
+    args = argv;
+    return child = fakeWorker({ ready: false, onRequest: response });
+  } });
+  t.after(() => client.stop());
+  for (const mismatch of [{ runtime: "speech-cpp" }, { version: "0.1.9" }, { variant: "irodori-tts-v5-pdd4" }]) {
+    const pending = client.ensureWorker(cpu);
+    child.send({ ...ready, ...mismatch });
+    await assert.rejects(pending, /対応していません/);
+    assert.ok(child.killed);
+  }
+  const pending = client.ensureWorker(cpu);
+  assert.ok(args.includes("--threads"));
+  assert.ok(args.includes("character=reference.wav"));
+  child.send(ready);
+  await pending;
+  const old = child;
+  const speech = client.ensureWorker({ ...options, variant: cpu.variant });
+  assert.ok(old.killed);
+  assert.ok(!args.includes("--threads"));
+  child.send({ type: "ready", protocol: 4, version: "0.19.0", model: { sample_rate: 48000, finetune: "PDD-2step" } });
+  await speech;
 });

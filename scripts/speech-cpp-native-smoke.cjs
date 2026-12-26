@@ -2,8 +2,9 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {SpeechCppClient}=require("../desktop/lib/speech-cpp-client.cjs");
 const [profile,output]=process.argv.slice(2);fs.mkdirSync(output,{recursive:true});
-const base=path.join(profile,"tts-models","speech-cpp-irodori-mf-v0.8.3");
-const options={executablePath:path.join(base,"runtime/speech.exe"),modelPath:path.join(base,"models/Irodori-TTS-866M-MF-v4.1-F16.gguf"),referenceAudioPath:path.join(profile,"irodori-voices/builtin-kohaku.wav"),mode:"reference",seed:42,playbackRate:1.1};
+const {EmbeddedTtsModels}=require("../desktop/lib/tts-model-download.cjs");
+const library=new EmbeddedTtsModels(path.join(profile,"tts-models"));
+const options={...library.installedPaths("speech-cpp-v5-pdd2"),variant:"v5-pdd2",referenceAudioPath:path.join(profile,"irodori-voices/builtin-kohaku.wav"),mode:"reference",seed:42,playbackRate:1.1};
 const client=new SpeechCppClient();
 (async()=>{
  const readyStart=performance.now();const ready=await client.ensureWorker(options);const startupMs=Math.round(performance.now()-readyStart);console.log("READY",startupMs,ready.model);

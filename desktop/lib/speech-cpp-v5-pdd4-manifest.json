@@ -1,0 +1,50 @@
+{
+  "id": "speech-cpp-v5-pdd4",
+  "engine": "speech-cpp",
+  "label": "Irodori v5 Small PDD 4step · speech.cpp",
+  "description": "参照音声・Voice Design・演技タグに対応。4ステップ固定。",
+  "directoryName": "speech-cpp-irodori-v5-pdd4-v0.19.0",
+  "platforms": [
+    "win32"
+  ],
+  "sourceUrl": "https://github.com/nyosegawa/speech.cpp",
+  "licenseUrl": "https://github.com/nyosegawa/speech.cpp/blob/v0.19.0/LICENSE",
+  "runtime": {
+    "requiredDlls": ["speech.dll", "ggml.dll", "ggml-base.dll", "ggml-vulkan.dll", "ggml-cpu-x64.dll"],
+    "archiveName": "speech-0.19.0-windows-x64-vulkan.zip",
+    "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.19.0/speech-0.19.0-windows-x64-vulkan.zip",
+    "bytes": 21048629,
+    "sha256": "b9f5b6f25525c8cf1573e786a306d90568cae4e5e4518726a5474e55705f358b"
+  },
+  "files": [
+    {
+      "name": "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf",
+      "relativePath": "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/555e378bc9b97d75ea17888bfc2c03dcd256d479/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf",
+      "bytes": 1759757216,
+      "sha256": "33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d"
+    },
+    {
+      "name": "LICENSE-APACHE-2.0",
+      "relativePath": "LICENSE-APACHE-2.0",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/555e378bc9b97d75ea17888bfc2c03dcd256d479/LICENSE-APACHE-2.0",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "name": "LICENSE-MIT",
+      "relativePath": "LICENSE-MIT",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/555e378bc9b97d75ea17888bfc2c03dcd256d479/LICENSE-MIT",
+      "bytes": 1064,
+      "sha256": "dfd47cc99fd79cced8e0cab04ed81f70b3d4f2f475a75746b341671bd3991c00"
+    },
+    {
+      "name": "README.md",
+      "relativePath": "README.md",
+      "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/555e378bc9b97d75ea17888bfc2c03dcd256d479/README.md",
+      "bytes": 12483,
+      "sha256": "ab2e2f355504344f2c480b1d48c13ab94d7f9e2959ed939f7572a4d7152bfa27"
+    }
+  ],
+  "downloadBytes": 1780830750
+}

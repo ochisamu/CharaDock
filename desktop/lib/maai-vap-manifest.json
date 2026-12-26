@@ -1,0 +1,55 @@
+{
+  "id": "maai-vap",
+  "engine": "speech-cpp",
+  "label": "MaAI VAP v3 Medium MC",
+  "description": "Japanese turn taking (Kyoto)",
+  "directoryName": "maai-vap-v3-medium-mc-0.20.1",
+  "platforms": [
+    "win32"
+  ],
+  "sourceUrl": "https://huggingface.co/sakasegawa/vap_jp_kyoto-GGUF",
+  "licenseUrl": "https://huggingface.co/sakasegawa/vap_jp_kyoto-GGUF#license",
+  "downloadBytes": 257175019,
+  "runtime": {
+    "requiredDlls": [
+      "speech.dll",
+      "ggml.dll",
+      "ggml-base.dll",
+      "ggml-cpu-x64.dll"
+    ],
+    "archiveName": "speech-0.20.1-windows-x64-vulkan.zip",
+    "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.1/speech-0.20.1-windows-x64-vulkan.zip",
+    "bytes": 21354414,
+    "sha256": "a90f76ba7594bdb220557a745602df0082bc1742bcba5fee61fd108233b4ffc9"
+  },
+  "files": [
+    {
+      "name": "MaAI-VAP-59M-medium-mc-jp-kyoto-v3-F32.gguf",
+      "relativePath": "MaAI-VAP-59M-medium-mc-jp-kyoto-v3-F32.gguf",
+      "bytes": 235793440,
+      "sha256": "52869bb223503aed7a9f92c8eddc3b4b28e0b81a0506350c5d242e5b325d31da",
+      "url": "https://huggingface.co/sakasegawa/vap_jp_kyoto-GGUF/resolve/41fb7b468da7f0ed620099790bd1a5b60b08e4bb/MaAI-VAP-59M-medium-mc-jp-kyoto-v3-F32.gguf"
+    },
+    {
+      "name": "LICENSE-MaAI",
+      "relativePath": "LICENSE-MaAI",
+      "bytes": 1078,
+      "sha256": "3ac3714c71622b7fe34c8dcbb5c8cc3ea70295a1937fc8ce50c5231dbf131141",
+      "url": "https://huggingface.co/sakasegawa/vap_jp_kyoto-GGUF/resolve/41fb7b468da7f0ed620099790bd1a5b60b08e4bb/LICENSE-MaAI"
+    },
+    {
+      "name": "LICENSE-Mimi",
+      "relativePath": "LICENSE-Mimi",
+      "bytes": 18657,
+      "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+      "url": "https://huggingface.co/sakasegawa/vap_jp_kyoto-GGUF/resolve/41fb7b468da7f0ed620099790bd1a5b60b08e4bb/LICENSE-Mimi"
+    },
+    {
+      "name": "README.md",
+      "relativePath": "README.md",
+      "bytes": 7430,
+      "sha256": "8b704807cff43ead2433317436d2f5cb5bf8acae8d4b29af6f322acd536772c7",
+      "url": "https://huggingface.co/sakasegawa/vap_jp_kyoto-GGUF/resolve/41fb7b468da7f0ed620099790bd1a5b60b08e4bb/README.md"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+const { randomBytes } = require("node:crypto");
 const { PLAYBACK_CHUNK_BYTES, Rlcd42SerialGateway } = require("./rlcd42-serial.cjs");
 const { FRAME_TYPES, crc32, normalizeStackchanFaceHoldMs } = require("./device-protocol-v2.cjs");
 const { STACKCHAN_GESTURES } = require("./stackchan-gestures.cjs");
@@ -92,6 +93,29 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
       beginToSpeakerMs: playback.firstSoundAt - playback.startedAt,
       ...(playback.transferMs !== undefined ? { transferMs: playback.transferMs } : {}),
     });
+  }
+
+  async infraredCommand(command, value) {
+    if (command === "diagnose") return (await this.requestFrame(0x74, Buffer.alloc(0), 0x74, 3500)).payload;
+    const bootId = this.capabilities?.capabilities?.infrared?.bootId;
+    if (command === "send") {
+      if (!bootId) return this.writeWithAck(0x73, value, { timeoutMs: 3000 });
+      // The board retains successful request IDs for this boot. A lost ACK can
+      // be recovered without toggling a light twice, even across a reset.
+      return this.enqueue(async () => {
+        const header = Buffer.alloc(12);
+        header.writeUInt32LE(bootId);
+        randomBytes(8).copy(header, 4);
+        return this.writeWithAck(0x75, Buffer.concat([header, value]), { retryTimeouts: [1800, 2500, 3000] });
+      });
+    }
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16LE(value);
+    if (command === "poll") return (await this.requestFrame(0x71, payload, 0x71, 1200)).payload;
+    if (command === "learn" || command === "cancel")
+      return this.writeWithAck(command === "learn" ? 0x70 : 0x72, payload,
+        bootId && command === "learn" ? { retryTimeouts: [1500, 2200] } : { timeoutMs: 1500 });
+    throw new Error("Unknown infrared command");
   }
 
   async setMotionEnabled(enabled) {
@@ -249,6 +273,7 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
       await this.writeWithAck(0x60, Buffer.from(JSON.stringify({
         caption: String(snapshot.caption || snapshot.activity || "").slice(0, 180),
         name: String(snapshot.characterName || "CharaDock").slice(0, 32),
+        characterId: snapshot.characterId || "",
       }), "utf8"));
       return { nativeFace: true };
     });
@@ -276,8 +301,12 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
       ? (largerBuffer ? 760 : 500) : (largerBuffer ? 600 : 480);
     const prebufferMs = modernPlayback ? (streaming ? streamingPrebufferMs : 500) : 200;
     begin.writeUInt16LE(prebufferMs, 8);
-    const imaAdpcm = this.transport === "wifi" && audio?.imaAdpcm === true &&
-      (!completeBuffer || audio.preferPcm16ForBufferedSpeech !== true);
+    // USB serial can take several seconds to preload a phrase as PCM.
+    // Only use independent ADPCM packets on firmware opting into this mode.
+    const usbAdpcm = this.transport === "usb" && completeBuffer && audio?.usbBufferedAdpcm === true &&
+      audio.stagedPlaybackSamples > 0 && audio.maxAdpcmPcmBytes >= PLAYBACK_CHUNK_BYTES;
+    const imaAdpcm = audio?.imaAdpcm === true && (usbAdpcm || (this.transport === "wifi" &&
+      (!completeBuffer || audio.preferPcm16ForBufferedSpeech !== true)));
     begin[10] = imaAdpcm ? 7 : 3;
     if (voiceInterruption && audio?.voiceInterruption === true) begin[10] |= 8;
     if (completeBuffer) begin.writeUInt32LE(totalSamples, 11);
@@ -393,9 +422,12 @@ class StackchanSerialGateway extends Rlcd42SerialGateway {
     if (ordered || (!wifi && retry)) {
       // Keep one ordered packet outstanding. Retrying its sequence is safe
       // on staging-capable devices and cannot reorder the buffered PCM.
-      for (let offset = 0; offset < bytes.length; offset += PLAYBACK_CHUNK_BYTES) {
+      const maxPcm = this.capabilities?.capabilities?.audio?.maxAdpcmPcmBytes;
+      const chunkBytes = !wifi && state && Number.isInteger(maxPcm) && maxPcm % 2 === 0 && maxPcm >= PLAYBACK_CHUNK_BYTES
+        ? Math.min(maxPcm, COMPLETE_PLAYBACK_MAX_ADPCM_PCM_BYTES) : PLAYBACK_CHUNK_BYTES;
+      for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
         if (generation !== this.playbackGeneration) return { interrupted: true };
-        const pcm = bytes.subarray(offset, offset + PLAYBACK_CHUNK_BYTES);
+        const pcm = bytes.subarray(offset, offset + chunkBytes);
         await this.writeWithAck(type, state ? encodeImaAdpcm(pcm, state) : pcm, retry);
       }
       return { interrupted: generation !== this.playbackGeneration };

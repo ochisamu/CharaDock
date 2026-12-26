@@ -1,7 +1,7 @@
 {
   "name": "charadock",
-  "version": "0.9.4",
-  "storePackageVersion": "0.9.4.0",
+  "version": "0.10.0",
+  "storePackageVersion": "0.10.0.0",
   "description": "CharaDock is a transparent Windows desktop companion powered by PuruPuru PNGTuber and Codex app-server with Sign in with ChatGPT.",
   "main": "desktop/main.cjs",
   "author": "ochisamu",
@@ -14,6 +14,12 @@
     "runtime:security": "node scripts/check-runtime-security.cjs",
     "runtime:build": "npm run runtime:security && tsc -p tsconfig.runtime.json && node scripts/build-pcm-preload.cjs",
     "runtime:typecheck": "tsc -p tsconfig.runtime.json --noEmit",
+    "chibi:check": "node scripts/prepare-chibi.cjs --check",
+    "prepare:chibi": "node scripts/prepare-chibi.cjs",
+    "pretest:desktop": "npm run prepare:chibi",
+    "prepare:irodori-cpu": "node scripts/prepare-irodori-cpu.cjs --win",
+    "predesktop": "npm run prepare:chibi && node scripts/prepare-irodori-cpu.cjs",
+    "predesktop:debug": "npm run prepare:chibi && node scripts/prepare-irodori-cpu.cjs",
     "desktop": "npm run runtime:build && electron .",
     "desktop:debug": "npm run runtime:build && electron . --debug",
     "desktop:win:dev": "bash scripts/windows-dev.sh",
@@ -51,6 +57,7 @@
     "copyright": "Copyright © 2026 ochisamu",
     "asar": true,
     "npmRebuild": false,
+    "beforePack": "./scripts/prepare-desktop-assets.cjs",
     "files": [
       "app.js",
       "motion-runtime.js",
@@ -78,13 +85,13 @@
       "THIRD_PARTY_NOTICES.md"
     ],
     "asarUnpack": [
+      "desktop/lib/inworld-input.py",
       "node_modules/@agent-browser/**/bin/*",
       "node_modules/agent-desktop/bin/*",
       "node_modules/sherpa-onnx-*/**/*",
       "node_modules/onnxruntime-web/dist/**/*",
       "node_modules/onnxruntime-node/**/*",
-      "node_modules/@serialport/bindings-cpp/prebuilds/**/*",
-      "node_modules/piper-plus/dist/**/*.wasm"
+      "node_modules/@serialport/bindings-cpp/prebuilds/**/*"
     ],
     "win": {
       "icon": "app-icon.ico",
@@ -115,8 +122,8 @@
         "THIRD_PARTY_NOTICES.md",
         "!node_modules/agent-desktop/bin/*{darwin,linux}*",
         "!node_modules/sherpa-onnx-{linux,darwin}-*/**/*",
-        "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**/*",
+        "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
         "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*"
       ],
@@ -124,6 +131,15 @@
         {
           "from": "native/bin/charadock-beatrice-host.exe",
           "to": "bin/charadock-beatrice-host.exe"
+        },
+        {
+          "from": "native/irodori-cpu",
+          "to": "bin/irodori-cpu",
+          "filter": [
+            "irodori-cpu.exe",
+            "LICENSE",
+            "NOTICE.txt"
+          ]
         }
       ],
       "target": [
@@ -163,10 +179,10 @@
         "MODIFICATIONS.md",
         "DISTRIBUTION_ASSET_LICENSE.md",
         "THIRD_PARTY_NOTICES.md",
+        "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
         "!node_modules/agent-desktop/bin/*{win32,linux}*",
         "!node_modules/sherpa-onnx-{linux,win}-*/**/*",
-        "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-node/bin/napi-v6/win32/**/*",
         "!node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/**/*"
       ],
@@ -206,15 +222,13 @@
   },
   "dependencies": {
     "@hdae/sbv2-web": "npm:@jsr/hdae__sbv2-web@0.4.1",
-    "@huggingface/tokenizers": "0.1.3",
     "@pixiv/three-vrm": "3.5.5",
     "agent-desktop": "1.3.1",
     "budoux": "0.7.0",
+    "chibi-runtime": "0.4.0",
     "cmu-pronouncing-dictionary": "3.0.0",
     "jose": "6.2.12",
     "js-yaml": "4.3.1",
-    "onnxruntime-web": "1.27.0",
-    "piper-plus": "0.8.0",
     "pngjs": "^7.0.0",
     "qrcode": "1.5.4",
     "serialport": "^13.0.0",
