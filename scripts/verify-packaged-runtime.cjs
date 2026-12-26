@@ -24,6 +24,7 @@ for (const file of wanted) assert.deepEqual(extractFile(archive, path.normalize(
 const metadata = JSON.parse(extractFile(archive, 'package.json'));
 assert.equal(metadata.version, JSON.parse(fs.readFileSync(path.join(source, 'package.json'))).version);
 assert.ok(fs.statSync(path.join(application, 'resources/app.asar.unpacked/node_modules/sherpa-onnx-win-x64/sherpa-onnx.node')).size > 0);
+assert.ok(fs.statSync(path.join(application, 'resources/app.asar.unpacked/node_modules/@agent-browser/cli-win32-x64-msvc/bin/agent-browser.exe')).size > 0);
 assert.ok(fs.statSync(path.join(application, 'resources/bin/charadock-beatrice-host.exe')).size > 0);
 const { isPrepared } = require('./prepare-irodori-cpu.cjs');
 assert.ok(isPrepared(path.join(application, 'resources/bin/irodori-cpu')), 'Windows Irodori release files must match the pinned fork');

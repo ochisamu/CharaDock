@@ -7791,13 +7791,18 @@ async function runSmokeTest() {
   fs.writeFileSync(path.join(smokeOutputDir, "mascot-screen-permission.png"), (await mascotWindow.capturePage()).toPNG());
   const screenPermissionDeclined = await mascotWindow.webContents.executeJavaScript(`(async () => {
     document.querySelector('[data-permission-action="deny"]').click();
-    for (let attempt = 0; attempt < 80 && !document.querySelector('#desktopMascotPermissionActions').hidden; attempt += 1) {
+    const actions = document.querySelector('#desktopMascotPermissionActions');
+    const text = document.querySelector('#desktopMascotBubbleText');
+    // Chibi can switch to the first spoken sentence before the next UI tick.
+    // The refusal appears in the second sentence, after "わかった。".
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (actions.hidden && text.textContent.includes('共有しない')) return true;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    return document.querySelector('#desktopMascotPermissionActions').hidden &&
-      document.querySelector('#desktopMascotBubbleText').textContent.includes('共有しない');
+    return false;
   })()`);
-  if (!screenPermissionDeclined) throw new Error("conversational screen-share decline did not clear permission");
+  if (currentScreenShareRequest()) throw new Error("screen-share request still pending after decline");
+  if (!screenPermissionDeclined) throw new Error("screen-share decline confirmation was not displayed");
   let mascotHiddenDuringCapture = false;
   const captureHideObserver = () => { mascotHiddenDuringCapture = true; };
   mascotWindow.on("hide", captureHideObserver);
