@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: charadock-artifact:; connect-src 'self'; media-src 'self' blob: data: charadock-artifact:; frame-src charadock-artifact: http://127.0.0.1:*; object-src 'none'; base-uri 'none'" />
   <title>CharaDock</title>
+  <link rel="stylesheet" href="./remote/follow.css">
   <link rel="stylesheet" href="../vendor/highlightjs/11.11.1/styles/github-dark-dimmed.min.css" />
   <link rel="stylesheet" href="./control.css" />
   <link rel="stylesheet" href="./livliv-controls.css" />
@@ -52,6 +53,7 @@
         <header class="page-header">
           <div><p class="eyebrow">Chat</p><h1>キャラクターと話す</h1></div>
           <div class="button-row">
+            <button id="followOpen" type="button" class="button button-quiet">頼んだこと</button>
             <button id="resetChatButton" class="button button-quiet" type="button">新しい会話</button>
           </div>
         </header>
@@ -1640,6 +1642,7 @@
   <script src="../vendor/dompurify/3.4.13/purify.min.js"></script>
   <script src="./livliv-controls.js"></script>
   <script src="./livliv-controls-ui.js"></script>
+  <script src="./remote/follow.js"></script>
   <script src="./control.js"></script>
 </body>
 </html>

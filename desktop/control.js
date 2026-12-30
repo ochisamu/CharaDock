@@ -8393,7 +8393,17 @@
   async function init() {
     if (!api) throw new Error("Electron bridge is unavailable");
     state = await api.getState();
-    api.onNavigateSettings?.(({ page } = {}) => showPage(page));
+    const follow=window.mountFollowUps({
+      button:$("#followOpen"),call:body=>api.follow(body),english:()=>document.documentElement.lang==="en",
+      compose:value=>{
+        showPage("chat");
+        const input=$("#chatInput");
+        input.value+=value;input.dispatchEvent(new Event("input"));input.focus();
+      }
+    });
+    api.onFollow(follow.refresh);
+    follow.refresh();
+    api.onNavigateSettings?.(({ page, openFollow } = {}) => {showPage(page);if(openFollow)follow.open()});
     api.onSherpaModelProgress((model) => {
       state.sherpaModel = model;
       syncSherpaModelUi(model);

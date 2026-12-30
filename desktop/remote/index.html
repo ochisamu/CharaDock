@@ -8,6 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="CharaDock" />
   <title>CharaDock Link</title>
+  <link rel="stylesheet" href="/follow.css">
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/app-icon.png" />
   <link rel="stylesheet" href="/remote.css" />
@@ -109,6 +110,7 @@
   <dialog id="historySheet" class="bottom-sheet history-sheet">
     <header class="sheet-header"><div><p class="eyebrow">CONTINUITY</p><h2>会話とWork</h2></div><button id="closeHistoryButton" type="button" aria-label="閉じる">×</button></header>
     <div class="history-scroll">
+      <button type="button" id="followOpen" class="follow-entry">頼んだこと</button>
       <section class="current-response-card"><small>現在のセリフ</small><p id="historyCurrentText"></p></section>
       <div id="historyList" class="history-list"></div>
       <button id="disconnectButton" class="danger-link" type="button">このスマートフォンの接続を解除</button>
@@ -151,6 +153,8 @@
         <button id="installAppButton" class="install-app-button" type="button" hidden>ホーム画面に追加</button>
         <p id="installAppHint" class="settings-hint"></p>
         <label class="settings-toggle"><span><strong>完了・確認待ちを通知</strong><small id="notificationHint">対応端末ではLinkを閉じた後も通知します</small></span><input id="notificationToggle" type="checkbox" /></label>
+        <button type="button" class="install-app-button" id="testPush">この端末にテスト通知を送る</button>
+        <output class="settings-hint" id="pushStatus" role="status"></output>
         <label class="settings-toggle"><span><strong>Work・Live中は画面を点灯</strong><small>HTTPS接続かつ画面表示中にスリープを防ぎます</small></span><input id="wakeLockToggle" type="checkbox" /></label>
       </section>
       <p id="voiceRouteHint" class="settings-hint"></p>
@@ -181,6 +185,7 @@
   <script src="/desktop/keshin-avatar-runtime.js"></script>
   <script src="/livliv-avatar-runtime.js"></script>
   <script src="/livliv-controls-ui.js"></script>
+  <script src="/follow.js"></script>
   <script src="/remote.js"></script>
 </body>
 </html>

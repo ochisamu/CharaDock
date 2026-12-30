@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("mascotDesktop", {
   getState: () => ipcRenderer.invoke("app:getState"),
+  follow: body=>ipcRenderer.invoke("follow:action",body),
+  onFollow: callback=>ipcRenderer.on("follow:changed",()=>callback()),
   listCodexCompanionThreads: () => ipcRenderer.invoke("companion:list"),
   chooseCodexCompanionRoot: () => ipcRenderer.invoke("companion:chooseRoot"),
   startCodexCompanion: (key) => ipcRenderer.invoke("companion:start", key),

@@ -250,6 +250,7 @@ function normalizeWorkHistory(value) {
     const status = wasActive ? "interrupted" : ["completed", "interrupted", "failed"].includes(entry.status) ? entry.status : "failed";
     return [{
       id,
+      ...(typeof entry.followOwnerId==="string"?{followOwnerId:entry.followOwnerId.slice(0,64)}:{}),
       startedAt: String(entry.startedAt || "").slice(0, 40),
       finishedAt: String(entry.finishedAt || (wasActive ? new Date().toISOString() : "")).slice(0, 40),
       status,

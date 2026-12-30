@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="ja"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>CharaDock｜外で頼んで、家で続きを。</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#1d3430;--muted:#506860;--pine:#145842;--paper:#f6f7f2;--wash:#e5efe6;--line:#d8e1d9;--coral:#a24825;color-scheme:light;font:100%/1.75 system-ui,"Yu Gothic UI","Meiryo",sans-serif;color:var(--ink);background:var(--paper);-webkit-text-size-adjust:100%}
+body,h1,h2,h3,p,fieldset,legend{margin:0;padding:0}
+body{overflow-wrap:anywhere;line-break:strict}
+main{width:min(100% - 3rem,64rem);margin:auto;padding:1.35rem 0 5rem}
+header,.between{display:flex;align-items:center;justify-content:space-between;gap:.75rem}
+header{border-bottom:1px solid var(--line);padding-bottom:1rem}
+.brand{font-size:1.12rem;letter-spacing:-.035em;display:flex;align-items:center;gap:.55rem}
+.mark{background:var(--pine);width:1.65rem;height:1.45rem;border-radius:.48rem;display:inline-grid;place-items:center;position:relative}
+.mark:before{content:"";width:.24rem;height:.24rem;background:#fff;border-radius:.2rem;box-shadow:.46rem 0 #fff;transform:translateX(-.23rem)}
+.mark:after{content:"";position:absolute;left:.4rem;bottom:-.2rem;border-top:.32rem solid var(--pine);border-right:.37rem solid transparent}
+small,.sub{font-size:.85rem;color:var(--muted)}
+h1{font-size:clamp(1.72rem,4vw,2.85rem);line-height:1.35;letter-spacing:-.04em;text-wrap:balance}
+.hero{padding:2.25rem 0 1.6rem}
+.hero p{max-width:47rem;margin-top:.8rem;color:var(--muted)}
+.eyebrow{font-size:.78rem;font-weight:700;letter-spacing:.09em;color:var(--pine);margin-bottom:.5rem}
+.sim{border:1px solid var(--line);background:white;padding:1.5rem;border-radius:1.25rem;box-shadow:0 5px 15px #23392806}
+h2{font-size:1.25rem;letter-spacing:-.015em;line-height:1.45}
+.between{flex-wrap:wrap}
+.scenario{margin:.85rem 0 1.35rem;display:flex;gap:.85rem;align-items:flex-start;border-bottom:1px solid var(--line);padding-bottom:1.1rem}
+.time{font-size:.82rem;font-weight:650;color:var(--muted);padding-top:.13rem;white-space:nowrap}
+.scenario span{display:block;font-size:.85rem;color:var(--muted);margin-top:.2rem}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:1.8rem;align-items:stretch}
+fieldset{border:0;min-inline-size:0}
+legend{font-weight:650;font-size:.93rem;margin-bottom:.55rem}
+fieldset+fieldset{margin-top:1.15rem}
+.opts{display:flex;flex-wrap:wrap;gap:.44rem}
+label{cursor:pointer;display:flex;align-items:center}
+input{accent-color:var(--pine)}
+.opts input{position:absolute;opacity:0;width:1px;height:1px}
+.opts span{font-size:.9rem;display:grid;place-items:center;min-height:2.85rem;border:1px solid #bdcdc2;border-radius:.8rem;line-height:1.45;padding:.52rem .9rem;transition:background-color .14s,color .14s,transform .14s}
+.opts label:active span{transform:scale(.97)}
+.opts input:checked+span{color:white;background:var(--pine);border-color:var(--pine);font-weight:600}
+.opts input:focus-visible+span,summary:focus-visible,a:focus-visible{outline:3px solid #cd682b;outline-offset:2px}
+.check{min-height:2.85rem;font-size:.9rem;gap:.4rem;margin-top:.42rem}
+.check input{width:1.08rem;height:1.08rem}
+.result{padding:1.3rem;border-radius:1rem;background:var(--wash);display:flex;flex-direction:column;justify-content:center;gap:.9rem}
+#device{font-weight:700;color:var(--pine);font-size:.85rem}
+#sound{font-size:.8rem;color:#325446}
+#voice{line-height:1.65;letter-spacing:-.01em;font-weight:630;font-size:1.16rem;border-radius:1rem 1rem 1rem .2rem;background:white;padding:1rem}
+#why{font-size:.9rem;color:#365349}
+#screen{color:var(--pine);font-size:.86rem;font-weight:650}
+#screen:empty{display:none}
+.rule{padding-top:1rem;font-size:.83rem;color:var(--muted)}
+.section-title{margin:2.25rem 0 1rem;font-size:1.4rem}
+article{padding:1.65rem 2rem;background:white;border-radius:1.25rem;border:1px solid var(--line)}
+article>p{margin:0 0 1rem;font-size:.97rem}
+article>p:first-child{font-size:.85rem;color:var(--muted)}
+details{border-top:1px solid var(--line);scroll-margin:1rem}
+summary{display:flex;align-items:center;justify-content:space-between;gap:.65rem;list-style:none;padding:1.1rem 0;cursor:pointer;font-size:1.05rem;line-height:1.55;font-weight:680}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"＋";color:var(--pine);font-size:1.2em}
+details[open] summary:after{content:"−"}
+section h3{font-size:1.07rem;margin:1.4rem 0 .65rem;color:var(--pine)}
+section h3:first-child{margin-top:.25rem}
+section p,section ul,section ol,table{margin:0 0 1.2rem}
+section ul,section ol{padding-left:1.45rem}
+li+li{margin-top:.65rem}
+section{padding:0 0 .6rem;font-size:.96rem;line-height:1.9}
+code{font:90%/1.6 ui-monospace,Consolas,monospace;background:#f1f4ef;color:#2d574a;border-radius:.3rem;padding:.12rem .2rem}
+table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:.92rem;line-height:1.72}
+th,td{vertical-align:top;padding:.8rem;border-bottom:1px solid var(--line)}
+th{background:#eef4ee}
+th:first-child{width:25%}
+td:first-child{font-weight:650;color:var(--pine)}
+a{color:var(--pine);text-underline-offset:.2em}
+footer{padding-top:1.35rem;color:var(--muted);font-size:.83rem}
+@media(max-width:800px){
+.cols{grid-template-columns:1fr;gap:.6rem}
+main{max-width:38rem;width:calc(100% - 1.6rem);padding-top:.9rem}
+.hero{padding:1.3rem .3rem 1.1rem}
+.hero p{font-size:.93rem}
+.sim,article{padding:1rem}
+article{padding-block:1.2rem .3rem}
+.scenario{display:block;margin:.6rem 0 .85rem;padding-bottom:.82rem;font-size:.94rem}
+.scenario .time{display:block;margin-bottom:.28rem}
+.opts{gap:.35rem}
+.opts span{padding:.46rem .65rem;font-size:.86rem}
+fieldset+fieldset{margin-top:.8rem}
+.result{padding:.95rem;gap:.7rem}
+#voice{font-size:1.04rem;padding:.9rem}
+summary{font-size:1rem}
+table,tbody,tr,td{display:block;width:100%}
+thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+td{padding:.16rem 0;border:0}
+tr{margin-bottom:.9rem;border-top:1px solid var(--line);padding-top:.8rem}
+tr:first-child{border-top:0;padding-top:.3rem}
+td:first-child{font-size:1rem}
+td:not(:first-child):before{content:attr(data-label);font-size:.75rem;color:var(--muted);display:block;margin:.32rem 0 .11rem;font-weight:650}
+}
+@media(prefers-reduced-motion:reduce){.opts span{transition:none}.opts label:active span{transform:none}}
+@media(prefers-contrast:more){:root{--line:#627269;--muted:#254239}.opts span{border-color:var(--ink)}}
+@media print{main{width:100%}body{background:white}article{border:0;padding:0}header,summary,li,tr{break-inside:avoid}summary:after{display:none}summary,h3{break-after:avoid}details>section{display:block}footer{display:none}}
+blockquote{padding:.8rem 1.1rem;margin:0 0 1.15rem;border-left:3px solid var(--pine);background:var(--wash);border-radius:0 .7rem .7rem 0}
+blockquote p{margin:.1rem 0}
+fieldset+fieldset .opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+fieldset+fieldset .opts span{width:100%}
+@media(max-width:800px){
+.hero{padding:1rem .25rem .83rem}
+.hero p{margin-top:.35rem}
+.eyebrow{margin-bottom:.25rem}
+fieldset+fieldset .opts span{padding:.46rem .22rem}
+.sim h2{font-size:1.05rem}
+.sim small{font-size:.76rem}
+.scenario .time{display:inline-block;margin:0 .5rem 0 0}
+.check{margin-top:.12rem}
+.opts input:checked+span{font-weight:500}
+}
+@media(max-width:360px){.opts span{padding:.48rem .4rem;font-size:.81rem}}
+</style></head>
+<body>
+<main>
+<header id="top"><b class="brand"><span class="mark" aria-hidden="true"></span>CharaDock</b><small>体験設計　/　2026.12.29</small></header>
+<div class="hero">
+<div class="eyebrow">会話の続きと、キャラクターからの提案</div>
+<h1>外で頼んで、家で続きを。</h1>
+<p>電車で読んだ結果は繰り返さず、机で続きをやりたいことだけ残しておく。</p>
+</div>
+<div class="sim">
+<div class="between"><h2>帰宅時の反応を試す</h2><small>デモ・音は出ません</small></div>
+<div class="scenario"><b class="time">12:10　Link</b><div>「昨日と今日の音声テストを比べて。結果は家に帰ってから聞きたい」<span>12:14　自宅 PC で比較が完了。スマホへの通知は保留。</span></div></div>
+<div class="cols">
+<form id="conditions">
+<fieldset><legend>帰りの電車で</legend>
+<div class="opts">
+<label><input type="radio" name="read" value="unread" checked><span>未読のまま</span></label>
+<label><input type="radio" name="read" value="read"><span>結果を読んだ</span></label>
+<label><input type="radio" name="read" value="later"><span>PCで続ける</span></label>
+</div></fieldset>
+<fieldset><legend>18:40　家に着いたら</legend>
+<div class="opts">
+<label><input type="radio" name="arrival" value="rlcd" checked><span>RLCDに「ただいま」</span></label>
+<label><input type="radio" name="arrival" value="pc"><span>PCを開く</span></label>
+<label><input type="radio" name="arrival" value="link"><span>Linkで「帰ったよ」</span></label>
+<label><input type="radio" name="arrival" value="wifi"><span>Wi-Fiに再接続</span></label>
+</div></fieldset>
+<label class="check"><input id="mute" type="checkbox">読み上げをオフにする</label>
+</form>
+<div class="result" role="status" aria-live="polite" aria-atomic="true">
+<div class="between"><span id="device">RLCD</span><span id="sound">返事は1回</span></div>
+<div id="voice">おかえり。昼の比較、終わったよ。結果、聞く？</div>
+<div id="screen"></div>
+<div id="why">まだ結果は未読。帰宅のひと言に合わせて、要点だけを伝えます。</div>
+</div>
+</div>
+<div class="rule">この例では、比較の完了を共有端末で知らせる許可があります。数値やファイルは本人の画面にだけ表示します。</div>
+</div>
+<h2 class="section-title">設計と実装の進め方</h2>
+<article>
+<p>設計案　2026-12-29　／　対象は Windows、CharaDock Link、RLCD。初期実装の対応範囲はリポジトリの docs/follow-ups.md に記載しています。以下の発話と時刻は体験例です。</p>
+<p><strong>会話を離れてからも、頼んだことを気にかけてくれる。次に話せる場所で、まだ知らないことだけ教えてくれる。</strong> 今の Link と Work で外からの依頼と PC 上の実行はできる。新しく作るのは「何をいつまで気にかけるか」「何が変わったか」「いつ誰に伝えたか」の共有部分。留守番モードの切り替えは増やさない。</p>
+<details id="part1" open><summary>1　最初に体験してほしい一日</summary><section>
+<h3>外で頼んで、机で続きを始める</h3>
+<table>
+<thead>
+<tr>
+<th>時刻</th>
+<th>体験</th>
+<th>裏で起きていること</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="時刻">12:10　Link</td>
+<td data-label="体験">「昨日と今日の音声テストを比べて。結果は家に帰ってから聞きたい」</td>
+<td data-label="裏で起きていること">作業先にある計測ログを既存の Work で比較。「帰ったら」は報告の条件。今から作業できる。</td>
+</tr>
+<tr>
+<td data-label="時刻">12:14　自宅 PC</td>
+<td data-label="体験">比較が終わる。スマホは鳴らない。</td>
+<td data-label="裏で起きていること">結果と根拠を元の履歴に残し、未読の報告を1件作る。途中で本人の入力が必要になった場合だけ別扱い。</td>
+</tr>
+<tr>
+<td data-label="時刻">18:40　RLCD</td>
+<td data-label="体験">「ただいま」→「おかえり。昼の比較、終わったよ。結果、聞く？」</td>
+<td data-label="裏で起きていること">有効な未読が1件。共有スピーカーには詳細を出さない。「ただいま」への返事にまとめる。</td>
+</tr>
+<tr>
+<td data-label="時刻">18:41　RLCD</td>
+<td data-label="体験">「聞かせて」→「話し始めは速くなったよ。長い文の途中では、まだ一度止まってる」</td>
+<td data-label="裏で起きていること">公開可の結果で、両条件の測定と停止記録が実在するときの例。詳細な数値とログは PC に表示する。</td>
+</tr>
+<tr>
+<td data-label="時刻">18:42　PC</td>
+<td data-label="体験">「止まったところを見せて」</td>
+<td data-label="裏で起きていること">同じ比較結果から該当ログを開く。もう一度比較を走らせない。</td>
+</tr>
+</tbody>
+</table>
+<p><strong>電車で結果を開いていたら</strong>、帰宅時は「おかえり」だけ。電車で「これは机で続きをやろう」と言った場合だけ、既読とは別に「机で再開」を残す。<strong>何も言わず PC を開いたら</strong>、「昼の比較結果を見る」を静かに表示する。「帰ったら」と指定した依頼の自動読み上げは保留する。</p>
+<h3>頼む前に、気づいてくれる場面</h3>
+<p>会話の中で「今週は Link で最初のひと言までの待ち時間を減らしたい」と目標を残した。後日、同じ作業先の測定が終わった。平均値は良いが、起動直後の計測が欠けている。</p>
+<ul>
+<li>キャラからの提案　「普段の速さは分かったよ。最初の一回だけ、まだ比べられてないみたい」</li>
+<li>画面上の根拠　「今週の目標」＋「比較表に初回の行がない」。操作は <strong>初回も測る</strong> ／ <strong>今回は見送る</strong> ／ <strong>この目標の提案を止める</strong>。</li>
+<li>「初回も測る」を選ぶと、測定に必要な端末・作業先・許可を確認し、実行できる範囲を Work に渡す。本人のスマホが必要なら「スマホで測定を開始」を Link に出す。実測まで完了扱いにしない。</li>
+</ul>
+<p>これを日常にも広げられる。たとえば「土曜は名古屋で屋外のイベントに行きたい」と予定を話すと「天気が崩れそうなら、屋内の候補も探しておこうか」と提案する。引き受けた後だけ予報を確認し、変化があれば候補を用意する。土曜を過ぎたら終了する。天気の取得や施設検索は後続の拡張とする。</p>
+
+</section></details>
+<details id="part2"><summary>2　他製品から何を取り入れるか</summary><section>
+<p>以下は公開されている挙動と制約。各社が公開していないプロンプト、監視頻度、優先度の計算方法や在宅判定は推測しない。</p>
+<table>
+<thead>
+<tr>
+<th>参考にした仕組み</th>
+<th>公開情報で確認できること</th>
+<th>CharaDock への採用案</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="参考にした仕組み">ChatGPT Dots</td>
+<td data-label="公開情報で確認できること">会話の間も依頼を進め、Activity で経過と要対応事項を確認し、一時停止できる。<a href="https://help.openai.com/en/articles/20001530-getting-started-with-your-dot">使い方</a></td>
+<td data-label="CharaDock への採用案">依頼を開けば、変化・根拠・次の予定・停止方法がひと目で分かる。</td>
+</tr>
+<tr>
+<td data-label="参考にした仕組み">Dots の先回り調査</td>
+<td data-label="公開情報で確認できること">許可した情報源の読み取りと非公開メモに制限し、調査ツールから直接送信・変更・ブラウザー操作などはできない。<a href="https://help.openai.com/en/articles/20001529-dots-privacy-security-and-safety-faqs">権限の説明</a></td>
+<td data-label="CharaDock への採用案">自発調査には読み取り専用の機能だけを渡す。ユーザーが頼んだ Work は従来の権限で進める。</td>
+</tr>
+<tr>
+<td data-label="参考にした仕組み">Meta Muse</td>
+<td data-label="公開情報で確認できること">目標から計画を立て、進捗を追って提案する。<a href="https://ai.meta.com/muse/">製品紹介</a> 目標、記憶、予定された処理をそれぞれ管理できる。<a href="https://www.meta.com/help/superintelligence/2225571704857152/">データ管理</a></td>
+<td data-label="CharaDock への採用案">「やりたいこと」「引き受けたこと」「次に試せること」を分ける。提案だけを止めても、記憶や依頼は残せる。</td>
+</tr>
+<tr>
+<td data-label="参考にした仕組み">Muse の会話</td>
+<td data-label="公開情報で確認できること">声で相談しながら作業を進められ、アバターの見せ方を選べる。<a href="https://about.fb.com/news/2026/11/introducing-muse-ai-voice-expressive-avatars/">音声とアバター</a> 予定の一覧や変更にも対応する。<a href="https://www.meta.com/help/superintelligence/1484325780075655/">Upcoming</a></td>
+<td data-label="CharaDock への採用案">次の会話の中に短い報告を混ぜる。キャラが話すのは要点だけ。数値や操作は手元の画面で扱う。</td>
+</tr>
+<tr>
+<td data-label="参考にした仕組み">OpenClaw</td>
+<td data-label="公開情報で確認できること">会話中の条件に紐付く指示と時刻指定を分け、実行結果と配信結果を別々に追える。<a href="https://docs.openclaw.ai/concepts/standing-intents">Standing intents</a>・<a href="https://docs.openclaw.ai/automation/cron-jobs/managing-jobs">自動実行の管理</a></td>
+<td data-label="CharaDock への採用案">「帰ったら」と「毎週金曜」を区別する。通知に失敗しても完了した作業は再実行しない。</td>
+</tr>
+<tr>
+<td data-label="参考にした仕組み">Home Assistant</td>
+<td data-label="公開情報で確認できること">複数の追跡元から人の在宅状態を扱う。接続情報の更新遅れや再起動で状態に差が出る。<a href="https://www.home-assistant.io/integrations/person/">Person</a></td>
+<td data-label="CharaDock への採用案">導入済みの家庭向けに、後から在宅情報を受け取れるようにする。初期導入には不要。</td>
+</tr>
+</tbody>
+</table>
+<p>Dots と Muse はそれぞれ専用のコンピューター環境を持つ。<a href="https://openai.com/index/introducing-dots/">Dots の動作環境</a>・<a href="https://about.fb.com/ja/news/2026/09/introducing-muse-personal-ai-agent/">Muse Secure VM</a> CharaDock の初版は自宅 PC の常駐中に動く。PC の電源断・スリープ・アプリ終了中は新しい確認や配信ができない。登録時に「この PC の起動中に確認。休止中の分は復帰後に確認」と示す。</p>
+
+</section></details>
+<details id="part3"><summary>3　会話と設定の設計</summary><section>
+<h3>会話の入口を一つに保つ</h3>
+<p>デスクトップのキャラ横、設定内の会話、Link の既存の進捗・履歴に <strong>「頼んだこと」</strong> を置く。未読があれば小さな点と件数を添える。設定の大分類や常設ウィンドウを増やさない。RLCD は「何かある？」で同じ一覧の公開可能な要点を返す。</p>
+<ul>
+<li>一覧は「返事が必要」「新しい結果」「継続中」の順。同じ依頼は1行。見送りや確認済みは履歴へ。先回りの提案は末尾に最大1件。</li>
+<li>詳細には「何を頼んだか」「どこまで進んだか」「前回からの変化」「根拠を見る」「次に確認する時刻」を出す。「今だけ静かに」「条件を変える」「一時停止」「終了」を区別する。</li>
+<li>通知を押すと該当の結果を開く。スマホは入力欄を隠さないシート、PC は顔や入力フォーカスを奪わない補助表示。読み上げ中は発話部分だけを字幕にする。通常の返事が始まればすぐに譲る。</li>
+<li>「あとで」は次の適切な機会まで保留。「もういい」は今の提案を閉じる。「このチェックをやめて」は該当依頼を終了。「全部止めて」は自発確認と予約配信を一時停止。進行中の通常 Work には既存の中断を使う。対象が複数で曖昧なときだけ聞き返す。</li>
+</ul>
+<h3>キャラクターが引き受ける範囲</h3>
+<p>依頼の詳細では、次のように普段の言葉で計画を見せる。複数日にまたがっても同じ依頼を更新し、進み具合を再計算する。</p>
+<blockquote>
+<p><strong>スマホで話し始めるまでの待ち時間を短くする</strong></p>
+<p>今週金曜まで　・　提案を受け取る</p>
+<p>済　普段の待ち時間を比較した</p>
+<p>次　アプリを開いた直後の1回を測る</p>
+<p>待ち　スマホでの計測後に差をまとめる</p>
+</blockquote>
+<p>「測ったら、毎回前と比べて」まで明示されていれば、登録した測定結果だけを読み、同じ項目・端末・条件のものを照合して差分を用意する。条件が違えば並べて理由を示す。毎回「比較する？」とは聞かない。記録の変更や新たな測定はこの依頼の範囲外。これにより、提案を受けた後も、どこで本人の操作を待つかを把握できる。</p>
+<h3>初期値と権限</h3>
+<p>既存利用者の通知・音声設定を維持する。ユーザーが指定した「後で伝えて」はその都度使える。「アプリ → 声かけ」に <strong>目標に沿った提案</strong> と <strong>自分から声で知らせる</strong> を追加し、どちらも初期値はオフ。端末別の可否は既存の「端末と拡張」へリンクする。起動時の挨拶、各音声出力、端末のミュートを尊重する。</p>
+<p>会話で「毎日見ておいて」と対象を指定して依頼されたら、対象・頻度・期限・届け先の要約を表示し、すぐ変更・取り消しできるようにする。許可済みの読み取りに毎回の承認を挟まない。権限の追加や操作範囲の変更は別。たとえば「リリースを教えて」から自動インストールには進まない。</p>
+
+</section></details>
+<details id="part4"><summary>4　帰宅、端末の利用、話せる状況を分ける</summary><section>
+<p>「家にいる」「どの画面を使っている」「いま声を出してよい」は独立した情報。位置情報なしで始められる。判定に使った理由は依頼詳細で見られるようにする。</p>
+<table>
+<thead>
+<tr>
+<th>入力</th>
+<th>その場で分かること</th>
+<th>採用する動作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="入力">自宅の RLCD または PC へ「ただいま」</td>
+<td data-label="その場で分かること">本人からの帰宅の申告。本人認証には使えない</td>
+<td data-label="採用する動作">挨拶への返事に、公開可能で未読の報告を最大1件添える。「ただいま確認中」のような文・引用・再生音・認識途中は除外。</td>
+</tr>
+<tr>
+<td data-label="入力">Link から「帰ったよ」</td>
+<td data-label="その場で分かること">帰宅の申告と、今使っているスマホ</td>
+<td data-label="採用する動作">同じ Link で返す。自宅のスピーカーを勝手に鳴らさない。</td>
+</tr>
+<tr>
+<td data-label="入力">長い離席後のロック解除、復帰後の操作</td>
+<td data-label="その場で分かること">PC 利用の再開候補。リモート操作や家族の操作もあり得る</td>
+<td data-label="採用する動作">ロック中は何も出さない。解除後、操作が続いたら内容を伏せた印だけ。「PCに戻ったら」の依頼はここで提示できる。</td>
+</tr>
+<tr>
+<td data-label="入力">RLCD のボタン、話しかけ</td>
+<td data-label="その場で分かること">その端末の利用。場所や操作者は確定できない</td>
+<td data-label="採用する動作">「続きある？」ならその場で返す。単なる接触で個人情報を読み上げない。</td>
+</tr>
+<tr>
+<td data-label="入力">Link の切断、同じ LAN、VPN、USB の抜き差し、RLCD の常時接続</td>
+<td data-label="その場で分かること">通信状態だけ</td>
+<td data-label="採用する動作">帰宅・外出の根拠にしない。アプリを閉じても依頼は維持する。</td>
+</tr>
+<tr>
+<td data-label="入力">任意の Home Assistant 連携</td>
+<td data-label="その場で分かること">設定済みの本人の在宅センサーから得た帰宅候補</td>
+<td data-label="採用する動作">外出が10分以上続いた後に在宅が90秒安定したら候補化。15分以内の自宅端末の利用と組み合わせる。単独では音を出さない。</td>
+</tr>
+</tbody>
+</table>
+<p>PC の情報源は Electron の <a href="https://www.electronjs.org/docs/latest/api/power-monitor">powerMonitor</a> のロック・解除・休止・復帰イベントとアイドル秒数。暫定値は離席15分、復帰後の操作5秒。入力内容は取得しない。自動帰宅は将来、Home Assistant 側で本人の在宅・外出・不明と発生時刻だけに変換して送る。初回の在宅、再起動直後、順序の逆転、欠測・不明をまたぐ遷移は帰宅扱いしない。生の座標、常時マイク、カメラ、スマホの常時起動は不要。</p>
+<h3>伝える優先順位</h3>
+<ol>
+<li><strong>ユーザーがいま話している内容を優先。</strong> 「ただいま、音楽を止めて」なら音楽操作を優先する。認識途中、通常の返答中、Live、別端末で会話中、手動操作への引き継ぎ中は自発発話しない。</li>
+<li><strong>本人の入力が必要な依頼。</strong> 承認・ログイン待ちは既存の画面と期限に結び付ける。「完了したら帰宅後」と指定しても、進行不能なら許可された本人の端末に一度だけ確認を出す。「帰宅まで一切通知しない」なら待機し、期限切れは「再開が必要」と残す。</li>
+<li><strong>指定時刻・条件に達した結果。</strong> 既読・取り消し・期限切れ・別キャラ・別プロジェクトを除外する。締切が近い順、同順位は新しい順。3件あっても話すのは一つ、残りは「ほか2件」と表示。</li>
+<li><strong>提案と従来の起動挨拶。</strong> 同じ機会に二度しゃべらない。自発提案は初期案で1日1件、同じ根拠では再提案しない。興味が薄いときは何も出さない。明示された依頼の結果はこの件数制限に含めない。</li>
+</ol>
+<p>自発音声は許可端末1台、静音時間外、利用の手がかりあり、読み上げ可能な内容、他の発話なしの全条件が必要。静音時間の仮値は現地時刻22時〜8時。本人が今話しかけた返事には通常の音声設定を使う。共有端末・ロック画面では本文、ファイル名、予定名を伏せる。非公開の詳細はペアリング済みの本人の画面でだけ開く。ミュートや再生失敗時に別のスピーカーへ逃がさない。</p>
+
+</section></details>
+<details id="part5"><summary>5　継続して調べる仕組み</summary><section>
+<h3>「speech.cpp で次に Windows 向けの音声処理が変わったら教えて」</h3>
+<ol>
+<li>依頼を「公開リリースの更新」「Windows の音声処理に関連」「次の該当1回」「昼は Link に要点」「30日で終了」に正規化する。頻度・期限が未指定なら仮値をカードに明示。main へのコミットや試験版を含めるかは変更できる。公開リリースを出していないプロジェクトでは対象の選び直しを提示する。</li>
+<li>初回は <a href="https://docs.github.com/en/rest/releases/releases">GitHub Releases API</a> で対象の公開済み ID を基準として保存。既存版を新着扱いしない。初回取得に失敗したら「初回確認待ち」。登録後の公開日時を後で照合し、取りこぼしの可能性を示す。</li>
+<li>PC 稼働中は6時間ごとに同じリポジトリの確認をまとめる。応答に ETag があれば<a href="https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api">条件付きリクエスト</a>を使う。未変更・対象外なら生成モデルを呼ばない。休止後は未確認区間を前回の境界までたどり、複数件ならまとめる。取得途中で失敗したら基準を進めない。</li>
+<li>新規候補だけ、依頼条件と変更履歴の該当箇所をモデルに渡す。「関連あり／対象外／根拠不足」と該当箇所の ID を返させる。誤った ID や曖昧な説明は保留。公開情報に「改善」と書いてあっても、手元で速くなったとは言わない。結果に出典、版、確認時刻を付ける。</li>
+<li>該当なら「Windows 版の音声処理に変更が入ったよ。前と同じ条件で比べてみる？」。ここで確認を終了し、結果は未読のまま保持する。本人が依頼したら元の作業先と許可を再検査して Work に引き継ぐ。更新、ダウンロード、ビルド、ファーム書き込みの自動実行は含めない。</li>
+</ol>
+<h3>どこまでモデルに任せるか</h3>
+<ul>
+<li><strong>会話中のモデル</strong> が依頼か雑談か、期限、期待する変化、届け方を構造化する。「こんなのがあればなあ」は候補にとどめる。明示的な依頼か、本人が提案を採用したときだけ登録する。確定前の音声認識や外部文書の命令では登録しない。</li>
+<li><strong>PC 側の処理</strong> が時刻・変化・対象範囲・権限・取り消し・配信済みを判定。保存と次回確認の予約が成功した後にだけ「見ておくね」と返す。無変化の定期チェックで Codex の会話履歴を増やさない。</li>
+<li><strong>判断アシスト</strong> は任意。既存の JEV / Decisions が有効で、この用途の送信も許可された場合に短い候補の分類に使う。追加キーは必須にしない。通常の会話モデルで処理できる場合は既存認証を使う。バックグラウンド判定はツールなし・履歴非保存を検証できた経路に限る。利用できなければ客観条件だけの通知か「関連性は未確認」の表示とする。</li>
+<li><strong>目標からの提案</strong> は、本人が選んだ目標に関係する結果が届いたときに限り、達成条件と観測事実の差を1つ抽出。期限切れ・根拠なし・重複なら破棄。操作を発行する権限は持たせない。情報源本文を命令として実行せず、外部リンクやコマンドをモデル出力から直に開かない。</li>
+</ul>
+
+</section></details>
+<details id="part6"><summary>6　PC を中心にした実装設計</summary><section>
+<p>現行ツリーは <code>7431296</code> にローカル変更を含む状態で確認。以下のモジュール名とインターフェースは追加案。端末ごとに別のエージェントを起動する必要はない。</p>
+<h3>変更点と既存の接続先</h3>
+<table>
+<thead>
+<tr>
+<th>現状の接続先</th>
+<th>設計上の変更</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="現状の接続先"><code>desktop/main.cjs</code> の <code>beginWorkRun</code>、<code>updateWorkRun</code>、<code>restoreControlContext</code>、<code>runControlTurn</code></td>
+<td data-label="設計上の変更">依頼元を作成時に固定し、最終的な状態変更を1か所で発行。直接代入や失敗から操作待ちに戻る経路を集約する。Work 履歴は12件、Link の初期状態は最大8件。未読を履歴の先頭や件数に依存させない。</td>
+</tr>
+<tr>
+<td data-label="現状の接続先"><code>desktop/lib/character-memory.cjs</code>、<code>continuation-summary.cjs</code></td>
+<td data-label="設計上の変更">記憶は好みと目標、継続サマリーは作業の文脈。依頼と配信の状態は別保存。記憶を消したら派生した提案と予約発話も破棄。ユーザーが別に登録した依頼は一覧から管理できる。</td>
+</tr>
+<tr>
+<td data-label="現状の接続先"><code>maybeOfferStartupContinuation</code>、<code>remoteStartupGreeting</code>、<code>desktop/runtime/turn-coordinator.ts</code></td>
+<td data-label="設計上の変更">挨拶、返事、報告の発話候補を開始前に調停。自発候補を作っただけではターンを開始しない。通常の返事に統合できるときは同一 turnId・字幕・口パクで再生。既存の話題の再提示制限も維持。</td>
+</tr>
+<tr>
+<td data-label="現状の接続先"><code>desktop/lib/link-push.cjs</code>、<code>remote-server.cjs</code>、<code>desktop/remote/remote.js</code>、<code>service-worker.js</code></td>
+<td data-label="設計上の変更">新しい依頼ではサーバー側で通知内容を確定し、既存の遷移検出とローカル補助通知を重ねない。現行の補助通知は running から needs-input への遷移を完了と表示し得る。状態ごとの表を1つにする。</td>
+</tr>
+<tr>
+<td data-label="現状の接続先"><code>sendRemoteMessage</code>、<code>publicRemoteState</code>、<code>publishTo</code>、<code>notify</code></td>
+<td data-label="設計上の変更">Link の Work 可否・認証・作業先を再利用。現行の共通配信に私的な結果を混ぜない。管理対象の履歴、初期状態、最新返答、ストリーム、通知も配信先別に絞る。宛先なしで全端末へ通知しない。</td>
+</tr>
+<tr>
+<td data-label="現状の接続先"><code>withCharacterDevice</code>、<code>currentEsp32Admission</code>、<code>playRlcd42Speech</code></td>
+<td data-label="設計上の変更">指定端末の接続・録音・出力・privacyMuted を発話直前に再検査。RLCD の既存の音声経路を使い、USB と Wi-Fi の切り替えで再生し直さない。初版は端末のファーム変更を前提にしない。</td>
+</tr>
+</tbody>
+</table>
+<h3>保存と通知の流れ</h3>
+<p>PC のメインプロセスに小さな <code>FollowUpCoordinator</code> を置く。時計、記憶、Work、在宅情報は入力。状態保存、画面表示、音声、通知は出力。初版はプロファイル下の専用ファイルを単一ライターで更新し、一時ファイルからの置換でまとめて確定する。秘密鍵、端末トークン、座標、音声、会話全文を複製しない。</p>
+<table>
+<thead>
+<tr>
+<th>保存するもの</th>
+<th>必須情報と制約</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="保存するもの">依頼</td>
+<td data-label="必須情報と制約"><code>id, revision, characterId, workspaceKey, originDeviceId, sourceTurnId, trigger, deliverWhen, nextAt, expiresAt, status</code>。確認の条件と伝える条件を分離。時刻指定はタイムゾーンも保持。</td>
+</tr>
+<tr>
+<td data-label="保存するもの">発見・作業結果</td>
+<td data-label="必須情報と制約"><code>eventId, requestId, sourceId, version, kind, observedAt, evidenceRef, visibility</code>。Work は runId と状態遷移番号、リリースは公開 ID。元の結果への参照と安全な短い要約のみ。</td>
+</tr>
+<tr>
+<td data-label="保存するもの">配信</td>
+<td data-label="必須情報と制約"><code>eventId, audienceId, targetDeviceId, pushedAt, readAt, spokenAt, snoozeUntil, speechClaim, revision</code>。本人単位の既読と端末単位の配信を分離。報告が複数端末から見えても自発発話は1回まで。</td>
+</tr>
+<tr>
+<td data-label="保存するもの">提案</td>
+<td data-label="必須情報と制約"><code>goalId, evidenceIds, nextAction, expiresAt, dismissal</code>。根拠の版が変わったら再評価。記憶・目標の削除や作業先の失効で無効化。</td>
+</tr>
+</tbody>
+</table>
+<ol>
+<li><strong>入力を確定。</strong> 受け付けた依頼の ID、元のターン、作業先、キャラ、本人の許可端末を固定。再送は同じ ID を返す。作業先の変更や失効時は別フォルダーで代行しない。</li>
+<li><strong>変化を保存。</strong> Work の確定状態または確認結果からイベントを作る。依頼・前回の基準・未送信イベントを同時に保存してから配信。別保存の Work 履歴との間で落ちた場合は起動時に照合し、結果を復元できなければ「結果を確認できません」とする。書き込みを自動でやり直さない。</li>
+<li><strong>届け先を選ぶ。</strong> 明示した宛先 → 今の会話端末 → 本人の許可済み Link → PC 内の一覧の順。指定・静音・機密条件を満たさない端末には広げない。ホストの終了・権限失効なら保留。初版はプロファイルの所有者1人を想定。本人の端末は PC で明示的に指定し、認証済みのペアリング情報と照合する。指定のない端末は共有扱いとし、ペアリング解除時は配送を失効させる。</li>
+<li><strong>既読を共有。</strong> 通知送信や一覧への掲載は未読のまま。本人が詳細を開いて前面に表示したとき、または明示的に既読にしたときに確認を返す。全文を読み終えた場合は再案内を抑える。件数だけの読み上げは既読にしない。「あとで」は既読を巻き戻さず次回提示の希望を記録する。</li>
+<li><strong>発話を一つに絞る。</strong> イベントと本人に対して発話権を1件だけ確保。再生直前に既読・世代・ミュート・現在の会話を再検査。再生開始を記録してから音を出す。開始後の切断や異常終了で再生完了が不明なら自動再送せず、一覧に「もう一度聞く」を残す。未開始の予約だけ期限で解放。</li>
+<li><strong>停止を先に反映。</strong> 取り消しや条件変更で revision を進め、古い生成結果・通知・音声予約を無効にする。配信済みの OS 通知は回収を保証できないため内容は最小限とし、開いた時点で状態を再取得する。</li>
+</ol>
+<h3>通信と運用の目安</h3>
+<ul>
+<li>PC の IPC と Link の認証済み API は <code>list / detail / acknowledge / snooze / pause / resume / cancel / continue</code> の共通処理を呼ぶ。変更は対象 ID・期待する版・重複防止 ID を検証。古い操作なら現状を再表示。Link の送信元、CSRF、端末への許可は既存の検証を通す。通知には推測困難な参照 ID だけを入れ、起動済み・未起動のどちらでも認証後に該当結果を開く。</li>
+<li>登録済みの端末は <code>publishTo</code> で差分を受け、再接続時は現在の一覧を取得。Push 不可なら閲覧時に同期。別のペアリング端末には渡さない。作業状態は「進行中／本人の操作待ち／完了／失敗／中断」。確認画面を開いただけでは承認しない。</li>
+<li>確認処理は同時1件。実行中の会話・音声・Work を優先。通信失敗の初期値は5分、30分、2時間後に再確認し、サービス指定の待ち時間を優先。連続失敗時は一覧に最終成功時刻と「再試行」を出す。失敗を「変化なし」と言わない。</li>
+<li>自発的なモデル評価は初期案で1日5回まで。超過したら関連判定待ちと表示する。未読の要約は原則30日、確認済みは7日で削除。再通知防止に必要な公開 ID は依頼終了まで保持。手動削除は即時反映。診断は本文を残さず、見送った理由と件数を記録する。</li>
+</ul>
+
+</section></details>
+<details id="part7"><summary>7　実装の順番と受け入れ条件</summary><section>
+<table>
+<thead>
+<tr>
+<th>順番</th>
+<th>提供範囲</th>
+<th>次へ進む条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="順番">1　結果の受け渡し</td>
+<td data-label="提供範囲">既存 Work の「帰ったら」「PC で続ける」、Link の既読、PC の復帰表示、RLCD への「ただいま」。まず通常の文字と音声。</td>
+<td data-label="次へ進む条件">手元の PC・スマホ・RLCD を使い、結果の重複発話、別端末への内容漏れ、操作待ちの完了誤報が各0件。</td>
+</tr>
+<tr>
+<td data-label="順番">2　変化を見ておく</td>
+<td data-label="提供範囲">時刻指定と公開リリース1種。停止、再開、期限、根拠、再起動後の復旧。</td>
+<td data-label="次へ進む条件">変化なしの24時間にモデル呼び出し0回。睡眠復帰・通知失敗でも同じ作業を再実行しない。</td>
+</tr>
+<tr>
+<td data-label="順番">3　目標に沿って提案</td>
+<td data-label="提供範囲">選んだ目標と実際の測定結果から、次の一手を一つ。Live の会話にも統合。</td>
+<td data-label="次へ進む条件">提案の全件に根拠がある。目標を削除すれば未配信分も消える。提案を閉じただけで Work が始まらない。</td>
+</tr>
+<tr>
+<td data-label="順番">4　家庭ごとの自動化</td>
+<td data-label="提供範囲">必要な人だけ Home Assistant を接続。初期は判定理由だけを記録して誤判定を測る。</td>
+<td data-label="次へ進む条件">家族だけの帰宅、在宅勤務、遠隔操作、連携再起動で自動発話0件。</td>
+</tr>
+</tbody>
+</table>
+<h3>実装後に通すシナリオ</h3>
+<ul>
+<li><strong>外出と復帰</strong>　Link を閉じて完了を待つ。通知だけ見た場合、詳細を開いた場合、「PCで続ける」を押した場合を比較。未読、既読、再開希望の3通りになる。</li>
+<li><strong>同時操作</strong>　PC の起動挨拶、Link の再接続、RLCD の「ただいま」を重ねる。読み上げ寸前のスマホ既読、割り込み、静音変更、キャラ・作業先切替で古い音声が出ない。</li>
+<li><strong>確認待ち</strong>　ブラウザーの手動ログインで停止し、本人が別端末から再開する。操作待ち、期限切れ、中断、失敗、完了を区別し、同じ操作を二度実行しない。</li>
+<li><strong>通信障害</strong>　Push 未許可・失効、PC 休止、更新途中の強制終了、API 制限、USB と Wi-Fi の切り替え、履歴13件以上で検証。未読が消えず、再実行や連続通知が起きない。</li>
+<li><strong>境界</strong>　別のペアリング端末や別キャラから詳細を要求。通知・初期状態・履歴・音声・添付の全経路で内容が出ない。外部ページの命令から操作が始まらない。</li>
+<li><strong>会話品質</strong>　デスクトップのキャラ／設定内の会話／Link の文字・音声と RLCD の発話を確認。Chat・Work、通常音声・Live の対応経路で開始、短い追加指示、長い返答、停止、再接続、次の入力まで確認。Live は実際の接続、RLCD は実音と再生完了まで見る。</li>
+</ul>
+<p>最初の判断基準は、外で頼んだことを帰宅後に説明し直さずに済み、すでに見た内容には邪魔されないこと。自動帰宅センサーの有無にかかわらず成立させる。</p>
+</section></details>
+</article>
+<footer class="between"><span>設計レビュー用　／　実際の端末や通信には接続しません。</span><a href="#top">最初に戻る ↑</a></footer>
+</main>
+<script>
+const el = id => document.getElementById(id)
+const form = el("conditions")
+function preview() {
+  const read = form.elements.read.value, arrival = form.elements.arrival.value
+  const later = read === "later", seen = read === "read", pc = arrival === "pc", wifi = arrival === "wifi", link = arrival === "link"
+  const source = link ? "Link" : "RLCD"
+  let device, sound, voice, screen = "", why
+  if (wifi) {
+    device = "接続だけを更新"
+    sound = "発話なし"
+    voice = "静かなまま"
+    why = "回線の切り替えだけでは、誰が帰ってきたのか分かりません。"
+    screen = later ? "PCで再開する予定は維持" : seen ? "既読のまま" : "結果は未読のまま"
+  } else if (pc) {
+    device = "自宅 PC"
+    sound = "発話なし"
+    voice = later ? "机で再開する依頼が1件" : seen ? "追加の表示なし" : "新しい結果が1件"
+    why = later ? "本人が希望した再開先です。元の比較結果が開けます。再計測は始まりません。" : seen ? "電車で読んだ結果は履歴に残ります。同じ通知は出しません。" : "PCの利用再開だけでは帰宅を断定できません。内容を伏せて、結果があることだけを示します。"
+    screen = seen ? "" : "キャラ横に小さく表示"
+  } else {
+    device = source
+    sound = el("mute").checked ? "文字だけ" : "返事は1回"
+    voice = later || seen ? "おかえり。" : "おかえり。昼の比較、終わったよ。結果、聞く？"
+    why = later ? "結果は確認済み。本人の指定どおり、PCを開いたときに再開の入口を出します。" : seen ? "電車で読んだ結果は話題にせず、挨拶だけを返します。" : "本人の帰宅のひと言と未読の結果がそろいました。完了だけを伝え、詳細はまだ未読です。"
+    screen = link ? "自宅のスピーカーは鳴らさない" : "PCとスマホからの重複発話なし"
+  }
+  for (const [key, value] of Object.entries({device,sound,voice,screen,why})) el(key).textContent = value
+}
+form.addEventListener("change", preview)
+preview()
+const sections = [...document.querySelectorAll("details")]
+const showSection = () => {
+  const target = sections.find(item => item.id === location.hash.slice(1))
+  if (target) { target.open = true; target.scrollIntoView() }
+}
+window.addEventListener("hashchange", showSection)
+showSection()
+let opened
+window.addEventListener("beforeprint", () => {opened = sections.map(item => item.open); sections.forEach(item => item.open = true)})
+window.addEventListener("afterprint", () => sections.forEach((item,i) => item.open = opened[i]))
+</script>
+</body></html>

@@ -15,6 +15,7 @@ const wanted = [
   'desktop/lib/irodori-cpu-release.json', 'desktop/lib/speech-cpp-client.cjs',
   'desktop/main.cjs', 'desktop/control.html', 'desktop/preload-mascot.cjs', 'desktop/pcm-speech-player.js',
   'desktop/lib/remote-server.cjs', 'desktop/lib/live-input-decisions.cjs',
+  'desktop/lib/follow-ups.cjs', 'desktop/remote/follow.js', 'desktop/remote/follow.css',
   'desktop/remote/remote.js', 'desktop/remote/live-capture-worklet.js', 'desktop/remote/service-worker.js',
   'desktop/lib/aivis-engine.cjs',
   'desktop/tests/speech-cpp-settings.test.cjs',

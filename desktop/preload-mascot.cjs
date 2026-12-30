@@ -315,6 +315,7 @@ window.addEventListener("DOMContentLoaded", () => {
   workPanel.innerHTML = `
     <header>
       <div><strong id="desktopMascotHistoryTitle">履歴</strong><span id="desktopMascotWorkPanelSummary">ChatとWorkの記録</span></div>
+      <button id="mascotFollow" type="button">頼んだこと</button>
       <button id="desktopMascotWorkPanelClose" type="button" aria-label="作業履歴を閉じる" title="履歴を閉じる"><span class="ui-symbol ui-symbol-close" aria-hidden="true"></span></button>
     </header>
     <div id="desktopMascotWorkHistoryList"></div>`;
@@ -2164,6 +2165,14 @@ return {vowel};
   dock.addEventListener("pointerenter", () => clearTimeout(autoCloseTimer));
   dock.addEventListener("pointerleave", scheduleAutoClose);
   dock.querySelector("#desktopMascotSettingsButton").addEventListener("click", () => ipcRenderer.invoke("mascotInline:openControl"));
+  const followButton=workPanel.querySelector("#mascotFollow");
+  followButton.onclick=()=>ipcRenderer.invoke("mascotInline:openControl",{page:"chat",openFollow:true});
+  const updateFollowCount=()=>ipcRenderer.invoke("follow:count").then(count=>{
+    followButton.textContent="頼んだこと"+(count?" "+count:"");
+    workHistoryButton.classList.toggle("follow-unread",count>0);
+  }).catch(()=>{});
+  ipcRenderer.on("follow:changed",updateFollowCount);
+  updateFollowCount();
   workHistoryButton.addEventListener("click", async () => {
     const open = !workPanel.classList.contains("is-open");
     setWorkPanelOpen(open);

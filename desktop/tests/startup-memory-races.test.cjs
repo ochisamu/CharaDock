@@ -52,6 +52,7 @@ test('Link cannot offer a cached greeting after its continuation was cleared or 
   const cache = new Map([['a:common', { text: '作業の続きはどう？', summaryUpdatedAt: 'old' }]]);
   const ctx = vm.createContext({ preferences: { data: { onboardingComplete: true } },
     activeCharacter: () => ({ id: 'a' }), currentContinuationScope: () => ({ key: 'common' }),
+    followScope: () => ({}), followUps: { view: (_, device) => ({ entries: device === 'unread' ? [{ unread: true }] : [] }) },
     startupContinuationMessages: cache, characterMemories: () => [], continuationSummary: () => null,
     continuationEligibility: summary => ({ eligible: Boolean(summary) }),
     remoteStartupGreetingAttempts: new Set(), createHash: require('node:crypto').createHash, appSessionStartedAt: 1,
@@ -62,5 +63,6 @@ test('Link cannot offer a cached greeting after its continuation was cleared or 
   ctx.continuationSummary = () => ({ updatedAt: 'new' });
   assert.equal(ctx.remoteStartupGreeting({ tokenHash: 'test' }), null);
   ctx.continuationSummary = () => ({ updatedAt: 'old' });
+  assert.equal(ctx.remoteStartupGreeting({ tokenHash: 'test', deviceId: 'unread' }), null);
   assert.equal(ctx.remoteStartupGreeting({ tokenHash: 'test' }).text, '作業の続きはどう？');
 });

@@ -252,6 +252,14 @@
     $("#notificationHint").textContent = secure && "PushManager" in window
       ? text("対応端末ではLinkを閉じた後も通知します", "Receive notifications even after closing Link.")
       : text("Linkがバックグラウンドで動作中に通知します", "Receive notifications while Link is running in the background.");
+    $("#testPush").textContent = text("この端末にテスト通知を送る", "Send a test notification");
+    $("#testPush").hidden = !notificationEnabled || !notificationSupported || !window.mountFollowUps;
+    $("#pushStatus").textContent = pushRegistered
+      ? text("プッシュ通知を登録済み", "Push registered")
+      : notificationEnabled ? text("未登録。通知をオンにし直してください。", "Not registered. Re-enable notifications.") : "";
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !standaloneMode()) {
+      $("#notificationHint").textContent = text("Safariの共有からホーム画面に追加し、そのアイコンから開いてください。", "Add to Home Screen in Safari and open from the new icon.");
+    }
     notificationToggle.checked = notificationSupported && notificationEnabled && Notification.permission === "granted";
     notificationToggle.disabled = !notificationSupported || Notification.permission === "denied";
     $("#wakeLockToggle").checked = wakeLockEnabled;
@@ -359,7 +367,7 @@
       navigator.vibrate?.([18, 45, 18]);
       showRemoteNotification(
         text("CharaDockが確認を待っています", "CharaDock needs your approval"),
-        approval.question || approval.title,
+        "",
         `approval-${approval.id}`,
       );
     }
@@ -367,11 +375,11 @@
     const runs = Array.isArray(nextState?.workHistory?.runs) ? nextState.workHistory.runs : [];
     for (const run of runs) {
       const previous = observedWorkStatuses.get(run.id);
-      if (stateTransitionsInitialized && ["running", "stopping"].includes(previous) && !["running", "stopping"].includes(run.status)) {
+      if (!run.followUpManaged && stateTransitionsInitialized && ["running", "stopping", "needs-input"].includes(previous) && ["completed","failed","interrupted"].includes(run.status)) {
         const failed = ["failed", "interrupted"].includes(run.status);
         showRemoteNotification(
           failed ? text("Workを確認してください", "Work needs attention") : text("Workが完了しました", "Work complete"),
-          failed ? run.result || run.activities?.at(-1) : run.result || run.request,
+          "",
           `work-${run.id}`,
         );
       }
@@ -1619,7 +1627,9 @@
       speechCaption.reset();
     }
     observeStateTransitions(nextState);
+    const followChanged=appState?.character?.id!==nextState.character?.id || appState?.workDirectoryName!==nextState.workDirectoryName;
     appState = nextState;
+    if(followChanged && csrfToken && secureApprovalAvailable()) followPanel.refresh();
     const takeover = $("#takeoverButton");
     takeover.hidden = !nextState.takeoverId;
     takeover.textContent = text("自分で操作", "Take over");
@@ -1693,16 +1703,59 @@
   }
 
   async function refreshState() {
-    const payload = await request("/api/state");
+    const payload = await request("/api/state", { timeoutMs: 10000 });
     csrfToken = payload.csrfToken || csrfToken;
     applyState(payload.state);
   }
 
+  const followPanel=window.mountFollowUps?.({
+    button:$("#followOpen"),remote:true,english:()=>appState?.language==="en",
+    call:body=>request("/api/follow-up",{method:"POST",body:JSON.stringify(body),timeoutMs:10000}),
+    compose:value=>{
+      $("#historySheet").close();
+      const input=$("#messageInput");
+      input.value+=value;input.dispatchEvent(new Event("input"));input.focus();
+    }
+  }) || {refresh(){},navigate(){}};
+  let lastTap = "", tapGeneration = 0;
+  async function resumeNotification(messageTag = "") {
+    if (!secureApprovalAvailable() || !window.mountFollowUps || !appState || !csrfToken || document.hidden) return;
+    const generation = ++tapGeneration;
+    const fragment = location.hash.slice(1);
+    const valid = tag => /^follow-[a-f0-9-]{36}$/.test(tag);
+    let cache, tap;
+    try {
+      cache = await caches.open("charadock-notification-open");
+      const response = await cache.match("/.link-tap");
+      if (response) tap = await response.json();
+    } catch { /* Fall back to the deep link or the live worker message. */ }
+    if (generation !== tapGeneration || document.hidden || !appState) return;
+    const fresh = tap && Date.now() >= tap.at && Date.now() - tap.at < 10 * 60_000 && valid(tap.tag);
+    const tag = valid(messageTag) ? messageTag : fresh ? tap.tag : fragment;
+    if (tap) cache.delete("/.link-tap").catch(() => {});
+    if (!valid(tag)) return;
+    if (valid(fragment)) history.replaceState(null, "", location.pathname + location.search);
+    if (lastTap === tag) return;
+    lastTap = tag;
+    setTimeout(() => { if (lastTap === tag) lastTap = ""; }, 1500);
+    followPanel.navigate(tag);
+  }
   function connectEvents() {
+    clearTimeout(retryConnection);
+    retryConnection = 0;
+    $("#followOpen").hidden=!secureApprovalAvailable() || !window.mountFollowUps;
+    if(secureApprovalAvailable()){
+      void resumeNotification();
+      followPanel.refresh();
+    }
     if (notificationEnabled && serviceWorkerRegistration && window.Notification?.permission === "granted") registerPush().catch(() => {});
     eventSource?.close();
     eventSource = new EventSource("/api/events");
-    eventSource.addEventListener("state", (event) => applyState(JSON.parse(event.data)));
+    if(secureApprovalAvailable()) eventSource.addEventListener("follow-changed",followPanel.refresh);
+    eventSource.addEventListener("state", (event) => {
+      applyState(JSON.parse(event.data));
+      followPanel.retry?.();
+    });
     eventSource.addEventListener('livliv-command',event=>livlivAvatar.command(JSON.parse(event.data)));
     eventSource.addEventListener('expression', event => { const input=JSON.parse(event.data); authoredAvatar.expression(input); keshinAvatar.expression(input); meshAvatar.expression(input); livlivAvatar.expression(input); });
     eventSource.addEventListener("stream", (event) => handleStream(JSON.parse(event.data)));
@@ -1746,6 +1799,8 @@
   }
 
   async function pairWithToken(token) {
+    clearTimeout(retryConnection);
+    retryConnection = 0;
     try {
       const payload = await request("/api/pair", { method: "POST", body: JSON.stringify({ token, deviceName: deviceName() }) });
       csrfToken = payload.csrfToken;
@@ -1759,14 +1814,35 @@
     }
   }
 
+  let retryConnection = 0, retryAttempts = 0, reconnecting = false;
+  function resumeConnection() {
+    if (document.hidden) return;
+    if (retryConnection) void pairFromFragment();
+    else void resumeNotification();
+  }
   async function pairFromFragment() {
+    if (reconnecting || appState) return;
+    clearTimeout(retryConnection);
+    retryConnection = 0;
     const token = new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "";
     if (!token) {
+      reconnecting = true;
       try {
         await refreshState();
+        retryAttempts = 0;
         connectEvents();
-      } catch {
-        showPairing();
+      } catch (error) {
+        if (appState) return;
+        if (error.status === 401 || error.status === 403) {
+          showPairing();
+          return;
+        }
+        showPairing(text("PCに接続できません。CharaDockの起動とTailscaleの接続を確認してください。", "Cannot reach your PC. Check CharaDock and Tailscale."));
+        if (retryAttempts < 6) {
+          retryConnection = setTimeout(resumeConnection, Math.min(30000, 2000 * 2 ** retryAttempts++));
+        }
+      } finally {
+        reconnecting = false;
       }
       return;
     }
@@ -1774,6 +1850,8 @@
   }
 
   function showPairing(message = "") {
+    csrfToken = "";
+    appState = null;
     avatarSyncGeneration++;
     authoredAvatar.dispose();
     keshinAvatar.dispose();
@@ -2263,6 +2341,14 @@
       return;
     }
     if (payload.phase === "done") {
+      if(payload.receipt && !document.hidden && !document.querySelector("dialog[open]") && secureApprovalAvailable()){
+        const {id,rev}=payload.receipt;
+        setTimeout(()=>{
+          if(!document.hidden && !document.querySelector("dialog[open]") &&
+              $("#responseText").textContent.trim()===String(payload.displayText||payload.text||"").trim())
+            request("/api/follow-up",{method:"POST",body:JSON.stringify({action:"read",id,rev})}).catch(()=>{});
+        },350);
+      }
       waitingCueTurnId = "";
       waitingCueMotion?.cancel();
       if (mobileStreamFillerPending) beginMobileStreamSpeech(payload.turnId);
@@ -2788,6 +2874,19 @@
   $("#approveApprovalButton").addEventListener("click", () => answerApproval("approve"));
   $("#denyApprovalButton").addEventListener("click", () => answerApproval("deny"));
   $("#installAppButton").addEventListener("click", () => installRemoteApp().catch((error) => { $("#installAppHint").textContent = error.message; }));
+  $("#testPush").addEventListener("click", async () => {
+    const button = $("#testPush"), status = $("#pushStatus");
+    button.disabled = true;
+    status.textContent = text("送信中…","Sending…");
+    try {
+      await registerPush();
+      const result = await request("/api/push", { method:"POST", body:JSON.stringify({action:"test", en: text("ja","en")==="en"}) });
+      if (result.status !== "accepted") throw Error(result.status);
+      status.textContent = text("配信サービスが受け付けました。通知センターを確認してください。","Accepted for delivery. Check Notification Center.");
+    } catch {
+      status.textContent = text("送信できません。通知の許可と接続を確認して再登録してください。","Check notification permission and reconnect.");
+    } finally { button.disabled = false; }
+  });
   $("#notificationToggle").addEventListener("change", async (event) => {
     try {
       await setNotificationSetting(event.target.checked);
@@ -2842,6 +2941,7 @@
     setSettingsStatus(text("ホーム画面へ追加しました", "Installed on the Home Screen"), "success");
   });
   document.addEventListener("visibilitychange", () => {
+    resumeConnection();
     authoredAvatar.visibility();
     keshinAvatar.visibility();
     meshAvatar.visibility();
@@ -2855,8 +2955,18 @@
   document.addEventListener("click", () => {
     if (pendingStartupGreeting) attemptStartupGreeting().catch(() => {});
   });
+  window.addEventListener("online", () => {
+    resumeConnection();
+    followPanel.retry?.();
+  });
+  window.addEventListener("pageshow", resumeConnection);
+  window.addEventListener("hashchange", () => void resumeNotification());
   navigator.serviceWorker?.addEventListener("message", (event) => {
     if (event.data?.type !== "notification-open") return;
+    if (String(event.data.tag || "").startsWith("follow-")) {
+      if (retryConnection) resumeConnection();
+      else void resumeNotification(String(event.data.tag));
+    }
     if (String(event.data.tag || "").startsWith("work-")) {
       renderWorkProgress();
       if (!$("#workProgressSheet").open) $("#workProgressSheet").showModal();

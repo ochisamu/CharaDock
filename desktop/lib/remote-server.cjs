@@ -305,6 +305,23 @@ class RemoteCompanionServer {
     this.callbacks.onTrustedDevices?.([...this.trustedDevices.values()].map((device) => ({ ...device })));
   }
 
+  async sendToDevice(deviceId, notice) {
+    const device = [...this.trustedDevices.values()].find(d => d.id === deviceId);
+    if (!this.push || !device?.push || device.expiresAt <= this.now()) return "missing";
+    const sub = device.push;
+    try {
+      await this.push.send(sub, notice);
+      return "accepted";
+    } catch (error) {
+      if ([404, 410].includes(error.statusCode) && device.push === sub) {
+        delete device.push;
+        this.persistTrustedDevices(true);
+        return "expired";
+      }
+      return "failed";
+    }
+  }
+
   notify(notice, owner) {
     if (!this.push) return;
     for (const device of this.trustedDevices.values()) {
@@ -322,10 +339,16 @@ class RemoteCompanionServer {
 
   publish(type, payload) {
     if (this.push && payload && ["state", "history"].includes(type)) {
-      for (const notice of noticeTransitions(this.notificationState, type, payload)) this.notify(notice);
+      for (const notice of noticeTransitions(this.notificationState, type, payload)) {
+        if (this.callbacks.routeNotice?.(notice)) continue;
+        this.notify(notice);
+      }
     }
-    const data = JSON.stringify(payload ?? null).replace(/[\u2028\u2029]/g, "");
     for (const client of this.eventClients) {
+      const deviceId = this.trustedDevices.get(client.tokenHash)?.id;
+      const filtered = this.callbacks.filterEvent ? this.callbacks.filterEvent(type,payload,deviceId) : payload;
+      if(filtered===null) continue;
+      const data=JSON.stringify(filtered ?? null).replace(/[\u2028\u2029]/g, "");
       this.writeEvent(client, `event: ${String(type || "message").replace(/[^a-z0-9:_-]/gi, "")}\ndata: ${data}\n\n`);
     }
   }
@@ -460,6 +483,8 @@ class RemoteCompanionServer {
   }
 
   sendJson(response, statusCode, value, extraHeaders = {}) {
+    if(value?.state?.workHistory && this.callbacks.filterEvent)
+      value={...value,state:this.callbacks.filterEvent("state",value.state,response.linkDeviceId)};
     response.writeHead(statusCode, { ...securityHeaders(), ...extraHeaders });
     response.end(JSON.stringify(value));
   }
@@ -515,6 +540,7 @@ class RemoteCompanionServer {
     this.persistTrustedDevices(true);
     this.rotatePairingToken();
     this.callbacks.onStatus?.(this.status());
+    response.linkDeviceId=trustedDevice.id;
     this.sendJson(response, 200, { csrfToken: session.csrf, state: await this.callbacks.getState?.({ tokenHash, deviceId: trustedDevice.id, initial: true }) }, {
       "Set-Cookie": `${SESSION_COOKIE}=${encodeURIComponent(sessionToken)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${TRUSTED_DEVICE_DAYS * 24 * 60 * 60}${this.isTrustedTailscaleRequest(request) ? "; Secure" : ""}`,
     });
@@ -531,6 +557,16 @@ class RemoteCompanionServer {
     if (keshinPart) this.enforceRateLimit(request, 'keshin-part', 2048);
     else this.enforceRateLimit(request, avatarSettingsRequest ? 'avatar-settings' : liveAudioRequest ? "live-audio" : streamingSpeechChunkRequest ? "streaming-speech" : "all", avatarSettingsRequest || liveAudioRequest || streamingSpeechChunkRequest ? 1200 : 180);
     if (request.method === "GET" && url.pathname === "/") return this.sendStatic(response, "index.html", "text/html; charset=utf-8");
+    if(request.method==="POST" && url.pathname==="/api/home-signal"){
+      this.enforceRateLimit(request,"home-signal",12);
+      if (!this.isTrustedTailscaleRequest(request)) throw Object.assign(Error("Tailscale HTTPS required"), {statusCode:403});
+      const body=await jsonBody(request,512);
+      const key=String(request.headers.authorization||"").match(/^Bearer ([a-f0-9-]{36})$/)?.[1];
+      if(!key || !this.callbacks.homeSignal?.(key,body.state,body.time)) throw Object.assign(Error("Unavailable"),{statusCode:403});
+      return this.sendJson(response,200,{ok:true});
+    }
+    if(request.method==="GET" && url.pathname==="/follow.js") return this.sendStatic(response,"follow.js","text/javascript; charset=utf-8");
+    if(request.method==="GET" && url.pathname==="/follow.css") return this.sendStatic(response,"follow.css","text/css; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/remote.css") return this.sendStatic(response, "remote.css", "text/css; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/remote-speech-caption.js") return this.sendStatic(response, "remote-speech-caption.js", "text/javascript; charset=utf-8");
     if (request.method === "GET" && url.pathname === "/remote.js") return this.sendStatic(response, "remote.js", "text/javascript; charset=utf-8");
@@ -634,7 +670,9 @@ class RemoteCompanionServer {
         Connection: "keep-alive",
         "Content-Security-Policy": "default-src 'none'",
       });
-      response.write(`event: state\ndata: ${JSON.stringify(await this.callbacks.getState?.({ tokenHash: auth.tokenHash, deviceId: auth.session?.id || "", initial: true }))}\n\n`);
+      const initial=await this.callbacks.getState?.({tokenHash:auth.tokenHash,deviceId:auth.session?.id||"",initial:true});
+      const state=this.callbacks.filterEvent?this.callbacks.filterEvent("state",initial,auth.session?.id):initial;
+      response.write("event: state\ndata: "+JSON.stringify(state)+"\n\n");
       const client = { response, tokenHash: auth.tokenHash };
       this.eventClients.add(client);
       request.on("close", () => {
@@ -647,6 +685,7 @@ class RemoteCompanionServer {
 
     if (request.method === "GET" && url.pathname === "/api/state") {
       const { session, tokenHash } = this.authenticate(request);
+      response.linkDeviceId=session.id;
       return this.sendJson(response, 200, { csrfToken: session.csrf, state: await this.callbacks.getState?.({ tokenHash, deviceId: session.id, initial: true }) });
     }
 
@@ -697,7 +736,9 @@ class RemoteCompanionServer {
     }
 
     if (request.method === "GET" && url.pathname === "/api/artifact") {
-      this.authenticate(request);
+      const auth=this.authenticate(request);
+      if(this.callbacks.allowRun && !this.callbacks.allowRun(url.searchParams.get("runId"),auth.session.id))
+        throw Object.assign(Error("Unavailable"),{statusCode:404});
       const asset = await this.callbacks.getArtifact?.(url.searchParams.get("runId"), url.searchParams.get("path"));
       if (!asset?.body) throw Object.assign(new Error("Artifact not found."), { statusCode: 404 });
       response.writeHead(200, {
@@ -732,16 +773,30 @@ class RemoteCompanionServer {
       if (keshin) return this.sendJson(response,200,{state:await this.callbacks.importKeshin(Buffer.concat(chunks),characterId,url.searchParams.get('name'))});
       return this.sendJson(response,200,{state:await this.callbacks.importLivliv?.(Buffer.concat(chunks),characterId)});
     }
-    if (request.method === "POST" && ["/api/livliv/settings", "/api/livliv/command", "/api/livliv/remove", "/api/appearance", "/api/message", "/api/pet", "/api/interrupt", "/api/settings", "/api/approval", "/api/takeover", "/api/push", "/api/control-handoff", "/api/manual-browser", "/api/command-output", "/api/secure-handoff", "/api/live/start", "/api/live/stop", "/api/live/beatrice/audio", "/api/live/beatrice/stop", "/api/streaming-speech/start", "/api/streaming-speech/append", "/api/streaming-speech/finish", "/api/streaming-speech/cancel", "/api/tts", "/api/tts/next", "/api/tts/cancel", "/api/mcp-app/bridge", "/api/disconnect"].includes(url.pathname)) {
+    if (request.method === "POST" && ["/api/livliv/settings", "/api/livliv/command", "/api/livliv/remove", "/api/appearance", "/api/message", "/api/pet", "/api/interrupt", "/api/settings", "/api/approval", "/api/takeover", "/api/follow-up", "/api/push", "/api/control-handoff", "/api/manual-browser", "/api/command-output", "/api/secure-handoff", "/api/live/start", "/api/live/stop", "/api/live/beatrice/audio", "/api/live/beatrice/stop", "/api/streaming-speech/start", "/api/streaming-speech/append", "/api/streaming-speech/finish", "/api/streaming-speech/cancel", "/api/tts", "/api/tts/next", "/api/tts/cancel", "/api/mcp-app/bridge", "/api/disconnect"].includes(url.pathname)) {
       const { session, tokenHash } = this.authenticate(request, { csrf: true });
+      response.linkDeviceId=session.id;
       const withFiles = url.pathname === "/api/message" && url.searchParams.get("files") === "1";
       if (withFiles) this.enforceRateLimit(request, "attachments", 12);
       const body = await jsonBody(request, withFiles ? 23 * 1024 * 1024 : liveAudioRequest ? 300_000 : MAX_BODY_BYTES);
       if (url.pathname === "/api/takeover") return this.sendJson(response, 200, await this.callbacks.takeover(body.id, tokenHash));
+      if (url.pathname === "/api/follow-up") {
+        if (!this.isTrustedTailscaleRequest(request) || !this.callbacks.followUp) {
+          throw Object.assign(Error("Tailscale HTTPS で開いてください。"), { statusCode: 403 });
+        }
+        return this.sendJson(response, 200, await this.callbacks.followUp(body, session.id));
+      }
       if (url.pathname === "/api/push") {
         const device = this.trustedDevices.get(tokenHash);
         if (!device || !this.push) throw Error("Push notifications are unavailable.");
         if (body.action === "key") return this.sendJson(response, 200, { key: this.push.publicKey() });
+        if (body.action === "test") {
+          this.enforceRateLimit(request, "push-test", 5);
+          const tag=this.isTrustedTailscaleRequest(request) && device.push && this.callbacks.testNotification?.(device.id);
+          const status = await this.sendToDevice(device.id, { kind: "test", tag:tag||"test-"+this.now(), en: body.en===true });
+          if(tag) this.callbacks.testResult?.(tag,status);
+          return this.sendJson(response, 200, { status });
+        }
         const sub = subscription(body.subscription);
         if (body.action !== "remove" && (body.action !== "subscribe" || !sub)) throw Error("Invalid push subscription.");
         device.push = body.action === "remove" ? null : sub;

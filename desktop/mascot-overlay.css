@@ -526,6 +526,8 @@ body.is-work-panel-open #desktopMascotBubble.is-visible { opacity: 0; transform:
   font-size: 10px;
 }
 #desktopMascotWorkHistoryButton .ui-symbol { width: 16px; height: 16px; }
+#mascotFollow {font:600 12px system-ui;border-radius:10px;border:0;color:inherit;background:color-mix(in srgb,var(--pet-accent) 12%,transparent);padding:6px 10px;cursor:pointer;white-space:nowrap}
+#desktopMascotWorkHistoryButton.follow-unread::before,
 #desktopMascotWorkHistoryButton.has-active-work::before {
   content: "";
   display: inline-block;
